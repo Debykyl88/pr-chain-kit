@@ -3908,6 +3908,8 @@ def shared_resume_dispatch(ctx, args):
             return "unknown"
         if unapproved:
             ctx.counts.clear()
+            if _open_comment(ctx, state, current_head):
+                return "resume_seed_check"
             ctx.why = f"saved {status} without the approval this pull request needs; the run starts over at this head and asks for it"
             ctx.prev = {}
             ctx.shared.resume_status = None
