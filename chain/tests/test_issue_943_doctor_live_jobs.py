@@ -1,0 +1,116 @@
+"""#943: doctor and the clean-up leave a pull request alone while a job of another process works on it.
+
+Real git and a real second process; GitHub, the loop check and the janitor are stand-ins."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("issue943_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+import shared_activity  # noqa: E402
+
+PR = 7
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                   check=True, capture_output=True)
+
+
+class DoctorLeavesLiveJobsAlone(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        checkout, self.work, wt_root = root / "checkout", root / "work", root / "wt"
+        checkout.mkdir()
+        git(checkout, "init", "-q")
+        git(checkout, "commit", "-q", "--allow-empty", "-m", "first")
+        self.stage = self.work / "prs" / str(PR) / "r1-review"
+        self.stage.mkdir(parents=True)
+        self.folder = wt_root / f"pr-{PR}-r1-review"
+        git(checkout, "worktree", "add", "-q", "--detach", str(self.folder), "HEAD")
+        for name, value in dict(WORK=self.work, WT_ROOT=wt_root, CHECKOUT=checkout, CLAIMS=self.work / "claims",
+                                LEDGER=self.work / "ledger.jsonl", DOCTOR=self.work / "doctor.json",
+                                CODE_INDEX=root / "index", DRY=False).items():
+            self.enterContext(patch.object(pc, name, value))
+        self.enterContext(patch.object(pc, "gh_client", side_effect=OSError("offline")))
+        self.enterContext(patch.object(pc, "loop_alive", return_value=True))
+        self.enterContext(patch.object(pc, "run_janitor"))
+        self.enterContext(patch.object(pc, "build_history", return_value=[]))
+        self.state("running")
+
+    def state(self, status):
+        (self.stage.parent / "STATE.json").write_text(json.dumps({"status": status, "started": pc.now(), "head": "a" * 40}))
+
+    def status(self):
+        return json.loads((self.stage.parent / "STATE.json").read_text())["status"]
+
+    def job(self, number=PR, kind="pr", pid=None):
+        """Register a job the way a run does; without `pid` it belongs to another process, which lives until the test ends."""
+        if pid is None:
+            other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+            self.addCleanup(other.wait)
+            self.addCleanup(other.stdin.close)
+            pid = other.pid
+        entry = self.work / "active-runs" / f"{kind}-{number}.json"
+        entry.parent.mkdir(exist_ok=True)
+        entry.write_text(json.dumps({"kind": kind, "number": number, "generation": "g", "started": time.time(), "node": "review",
+                                     "host": shared_activity.host_session(), "pid": pid,
+                                     "process_start": shared_activity.process_start(pid)}))
+        return entry
+
+    def test_doctor_keeps_the_state_and_the_folder_of_a_running_job(self):
+        self.job()
+        rows = pc.doctor()
+        self.assertEqual(self.status(), "running")
+        self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
+        self.assertEqual([r for r in rows if r["kind"] == "dead-chain"], [])
+
+    def test_doctor_keeps_the_folder_while_a_job_begins_on_an_ended_pull_request(self):
+        self.state("NO-VERDICT")  # a new job has its claim and its folder before it writes `running`
+        self.job()
+        pc.doctor()
+        self.assertTrue(self.folder.is_dir())
+
+    def test_clean_does_nothing_while_a_job_runs_also_with_force(self):
+        self.job()
+        self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+        self.assertTrue(self.folder.is_dir())
+
+    def test_a_job_that_died_is_still_repaired(self):
+        entry = self.job()
+        record = json.loads(entry.read_text())
+        entry.write_text(json.dumps(record | {"process_start": "another start"}))  # the number was given to a new process
+        rows = pc.doctor()
+        self.assertEqual(self.status(), "STOPPED")
+        self.assertFalse(self.folder.exists())
+        self.assertEqual([r["pr"] for r in rows if r["kind"] == "dead-chain"], [PR])
+
+    def test_a_job_on_another_number_does_not_count(self):
+        self.job(number=PR + 1)
+        self.job(kind="issue")
+        self.assertEqual(pc.cleanup_pr(PR), 1)
+        self.assertFalse(self.folder.exists())
+
+    def test_a_job_tidies_up_after_itself(self):
+        self.job(pid=os.getpid())
+        self.assertEqual(pc.cleanup_pr(PR), 1)
+        self.assertFalse(self.folder.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
