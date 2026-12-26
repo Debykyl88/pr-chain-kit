@@ -153,4 +153,30 @@ for ends in ({"MERGED": {"group": "done"}}, pc.FLOW["end_states"]):
 assert [row[0] for row in finished] == ["MODEL-LIMIT", "MODEL-LIMIT"], finished
 assert all("out of usage" in row[1] and row[2] == "parked" for row in finished), finished
 
+# 9. An atomic pause-state write failure must stop the chain, not write the JSON directly.
+limit_file = TMP / "model-limit-atomic-failure.json"
+stop_file = TMP / "model-limit-stop"
+saved_limits, saved_stop, saved_writer = pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic
+attempted = []
+
+
+def fail_atomic(path, rows, **kwargs):
+    attempted.append((path, rows))
+    raise OSError("atomic replacement failed")
+
+
+pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic = limit_file, stop_file, fail_atomic
+expected_limits = {"solo": {"until": clock[0]}}
+try:
+    pc.write_model_limits(expected_limits)
+except pc.ModelLimit as stop:
+    assert "unreadable" in str(stop), stop
+else:
+    raise AssertionError("an atomic model-limit write failure must stop fail closed")
+finally:
+    pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic = saved_limits, saved_stop, saved_writer
+assert attempted == [(limit_file, expected_limits)], attempted
+assert stop_file.exists(), stop_file
+assert not limit_file.exists(), limit_file
+
 print("test_issue_810_model_limit: ok")
