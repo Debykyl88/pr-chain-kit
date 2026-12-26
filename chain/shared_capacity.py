@@ -220,7 +220,8 @@ def _reserve(
                         authority.release_closed_pull_request(
                             replace(existing, open_pr_numbers=open_pr_numbers)
                         )
-                        released.append((resource.kind.value, resource.number))
+                        if rec.lifecycle not in (ClaimLifecycle.COMPLETE, ClaimLifecycle.RELEASED):
+                            released.append((resource.kind.value, resource.number))
                     except ClaimConflict:
                         latest = authority.read(resource)
                         if latest is not None:
