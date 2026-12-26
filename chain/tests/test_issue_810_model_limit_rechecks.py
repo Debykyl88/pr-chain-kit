@@ -123,6 +123,27 @@ def test_unavailable_command_schedules_another_check_without_starting_the_stage(
     assert pc.model_limits()["solo"]["next_check"] == clock[0] + 10 * 60
 
 
+def test_expired_pause_does_not_launch_health_check_after_daily_token_cap(monkeypatch):
+    pc.MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
+    write_pause(clock[0] - 600, clock[0])
+    starts = []
+
+    def fake_probe(role, model, brief, cwd, outdir, pr, home, profile=None):
+        starts.append((role, pr))
+        return {"rc": 0}
+
+    def cap_reached():
+        raise SystemExit("daily token cap reached")
+
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", 0)
+    monkeypatch.setattr(pc, "_run_agent", fake_probe)
+    monkeypatch.setattr(pc, "model_limit_probe", REAL_MODEL_LIMIT_PROBE)
+    monkeypatch.setattr(pc, "check_daily_token_cap", cap_reached)
+    with pytest.raises(SystemExit, match="daily token cap reached"):
+        start()
+    assert starts == [], f"health check agent started before daily cap check: {len(starts)} call(s)"
+
+
 def test_in_flight_quota_failures_keep_the_original_pause_start(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
