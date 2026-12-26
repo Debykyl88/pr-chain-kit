@@ -1980,6 +1980,23 @@ def limit_clock(until):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
 
 
+def write_model_limits(rows):
+    """Persist a command pause; if atomic replacement fails, keep the same pause with a direct write."""
+    try:
+        write_json_atomic(MODEL_LIMITS, rows, indent=1)
+    except OSError as exc:
+        try:
+            MODEL_LIMITS.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
+        except OSError as fallback_exc:
+            try:
+                STOPFILE.touch(exist_ok=True)
+            except OSError as stop_exc:
+                log(f"model pause registry and STOP file could not be written: {type(stop_exc).__name__}")
+            stop = _model_limit_state_error()
+            raise stop from fallback_exc
+        log(f"model pause registry atomic write failed; direct write succeeded ({type(exc).__name__})")
+
+
 def model_limit_lines():
     """One line per paused command, including its start and the next health check."""
     try:
@@ -2059,7 +2076,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
             if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
                 since = now
             rows[name] = {"until": until, "next_check": until, "since": since}
-            write_json_atomic(MODEL_LIMITS, rows, indent=1)
+            write_model_limits(rows)
         log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
     else:
         rows = model_limits()
@@ -2078,7 +2095,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                 current_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
                 if current_check == next_check:
                     rows.pop(name, None)
-                    write_json_atomic(MODEL_LIMITS, rows, indent=1)
+                    write_model_limits(rows)
                     log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
                     return
                 if type(current_check) in (int, float) and current_check > 0:
@@ -2097,7 +2114,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                         until = current_check
                     else:
                         row.update(until=until, next_check=until, since=row.get("since", now))
-                        write_json_atomic(MODEL_LIMITS, rows, indent=1)
+                        write_model_limits(rows)
                 else:
                     return  # another check cleared this pause while the failed check was in flight
             log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
