@@ -119,14 +119,27 @@ def scan(source):
     def hit(node, what, value):
         found.append((node.lineno, f"{what}={ast.unparse(value)}"))
 
+    def get_defaults(node):
+        if not isinstance(node, ast.Call):
+            return ()
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        if fn != "get":
+            return ()
+        if len(node.args) > 1:
+            return (node.args[-1],)
+        return tuple(keyword.value for keyword in node.keywords if keyword.arg == "default")
+
     def number_parts(node, *, include_zero=False):
         if _number(node, include_zero=include_zero):
             yield node
             return
-        if isinstance(node, ast.Call):
-            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            if fn == "get":
-                return
+        if isinstance(node, ast.Subscript):
+            yield from number_parts(node.value, include_zero=include_zero)
+            return
+        if isinstance(node, ast.Call) and get_defaults(node):
+            for default in get_defaults(node):
+                yield from number_parts(default, include_zero=include_zero)
+            return
         for child in ast.iter_child_nodes(node):
             yield from number_parts(child, include_zero=include_zero)
 
@@ -139,7 +152,7 @@ def scan(source):
             or wrapped_number(arg, include_zero=include_zero)
         ))
 
-    def fallback_parts(node, *, include_zero=False, inside=False):
+    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False):
         if inside and _number(node, include_zero=include_zero):
             yield node
             return
@@ -149,20 +162,28 @@ def scan(source):
             children, inside = (node.test, node.body, node.orelse), True
         elif wrapped_number(node, include_zero=include_zero):
             children, inside = node.args, True
+        elif scan_get_defaults and get_defaults(node):
+            children, inside = get_defaults(node), True
         else:
             children = ast.iter_child_nodes(node)
         for child in children:
-            yield from fallback_parts(child, include_zero=include_zero, inside=inside)
+            yield from fallback_parts(
+                child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults
+            )
 
-    def addends(node, *, include_zero=False):
+    def addends(node, *, include_zero=False, scan_get_defaults=False):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for operand in (node.left, node.right):
                 if _number(operand, include_zero=include_zero):
                     yield operand
                 else:
-                    yield from addends(operand, include_zero=include_zero)
+                    yield from addends(
+                        operand, include_zero=include_zero, scan_get_defaults=scan_get_defaults
+                    )
         else:
-            yield from fallback_parts(node, include_zero=include_zero)
+            yield from fallback_parts(
+                node, include_zero=include_zero, scan_get_defaults=scan_get_defaults
+            )
 
     def deadline_addends(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -200,7 +221,9 @@ def scan(source):
                         for value in number_parts(kw.value, include_zero=True):
                             hit(node, kw.arg, value)
                     else:
-                        for value in fallback_parts(kw.value, include_zero=True):
+                        for value in fallback_parts(
+                            kw.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(kw.arg))
+                        ):
                             hit(node, kw.arg, value)
             if fn in CALLS and node.args:
                 if _number(node.args[0]):
@@ -210,20 +233,20 @@ def scan(source):
                         hit(node, fn, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
-                          else fallback_parts(node.args[-1], include_zero=True))
+                          else fallback_parts(node.args[-1], include_zero=True, scan_get_defaults=True))
                 for value in values:
                     if ast.unparse(value) not in ("1", "2"):
                         hit(node, "range", value)
             if fn in ("min", "max"):
                 for arg in node.args:
-                    values = [arg] if _number(arg) else fallback_parts(arg)
+                    values = [arg] if _number(arg) else fallback_parts(arg, scan_get_defaults=True)
                     for value in values:
                         if ast.unparse(value) not in ("1", "2", "3"):
                             hit(node, fn, value)
         elif isinstance(node, ast.Compare):
             if re.search(r"time|age|elapsed|since|tries|attempt|retr|count|deadline|monotonic|streak|rounds", ast.unparse(node), re.IGNORECASE):
                 for side in [node.left, *node.comparators]:
-                    values = [side] if _number(side) else fallback_parts(side)
+                    values = [side] if _number(side) else fallback_parts(side, scan_get_defaults=True)
                     for value in values:
                         if ast.unparse(value) not in ("1", "2"):
                             hit(node, "compare", value)
@@ -239,7 +262,9 @@ def scan(source):
                         for value in number_parts(node.value, include_zero=True):
                             hit(node, f"{name} addend", value)
                     else:
-                        for addend in addends(node.value, include_zero=True):
+                        for addend in addends(
+                            node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name))
+                        ):
                             hit(node, f"{name} addend", addend)
         elif isinstance(node, ast.AugAssign):
             name = getattr(node.target, "id", getattr(node.target, "attr", ""))
@@ -247,7 +272,9 @@ def scan(source):
                 if _number(node.value, include_zero=True):
                     hit(node, name, node.value)
                 else:
-                    for value in fallback_parts(node.value, include_zero=True):
+                    for value in fallback_parts(
+                        node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name))
+                    ):
                         hit(node, f"{name} addend", value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
@@ -258,7 +285,9 @@ def scan(source):
                     if _number(default, include_zero=True):
                         hit(node, f"{node.name}({arg.arg})", default)
                     else:
-                        for value in fallback_parts(default, include_zero=True):
+                        for value in fallback_parts(
+                            default, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(arg.arg))
+                        ):
                             hit(node, f"{node.name}({arg.arg})", value)
             if RETURN_NAME.search(node.name) or node.name in RETURN_NAMES:
                 for child in ast.walk(node):
@@ -266,7 +295,9 @@ def scan(source):
                         if _number(child.value, include_zero=True):
                             hit(child, f"{node.name} return", child.value)
                         else:
-                            for addend in addends(child.value, include_zero=True):
+                            for addend in addends(
+                                child.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(node.name))
+                            ):
                                 hit(child, f"{node.name} addend", addend)
     return found
 
@@ -295,6 +326,7 @@ TICK = "a short gap between looks, so STOP and new work are seen"
 fixed("chain/agent_mailbox.py", RULE, "compare=4000")
 fixed("chain/agent_scope.py", POLL, "sleep=0.05")
 fixed("chain/config.py", "the [updates] interval has its own setting", "updates_check_interval_hours=6", "max=60")
+fixed("chain/config.py", "the existing [updates] interval has its own setting", "hours addend=6")
 fixed("chain/config.py", SENTINEL, "compare=-1")
 fixed("chain/container_egress.py", STOP, "timeout=2")
 fixed("chain/container_egress.py", POLL, "sleep=0.1")
@@ -315,6 +347,8 @@ fixed("chain/screenshot_quality.py", RULE, "screenshot_color_count(limit)=5", "c
 fixed("chain/shared_authority.py", FORMAT, "GITHUB_RESET_SECONDS=3600", "GIT_TIMEOUT_RC=124")
 fixed("chain/shared_authority.py", STORED, "__init__(heartbeat_interval_seconds)=900.0",
       "__init__(verify_delay_seconds)=10.0", "__init__(max_state_retries)=8")
+fixed("chain/shared_authority.py", "existing workflow heartbeat and ownership-verification settings",
+      "heartbeat_interval addend=900", "verify_delay_seconds=10")
 fixed("chain/shared_authority.py", CAS, "range=3")
 fixed("chain/shared_batch.py", CAS, "range=8")
 fixed("chain/shared_capacity.py", CAS, "range=12")
@@ -324,9 +358,14 @@ fixed("chain/shared_checkpoint.py", POLL, "__init__(poll_interval)=0.25")
 fixed("chain/shared_checkpoint.py", CAS, "range=3")
 fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1")
 fixed("chain/shared_config.py", FORMAT, "range=4")
+fixed("chain/shared_config.py", RULE, "file_limit addend=8388608", "total_limit addend=67108864")
+fixed("chain/shared_config.py", STORED, "interval addend=6 * 3600")
 fixed("chain/shared_environments.py", CAS, "range=12")
 fixed("chain/shared_steps.py", ALL_PAGES, "max_pages=1000")
 fixed("chain/shared_steps.py", FORMAT, "range=4")
+fixed("chain/shared_steps.py", STORED, "heartbeat_interval addend=900", "checkpoint_interval addend=900",
+      "workflow_cap addend=5", "interval addend=6 * 3600")
+fixed("chain/shared_steps.py", "the first retry count is zero", "tries addend=0")
 fixed("chain/shared_worker.py", STORED, "_private_git_copy(max_file_bytes)=8 * 1024 * 1024",
       "_private_git_copy(max_total_bytes)=64 * 1024 * 1024", "isolated_command(max_file_bytes)=8 * 1024 * 1024",
       "isolated_command(max_total_bytes)=64 * 1024 * 1024", "__init__(max_file_bytes)=8 * 1024 * 1024",
@@ -345,6 +384,9 @@ fixed("bin/pr-chain", FORMAT, "maxsplit=2", "compare=100")
 fixed("bin/pr-chain", SENTINEL, "compare=-1")
 fixed("bin/pr-chain", STOP, "timeout=2")
 fixed("bin/pr-chain", THREADS, "min=8", "range=8")
+fixed("bin/pr-chain", "the first reconsideration and batch-land retry counts are zero",
+      "retries addend=0", "tries addend=0")
+fixed("bin/pr-chain", STORED, "delay addend=10", "heartbeat_interval=900")
 fixed("bin/pr-chain-loop", TICK, "sleep=5", "sleep=2", "nap=5", "min=60")
 fixed("bin/pr-chain-loop", THREADS, "min=8", "range=9")
 fixed("bin/pr-chain-board", POLL, "sleep=0.8", "sleep=0.25")
@@ -385,11 +427,12 @@ fixed("bin/pr-chain", SENTINEL, "AGENT_TIMEOUT addend=-1", "agent_tokens addend=
 fixed("bin/pr-chain", "the Python suite gets three check-timeout allowances; other checks get one",
       "fold_timeout addend=3", "fold_timeout addend=1")
 fixed("bin/pr-chain", STORED, "max_issues addend=5")
-fixed("bin/pr-chain", "priority labels use their final digit and 9 means no priority", "min=-1", "min=[9]")
+fixed("bin/pr-chain", "priority labels use their final digit and 9 means no priority", "min=-1", "min=[9]", "min=9")
 fixed("bin/pr-chain", "a large finite loop bound represents the configured no-limit drift sentinel", "range=10 ** 9")
 fixed("bin/pr-chain", "a thread pool needs one worker when the candidate list is empty", "max_workers=1")
 fixed("bin/pr-chain-board", "Codex usage reads capture group one", "codex_usage addend=1")
 fixed("bin/pr-chain-board", "the result summary previews at most 80 characters", "first addend=80")
+fixed("bin/pr-chain-board", "zero is the empty value for a day's spend totals", "days=0.0", "days=0")
 fixed("bin/pr-chain-board", "closed pull requests keep the newest 100 rows to bound detail reads (#353)",
       "max_pages=1", "limit=100")
 fixed("bin/pr-chain-board", "cache age cannot be negative", "merges_age=0")
