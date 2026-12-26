@@ -632,6 +632,7 @@ class ChangedValuesReachTheCode(unittest.TestCase):
             ran = []
             with (patch.dict(config.CFG.tuning, {"auto_prs_per_pass": 3}), patch.object(sys, "argv", ["pr-chain", *args]),
                   patch.object(pc, "DRY", False), patch.object(pc, "backup_config"), patch("builtins.print"),
+                  patch.object(pc, "STOPFILE", ROOT / "no-stop"),
                   patch.object(pc, "with_lock", side_effect=lambda go, key: go()),
                   patch.object(pc, "_run_workflow", side_effect=lambda *a, ran=ran, **k: ran.append(1) or "DONE")):
                 pc.main()
