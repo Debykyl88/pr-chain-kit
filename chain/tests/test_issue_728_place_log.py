@@ -2,6 +2,7 @@
 import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
+import json
 import sys
 import tempfile
 import types
@@ -311,6 +312,30 @@ class VerifyTests(Case):
         self.assertIs(self.verify([other], 3), True)
         released = next(line for line in self.lines() if "PR #1 | gave its place back" in line)
         self.assertIn("no longer counted as an open chain PR", released)
+
+    def test_a_repeated_write_reports_a_freed_place_once(self):
+        import dataclasses
+
+        import shared_capacity
+
+        mine, closed = claim(9), claim(1)
+        claims = {s.record.resource: s for s in (mine, closed)}
+
+        def release(found):
+            record = dataclasses.replace(found.record, lifecycle=ClaimLifecycle.RELEASED)
+            claims[record.resource] = dataclasses.replace(found, record=record)
+
+        store = Store([{"resource": closed.record.resource.to_dict(), "generation": closed.record.generation}])
+        saved = json.dumps(store.registry)
+        store.read_json = lambda *_args: json.loads(saved)  # a refused write leaves the saved list as it was
+        answers = iter([False, True])
+        store.compare_and_swap = lambda _changes: next(answers)
+        authority = NS(store=store, read=claims.get, release_closed_pull_request=release, _utc_ms_clock=lambda: 0,
+                       heartbeat_interval_seconds=900, missed_heartbeat_count=3)
+        report = {}
+        self.assertTrue(shared_capacity.reserve(authority, mine, max_focus=3, max_open_prs=-1, open_pr_count=set,
+                                                open_pr_numbers=set, report=report))
+        self.assertEqual(report["released"], [("pr", 1)])
 
 
 class FinishTests(Case):
