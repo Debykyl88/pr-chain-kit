@@ -769,6 +769,72 @@ with authority.serialize_resources((resource,)):
             current = authority.read(member.record.resource)
             self.assertIn(operation_id, current.record.effect_results)
 
+    def test_legacy_batch_timeline_age_survives_member_heartbeat(self):
+        from dataclasses import replace
+
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        authority = self.hosts[0]
+        now = [1_800_000_000_000]
+        for host in self.hosts:
+            host._utc_ms_clock = lambda now=now: now[0]
+        members = [self.claim(809), self.claim(810)]
+        argv = ["gh", "pr", "comment", "809", "-R", self.slug, "--body", "legacy batch audit"]
+        url = f"https://github.com/{self.slug}/pull/809#issuecomment-1809"
+        sends = []
+
+        def read(path, pages=False, env=None):
+            return {"login": "controller"} if path == "user" else []
+
+        def send(args):
+            sends.append(args)
+            if len(sends) == 1:
+                raise ConnectionError("reply lost")
+            return subprocess.CompletedProcess(args, 0, url + "\n", "")
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(
+                BatchPublisher(authority, members), argv, send, repo=self.slug,
+                operation_id="legacy-batch-heartbeat", read=read,
+            )
+
+        commit_times = {}
+        for member in members:
+            current = authority.read(member.record.resource)
+            legacy = {
+                key: value
+                for key, value in current.record.pending_effect.items()
+                if key != "started_at_utc_ms"
+            }
+            self.assertTrue(authority._commit_one(
+                current, replace(current.record, pending_effect=legacy)
+            ))
+            current = authority.read(member.record.resource)
+            commit_times[current.oid] = now[0]
+        authority.store.commit_time_utc_ms = lambda oid: commit_times[oid]
+
+        now[0] += 20 * 60 * 60 * 1000
+        current = authority.read(members[0].record.resource)
+        authority.heartbeat(
+            current.record.resource, current.record.generation, current.record.run_id, sequence=1
+        )
+        current = authority.read(members[0].record.resource)
+        commit_times[current.oid] = now[0]
+
+        now[0] += 5 * 60 * 60 * 1000
+        current_members = [authority.read(member.record.resource) for member in members]
+        receipt = shared_timeline.publish(
+            BatchPublisher(authority, current_members), argv, send, repo=self.slug,
+            operation_id="legacy-batch-heartbeat", read=read,
+        )
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 2)
+        for member in members:
+            current = authority.read(member.record.resource)
+            self.assertIn("legacy-batch-heartbeat", current.record.effect_results)
+
     def test_single_claim_cannot_retry_expired_batch_timeline_effect(self):
         import shared_timeline
         from shared_publisher import PendingEffect as PublisherPendingEffect
