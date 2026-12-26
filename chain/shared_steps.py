@@ -3871,7 +3871,7 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
-        return "resume_seed_check" if state["status"] == "AWAIT-HUMAN" and _open_comment(ctx, state, current_head) else "new_pr"
+        return "resume_seed_check" if _open_comment(ctx, state, current_head) else "new_pr"
     if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
         # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
         ctx.counts.clear()
