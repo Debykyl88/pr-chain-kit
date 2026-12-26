@@ -106,6 +106,19 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.assertEqual(pc.cleanup_pr(PR), 1)
         self.assertFalse(self.folder.exists())
 
+    def test_a_job_that_begins_during_the_clean_up_keeps_its_folder(self):
+        second = self.folder.with_name(f"pr-{PR}-r2-review")
+        git(pc.CHECKOUT, "worktree", "add", "-q", "--detach", str(second), "HEAD")
+        remove = pc.drop_wt
+
+        def remove_and_begin(*args, **options):
+            remove(*args, **options)
+            self.job()
+
+        with patch.object(pc, "drop_wt", side_effect=remove_and_begin):
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+        self.assertEqual(self.folder.exists() + second.exists(), 1)
+
     def test_a_job_tidies_up_after_itself(self):
         self.job(pid=os.getpid())
         self.assertEqual(pc.cleanup_pr(PR), 1)
