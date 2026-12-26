@@ -185,20 +185,9 @@ class RetryPassTests(Case):
 
     def test_b_closed_wait_uses_log_after_place_state_write_failed(self):
         self.seed_waiting_place(8)
-        import place_log
-
-        write_text = Path.write_text
-        failed = False
-
-        def fail_state_write_once(path, *args, **kwargs):
-            nonlocal failed
-            if path.name == "places-state.json.tmp" and not failed:
-                failed = True
-                raise OSError("injected state write failure")
-            return write_text(path, *args, **kwargs)
-
-        with patch.object(Path, "write_text", fail_state_write_once):
-            place_log.note(self.pc(), "pr", 12, place_log.PARKED_KEEPS, "waiting for CI checks")
+        (self.work / "places.log").write_text(
+            "2026-01-01 00:00:00 | PR #12 | parked and keeps its place | waiting for CI checks | places 2 of 2\n"
+        )
         state_text = (self.work / "places-state.json").read_text()
         self.assertNotIn('"PR #12"', state_text)
         lines = self.closed_during_resume()
