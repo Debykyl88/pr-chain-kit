@@ -82,6 +82,7 @@ def init(ctx):
         candidate_prs=[],
         over_limit=False,  # this claim got its place beyond the limit, for the landing only (#835)
         approved_prs=set(),  # approved PRs this host saw while it filtered the list
+        moved_prs=set(),  # AWAIT-HUMAN PRs that need a new review, ahead of new issues (#835)
         candidate_issue=None,
         issue_snapshot=None,
         pr_snapshot=None,
@@ -1509,7 +1510,13 @@ def _approved_here(ctx, pr):
         return False
     try:
         state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
-        if state.get("status") != "AWAIT-HUMAN" or ctx.pc.human_signal(pr["number"], state)[0] != "approved":
+        current_head = pr.get("headRefOid")
+        if (
+            state.get("status") != "AWAIT-HUMAN"
+            or not current_head
+            or state.get("gate_head") != current_head
+            or ctx.pc.human_signal(pr["number"], state)[0] != "approved"
+        ):
             return False
         ctx.shared.approved_prs.add(pr["number"])
         return True
@@ -1607,7 +1614,12 @@ def _pr_is_candidate(ctx, pr):
         "LAND-STOPPED",
     ):
         if status == "AWAIT-HUMAN" and ctx.external_entry in ("auto", "pick"):
-            return _approved_here(ctx, pr) or moved_since_the_gate(pr, state)
+            moved = moved_since_the_gate(pr, state)
+            if moved:
+                if hasattr(ctx.shared, "moved_prs"):
+                    ctx.shared.moved_prs.add(n)
+                return True
+            return _approved_here(ctx, pr)
         # These are resume-owned states; only the resume entry is allowed to reclaim them. One it left to a thread is free.
         return (
             ctx.external_entry == "resume"
@@ -2072,6 +2084,7 @@ def _choose(ctx):
 
     all_prs = _open_prs(ctx)
     ctx.shared.approved_prs = set()
+    ctx.shared.moved_prs = set()
     ctx.shared.refused_pr_number = None
     prs = [row for row in all_prs if _pr_is_candidate(ctx, row)]
     policy = _settings(ctx, "shared_select")
@@ -2079,7 +2092,9 @@ def _choose(ctx):
     issues = _open_issues(ctx) if prs or not ctx.pc.NO_BUILD.exists() else []
     _rank_open_prs(ctx, prs, issues, order)
     ctx.shared.candidate_prs = prs
-    settled_prs = ctx.shared.approved_prs | {pr["number"] for pr in prs if _checks_finished_here(ctx, pr)}
+    settled_prs = ctx.shared.approved_prs | ctx.shared.moved_prs | {
+        pr["number"] for pr in prs if _checks_finished_here(ctx, pr)
+    }
     selected_pr = _first_available(
         ctx, "pr", prs, preferred_numbers=settled_prs, prefer_woken=bool(issues)
     )
