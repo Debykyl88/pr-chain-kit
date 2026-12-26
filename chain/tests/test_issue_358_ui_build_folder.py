@@ -17,7 +17,7 @@ import test_shared_worker_entry as entry  # noqa: E402
 git = entry.git
 # What an agent does in its folder. It writes one line for each step, so a refused write is visible and not fatal.
 AGENT = """
-import pathlib
+import os, pathlib
 web, report = pathlib.Path({web!r}), pathlib.Path({report!r})
 def step(name, path):
     try:
@@ -28,7 +28,8 @@ def step(name, path):
         return name + ' refused'
 report.write_text('PASS\\n' + '\\n'.join([
     step('build', web / 'dist/assets/index.js'), step('source', web / 'src/app.tsx'),
-    step('new source', web / 'src/new.tsx'), step('other', web.parent / 'other/dist/index.js')]))
+    step('new source', web / 'src/new.tsx'), step('other', web.parent / 'other/dist/index.js'),
+    'npm changes nothing: ' + os.environ.get('npm_config_dry_run', 'no')]))
 """
 
 
@@ -68,12 +69,17 @@ class BuildFolder(unittest.TestCase):
         return report.read_text().splitlines()[1:]
 
     def test_a_ui_reviewer_builds_and_cannot_touch_source(self):
-        self.assertEqual(self.stage("ui"), ["build written", "source refused", "new source refused", "other refused"])
+        self.assertEqual(self.stage("ui")[:4], ["build written", "source refused", "new source refused", "other refused"])
         self.assertFalse((self.work / "web/dist").exists(), "the build came back into the pull request's folder")
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
     def test_other_reviewers_get_no_writable_folder(self):
         self.assertEqual(self.stage("review")[0], "build refused")
+
+    def test_npm_ci_cannot_empty_the_installed_packages(self):
+        # The packages are a link in a read-only folder: `npm ci` deletes them through the link and then fails.
+        for role in ("ui", "review"):
+            self.assertEqual(self.stage(role)[4], "npm changes nothing: true", role)
 
     def test_a_folder_with_tracked_files_stays_read_only(self):
         (self.work / "web/dist").mkdir()
