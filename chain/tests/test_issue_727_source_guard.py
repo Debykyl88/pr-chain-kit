@@ -43,6 +43,13 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((1, "TIMEOUTS addend=45"), found)
         self.assertIn((2, "TRANSIENT_CAPS addend=0"), found)
 
+    def test_tuning_named_mapping_keys_and_subscripts_are_reported(self):
+        source = 'settings = {"timeout": 30, "retry_cap": 0}\nsettings["wait_seconds"] = 45\n'
+        found = set(scan(source))
+        self.assertIn((1, "timeout=30"), found)
+        self.assertIn((1, "retry_cap=0"), found)
+        self.assertIn((2, "wait_seconds=45"), found)
+
     def test_literals_inside_wrappers_are_reported_in_tuning_contexts(self):
         source = (
             "time.sleep(float(30))\n"
