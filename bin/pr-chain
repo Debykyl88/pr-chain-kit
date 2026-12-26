@@ -3367,6 +3367,23 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         return None, "fork PR: only the author can push"
     if branch_head(info) != head:
         return None, "branch moved since the review"
+    retained_ref = f"refs/pr-chain/retained-fixes/{pr}/{head}"
+    retained = sh("git", "-C", str(CHECKOUT), "rev-parse", "--verify", f"{retained_ref}^{{commit}}")
+    retained_head = retained.stdout.strip()
+    if retained.returncode == 0 and retained_head != head:
+        ancestor = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, retained_head)
+        if ancestor.returncode == 0:
+            p = sh("git", "-C", str(CHECKOUT), "push", "origin",
+                   f"{retained_ref}:refs/heads/{info['headRefName']}", timeout=300)
+            if p.returncode:
+                return None, "push refused: " + p.stderr[-200:]
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref)
+            ledger(pr=pr, stage="push", round=rnd, head=retained_head, redfirst_flags=[])
+            return retained_head, "pushed retained fixer commit"
+        if ancestor.returncode == 1:
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref, check=True)
+        else:
+            return None, "could not verify the retained fixer commit"
     worker_merge_head = None
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
@@ -3475,6 +3492,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             return None, blocked + "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
         if p.returncode:
+            sh("git", "-C", str(CHECKOUT), "update-ref", retained_ref, new, check=True)
             return None, blocked + "push refused: " + p.stderr[-200:]
         ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
         note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
