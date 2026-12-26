@@ -1197,8 +1197,8 @@ def _confirmed_handoff_retry(ctx, snapshot, *, automatic):
             ):
                 return None
         return {"snapshot": current, "checkpoint": remote, "pr": pr}
-    except Exception:  # noqa: BLE001 -- resume requires complete authority and checkpoint evidence
-        return None
+    except Exception as exc:  # noqa: BLE001 -- resume requires complete authority and checkpoint evidence
+        return _passed_over(ctx, snapshot.record.resource.number, "handoff", exc) or None
 
 
 def _can_restore_claim(ctx, snapshot):
@@ -1485,6 +1485,24 @@ def _person_park(ctx, number, snapshot):
     return str(_record_value(snapshot, "park_reason") or ""), wake_ms / 1000
 
 
+def _passed_over(ctx, number, what, exc):
+    """Leave the reason in the log when work stays parked because something of it could not be read (#910)."""
+    if callable(log := getattr(ctx.pc, "log", None)):
+        log(f"#{number} passed over: its {what} could not be read: {str(exc)[:140]}")
+    return False
+
+
+def _local_save(ctx, number):
+    """This host's save of a pull request: {} without one, None when it cannot be read."""
+    try:
+        path = ctx.pc.state_path(number)
+        state = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _passed_over(ctx, number, "saved work", exc)
+        return None
+    return state if isinstance(state, dict) else {}
+
+
 def _park_released(ctx, number, snapshot):
     """Whether a person released a NEEDS-PERSON park (#640). Selection, the claim gate and the wake all decide here.
 
@@ -1506,19 +1524,16 @@ def _park_released(ctx, number, snapshot):
         if not isinstance(row, dict) or not isinstance(row.get("labels"), list) or label in _label_names(row):
             return False
         events = ctx.pc.label_events(number)
-    except Exception:  # noqa: BLE001 -- the ledger, GitHub or the timeline unreadable: not a release
-        return False
+    except Exception as exc:  # noqa: BLE001 -- the ledger, GitHub or the timeline unreadable: not a release
+        return _passed_over(ctx, number, "release by a person", exc)
     return bool(events) and events[-1][0] == "unlabeled" and events[-1][1] > parked
 
 
 def _checks_finished_here(ctx, pr):
     """Whether a free thread may go on with this exact head: every check finished before the review (#772), or it passed
     everything and only the last save of its landing was lost, which leaves READY with the landing's own fields (#918)."""
-    try:
-        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-    if not isinstance(state, dict) or not pr.get("headRefOid"):
+    state = _local_save(ctx, pr["number"])
+    if not state or not pr.get("headRefOid"):
         return False
     if state.get("status") == "READY":
         # The landing writes both after every approval. Without them an approval can still be missing (#920).
@@ -1565,11 +1580,8 @@ def _parked_pr_with_finished_checks(ctx, rows, settled, issues, order):
         number = row.get("number")
         if number in settled or pc.exclusion(number, row.get("headRefName") or ""):
             continue
-        try:
-            state = json.loads(pc.state_path(number).read_text())
-        except (OSError, ValueError, TypeError):
-            continue
-        if isinstance(state, dict) and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review"):
+        state = _local_save(ctx, number)
+        if state and (state.get("status"), state.get("ci_wait")) == ("WAITING-CI", "review"):
             parked[number] = (row, state)
     if not parked or pc.DRY or pc.resume_worker_limit() <= 1:  # with one thread, resume runs these reviews itself
         return None
@@ -1600,10 +1612,8 @@ def _pr_is_candidate(ctx, pr):
     branch = pr.get("headRefName") or ""
     if pc.exclusion(n, branch) or pc.batch_pr_reason(n, branch):
         return False
-    st_path = pc.state_path(n)
-    try:
-        state = json.loads(st_path.read_text()) if st_path.exists() else {}
-    except (OSError, ValueError):
+    state = _local_save(ctx, n)
+    if state is None:
         return False
     status = state.get("status")
     saved_head = state.get("head")
@@ -2243,8 +2253,8 @@ def _issue_rate_limit_wakes(ctx, snapshot):
             "--json", "number,state",
         )
         return issue.get("number") == snapshot.record.resource.number and issue.get("state") == "OPEN"
-    except Exception:  # noqa: BLE001 -- unavailable authority or GitHub keeps the claim parked
-        return False
+    except Exception as exc:  # noqa: BLE001 -- unavailable authority or GitHub keeps the claim parked
+        return _passed_over(ctx, snapshot.record.resource.number, "claim or state on GitHub", exc)
 
 
 def _machine_park_wakes(ctx, selected, snapshot, state):
@@ -2272,8 +2282,8 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
     try:
         info = ctx.pc.pr_info(selected["number"], fresh=True)
         current_head = ctx.pc.branch_head(info)
-    except Exception:  # noqa: BLE001 -- GitHub does not answer yet
-        return False
+    except Exception as exc:  # noqa: BLE001 -- GitHub does not answer yet
+        return _passed_over(ctx, selected["number"], "commit", exc)
     if limited:
         return True
     saved_head = state.get("head")
@@ -2356,16 +2366,16 @@ def _wake_satisfied(ctx, selected, snapshot):
         try:
             current, _ = _confirmed_waiting_revision(ctx, snapshot, condition, require_checkpoint=False)
             return True, current is not None and time.time() >= int(cooldown.group(1))
-        except Exception:  # noqa: BLE001 -- unavailable authority cannot confirm the retry
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- unavailable authority cannot confirm the retry
+            return True, _passed_over(ctx, snapshot.record.resource.number, "claim", exc)
     match = re.fullmatch(r"preflight-pr:([1-9][0-9]*)", condition)
     if match and snapshot.record.resource.kind.value == "issue":
         try:
             current, _ = _confirmed_waiting_revision(ctx, snapshot, condition, require_checkpoint=False)
             pr = ctx.pc.pr_info(int(match.group(1)), fresh=True)
             return True, current is not None and pr.get("state") in ("CLOSED", "MERGED")
-        except Exception:  # noqa: BLE001 -- unavailable provider data cannot wake the issue
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- unavailable provider data cannot wake the issue
+            return True, _passed_over(ctx, snapshot.record.resource.number, "pull request", exc)
     # An explicit request or changed local evidence can wake a failed issue build.
     # The authoritative wake condition records the previous failure. Its checkpoint can
     # be an earlier pre-failure snapshot, so do not infer the wake from saved
@@ -2385,8 +2395,8 @@ def _wake_satisfied(ctx, selected, snapshot):
             # No checkpoint is valid here only because the confirmed claim
             # revision above has no checkpoint pointer.
             return True, current is not None
-        except Exception:  # noqa: BLE001 -- provider or authority failure cannot confirm the retry
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- provider or authority failure cannot confirm the retry
+            return True, _passed_over(ctx, snapshot.record.resource.number, "claim", exc)
     if (
         condition == "status:RECOVERY-RETRY"
         and _is_handoff_retry_park(snapshot)
@@ -2448,8 +2458,8 @@ def _wake_satisfied(ctx, selected, snapshot):
                 )
                 if callable(writer):
                     writer(resource.number, why=ctx.why)
-        elif callable(log := getattr(ctx.pc, "log", None)):
-            log(f"#{snapshot.record.resource.number} passed over: its saved work could not be read: {str(exc)[:140]}")
+        else:
+            _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
     if state is None:
@@ -2457,12 +2467,7 @@ def _wake_satisfied(ctx, selected, snapshot):
             state_path = ctx.pc.state_path(selected["number"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
         except (OSError, ValueError) as exc:
-            if callable(log := getattr(ctx.pc, "log", None)):
-                log(
-                    f"#{snapshot.record.resource.number} passed over: its saved work "
-                    f"could not be read: {str(exc)[:140]}"
-                )
-            return True, False
+            return True, _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
     if mismatch := claim_status_mismatch(
         snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
     ):
@@ -2493,8 +2498,8 @@ def _wake_satisfied(ctx, selected, snapshot):
             try:
                 info = ctx.pc.pr_info(selected["number"], fresh=True)
                 current_head = ctx.pc.branch_head(info)
-            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
-                return True, False
+            except Exception as exc:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+                return True, _passed_over(ctx, selected["number"], "commit", exc)
         return True, (
             isinstance(current_head, str)
             and bool(current_head)
@@ -2517,31 +2522,29 @@ def _wake_satisfied(ctx, selected, snapshot):
                 and bool(current_head)
                 and current_head != saved_head
             )
-        except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed head
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- provider failure cannot confirm a changed head
+            return True, _passed_over(ctx, selected["number"], "commit", exc)
     if status == "READY":
         return True, ctx.external_entry in ("resume", "land") or bool(
             selected.get("requested")
         )
     if status == "AWAIT-HUMAN":
         saved_head = state.get("gate_head") or state.get("head")
+        unread = None
         if isinstance(saved_head, str) and saved_head:
             try:
                 info = ctx.pc.pr_info(selected["number"], fresh=True)
                 current_head = ctx.pc.branch_head(info)
-            except Exception:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
-                current_head = None
+            except Exception as exc:  # noqa: BLE001 -- provider failure cannot confirm a changed gate head
+                current_head, unread = None, exc
             if isinstance(current_head, str) and current_head and current_head != saved_head:
                 return True, True
         try:
-            return True, ctx.pc.human_signal(selected["number"], state)[0] in (
-                "approved",
-                "feedback",
-            )
+            if ctx.pc.human_signal(selected["number"], state)[0] in ("approved", "feedback"):
+                return True, True
+            return True, unread is not None and _passed_over(ctx, selected["number"], "commit", unread)
         except Exception as exc:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
-            if callable(log := getattr(ctx.pc, "log", None)):
-                log(f"#{selected['number']} passed over: its approval could not be read: {str(exc)[:140]}")
-            return True, False
+            return True, _passed_over(ctx, selected["number"], "approval", exc)
     if status == "WAITING-CI":
         if state.get("ci_wait") == "review":
             head = state.get("head") or state.get("gate_head")
@@ -2559,9 +2562,7 @@ def _wake_satisfied(ctx, selected, snapshot):
                 return True, True
             return True, not ctx.pc.ci_pending(selected["number"], head)
         except Exception as exc:  # noqa: BLE001 -- a CI transport error cannot confirm the wake
-            if callable(log := getattr(ctx.pc, "log", None)):
-                log(f"#{selected['number']} passed over: its checks could not be read: {str(exc)[:140]}")
-            return True, False
+            return True, _passed_over(ctx, selected["number"], "checks", exc)
     if status == "LAND-STOPPED":
         try:
             info = ctx.pc.pr_info(selected["number"], fresh=True)
@@ -2608,8 +2609,8 @@ def _wake_satisfied(ctx, selected, snapshot):
                 and current_updated_at is not None
                 and current_updated_at > parked_updated_at
             )
-        except Exception:  # noqa: BLE001 -- all provider metadata is needed to confirm this wake
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- all provider metadata is needed to confirm this wake
+            return True, _passed_over(ctx, selected["number"], "state on GitHub", exc)
     if status == "BATCH-READY":
         return True, ctx.pc.CFG.land_mode != "batch" or ctx.external_entry == "resume"
     if status == "RESTING":
@@ -2619,8 +2620,8 @@ def _wake_satisfied(ctx, selected, snapshot):
                 ctx.pc.branch_head(info) != state.get("head")
                 or time.time() >= (state.get("rest_until") or 0)
             )
-        except Exception:  # noqa: BLE001 -- a PR lookup failure cannot wake a resting resource
-            return True, False
+        except Exception as exc:  # noqa: BLE001 -- a PR lookup failure cannot wake a resting resource
+            return True, _passed_over(ctx, selected["number"], "commit", exc)
     return True, False
 
 
