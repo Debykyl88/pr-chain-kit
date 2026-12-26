@@ -217,10 +217,13 @@ def test_quota_pause_write_error_still_blocks_other_pr(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pc, "_run_agent", attempt)
 
-    def denied(*_args, **_kwargs):
-        raise PermissionError("pause registry is read-only")
-
     real_write = pc.write_json_atomic
+
+    def denied(path, *args, **kwargs):
+        if pathlib.Path(path) == limits_path:
+            raise PermissionError("pause registry is read-only")
+        return real_write(path, *args, **kwargs)
+
     monkeypatch.setattr(pc, "write_json_atomic", denied)
     with pytest.raises(pc.ModelLimit):
         pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "first", 811)
