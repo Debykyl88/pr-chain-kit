@@ -153,6 +153,16 @@ class BlockedShot(unittest.TestCase):
             self.assertFalse(self.blocked(self.REFUSED.replace(
                 "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
 
+    def test_a_path_that_the_reviewer_shortened_is_recognized(self):
+        full = "ENOENT: no such file or directory, mkdir .../web/frontend/dist"
+        for short in ("mkdir .../frontend/dist", "mkdir '\u2026/frontend/dist/assets'",
+                      "open '.../frontend/node_modules/.vite-temp/vite.config.ts'"):
+            self.assertTrue(self.blocked(self.REFUSED.replace(
+                full, f"ENOENT: no such file or directory, {short}")), short)
+        for wrong in ("mkdir .../docs/dist", "mkdir .../dist", "mkdir .../frontend/distance", "mkdir .../docs/frontend/dist"):
+            self.assertFalse(self.blocked(self.REFUSED.replace(
+                full, f"ENOENT: no such file or directory, {wrong}")), wrong)
+
     def test_a_missing_scenario_stays_a_finding(self):
         self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
 
