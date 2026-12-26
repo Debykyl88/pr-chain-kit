@@ -110,7 +110,11 @@ class _BatchAuthority:
                     for effect in pending
                 ):
                     return False
-                if any(effect != pending[0] for effect in pending[1:]):
+                without_start = [
+                    {key: value for key, value in effect.items() if key != "started_at_utc_ms"}
+                    for effect in pending
+                ]
+                if any(effect != without_start[0] for effect in without_start[1:]):
                     return False
                 started_at = [self.claims._pending_effect_started_at(member, effect)
                               for member, effect in zip(members, pending, strict=True)]

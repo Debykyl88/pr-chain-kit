@@ -1129,7 +1129,6 @@ class SharedAuthority:
             now = self._utc_ms_clock()
             pending_effect = current.record.pending_effect
             if (pending_effect is not None and pending_effect.get("kind") == "github-timeline"
-                    and pending_effect.get("batch") is None
                     and (type(pending_effect.get("started_at_utc_ms")) is not int
                          or pending_effect["started_at_utc_ms"] < 1)):
                 started_at = self._pending_effect_started_at(current, pending_effect)
