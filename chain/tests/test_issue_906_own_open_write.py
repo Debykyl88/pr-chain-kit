@@ -126,6 +126,57 @@ class OwnOpenWrite(unittest.TestCase):
         self.assertEqual(git(self.repo, "ls-remote", "origin", self.claim().record.owned_branch_ref).split()[0],
                          git(self.repo, "rev-parse", "HEAD"))
 
+    def test_a_refused_finished_commit_is_reoffered_without_another_fixer(self):
+        stage = self.root / "stage"
+        git(self.repo, "worktree", "add", "--detach", str(stage), self.head)
+        (stage / "file.txt").write_text("finished correction\n", encoding="utf-8")
+        git(stage, "commit", "-qam", "fix: the finished correction")
+        finished = git(stage, "rev-parse", "HEAD")
+        report = self.root / "report"
+        report.mkdir()
+        (report / "fix-report.md").write_text("FIXED\n", encoding="utf-8")
+        verdict = self.root / "verdict.md"
+        verdict.write_text("- P1 bin/pr-chain:1 - fixture finding\n", encoding="utf-8")
+        claim = self.claim()
+        ownership = []
+
+        def assert_owned():
+            if not ownership:
+                raise RuntimeError("ownership is not currently verified")
+
+        owner = SimpleNamespace(authority=self.authority, snapshot=claim, resource=self.resource, kind="pr", number=906,
+                                generation=claim.record.generation, run_id=claim.record.run_id,
+                                supervisor=SimpleNamespace(assert_owned=assert_owned),
+                                publisher=Publisher(self.authority, claim))
+
+        def drop(path, **_options):
+            if path.exists():
+                git(self.repo, "worktree", "remove", "--force", str(path))
+
+        with patch.object(pc, "WORK", self.root / "work"), patch.object(pc, "CHECKOUT", self.repo), \
+                patch.object(pc, "STOPFILE", self.root / "STOP"), patch.object(pc, "wt_for", return_value=stage), \
+                patch.object(pc, "drop_wt", drop), patch.object(pc, "make_wt", lambda *_args, **_options: None), \
+                patch.object(pc, "pr_info", return_value=self.info), \
+                patch.object(pc, "branch_head", return_value=self.head), \
+                patch.object(pc, "fetch", return_value=self.head), patch.object(pc, "issues_text", return_value=""), \
+                patch.object(pc, "public_pr_body", return_value=""), patch.object(pc, "pr_body_guidance", return_value=""), \
+                patch.object(pc, "ci_evidence", return_value=""), patch.object(pc, "render", return_value=""), \
+                patch.object(pc, "_shared_owner_context", return_value=owner), \
+                patch.object(pc, "CFG", SimpleNamespace(slug=self.resource.repository, branch="main",
+                                                         changelog_forbidden=set())), \
+                patch.object(pc.config, "SHARED_CONFIG", {"github": CONFIG}), \
+                patch.object(pc, "ledger", lambda **_row: None), patch.object(pc, "ruff_added", lambda *_args: []):
+            first = pc.fix(906, 1, "stub", verdict, self.head, None, done_in=report)
+            self.assertIsNone(first[0])
+            self.assertIn("ownership is unconfirmed", first[1])
+            self.assertFalse(stage.exists())
+            ownership.append(True)
+            with patch.object(pc, "run_agent", side_effect=AssertionError("a new fixer ran")):
+                pushed, note = pc.fix(906, 2, "stub", verdict, self.head, None)
+
+        self.assertEqual((pushed, note), (finished, "pushed retained fixer commit"))
+        self.assertEqual(git(self.repo, "ls-remote", "origin", owner.snapshot.record.owned_branch_ref).split()[0], finished)
+
     def test_an_open_merge_still_stops_the_push(self):
         with self.assertRaises(PendingEffect):
             Publisher(self.authority, self.claim()).perform(
