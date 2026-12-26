@@ -154,6 +154,12 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
                 mock.patch.object(shared_steps, "_limit_park", return_value=True):
             self.assertFalse(shared_steps._issue_rate_limit_wakes(self.ctx, self.claim("status:RECOVERY-RETRY", "issue")))
             self.assert_one_reason("rate limit")
+        absent = SimpleNamespace(exists=lambda: False)
+        self.ctx.pc.__dict__.update(STOPFILE=absent, NO_BUILD=absent)
+        with mock.patch.object(shared_steps, "_confirmed_waiting_revision", side_effect=self.broken), \
+                mock.patch.object(shared_steps, "_is_handoff_retry_park", return_value=True):
+            self.assertIsNone(shared_steps._confirmed_handoff_retry(self.ctx, self.claim("status:RECOVERY-RETRY", "issue"), automatic=False))
+        self.assert_one_reason("handoff")
 
     def test_a_local_save_that_cannot_be_read(self):
         row = {"number": 81, "headRefOid": "a" * 40, "headRefName": "x", "author": {"login": "me"}, "state": "OPEN"}
