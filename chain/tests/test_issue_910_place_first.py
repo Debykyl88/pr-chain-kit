@@ -57,6 +57,21 @@ class PlaceFirst(unittest.TestCase):
         self.ctx.shared.approved_prs = {81}  # its landing needs no free place (#835)
         self.assertEqual(self.pick({81: REFUSED, 82: PARKED}, {81, 82}), 81)
 
+    def test_an_approval_for_an_old_head_does_not_preempt_a_pr_with_a_place(self):
+        saved = SimpleNamespace(
+            exists=lambda: True,
+            read_text=lambda: '{"status":"AWAIT-HUMAN","gate_at":"2026-01-01T10:00:00Z","gate_head":"old"}',
+        )
+        self.ctx.pc.HUMAN_LABEL = "human-approved"
+        self.ctx.pc.state_path = lambda _number: saved
+        self.ctx.pc.human_signal = lambda *_args: ("approved", "2026-01-01T11:00:00Z")
+        self.ctx.shared.approved_prs = set()
+        stale = {"number": 81, "headRefOid": "new", "labels": [{"name": "human-approved"}]}
+
+        shared_steps._approved_here(self.ctx, stale)
+
+        self.assertEqual(self.pick({81: REFUSED, 82: PARKED}, {81, 82}), 82)
+
     def test_a_parked_one_that_no_pass_looked_at_goes_before_the_refused_one(self):
         rows = [{"number": 81}, {"number": 82}]
         self.ctx.pc.NO_BUILD = SimpleNamespace(exists=lambda: False)
