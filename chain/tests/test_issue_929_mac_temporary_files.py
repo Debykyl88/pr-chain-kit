@@ -62,8 +62,9 @@ class FreshCopies(unittest.TestCase):
             _copy_tree(self.source, self.base / "copy")
         self.assertEqual(looked_old, [])
 
+    @unittest.skipUnless(hasattr(os, "setxattr"), "Python reads and writes extended attributes on Linux only")
     def test_a_copy_for_an_agent_preserves_extended_attributes(self):
-        attribute = "com.example.pr_chain_test" if sys.platform == "darwin" else "user.pr_chain_test"
+        attribute = "user.pr_chain_test"
         source_file = self.source / "old.txt"
         os.setxattr(source_file, attribute, b"preserve-me")
         copied = self.base / "copy"
@@ -75,8 +76,9 @@ class FreshCopies(unittest.TestCase):
             template_config.copy_template(self.base / "config")
         self.assertIn("sub/old.txt", self.assert_read_now(self.base / "config"))
 
+    @unittest.skipUnless(hasattr(os, "setxattr"), "Python reads and writes extended attributes on Linux only")
     def test_a_test_template_copy_preserves_extended_attributes(self):
-        attribute = "com.example.pr_chain_test" if sys.platform == "darwin" else "user.pr_chain_test"
+        attribute = "user.pr_chain_test"
         source_file = self.source / "old.txt"
         os.setxattr(source_file, attribute, b"preserve-me")
         with patch.object(template_config, "TEMPLATE", self.source):
