@@ -123,8 +123,8 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
             _copy_tree(child, target, ignore_git=ignore_git, exclude_controller=exclude_controller)
         elif child.is_file():
             # Not copy2: it sets the old read time too, and macOS deletes such files from its temporary folder every night (#929).
-            source_stat = child.stat()
             shutil.copy(child, target, follow_symlinks=False)
+            source_stat = child.stat()
             # Keep the metadata copy2 preserves without restoring its stale access time.
             shutil._copyxattr(child, target, follow_symlinks=False)
             os.utime(target, ns=(time.time_ns(), source_stat.st_mtime_ns))
