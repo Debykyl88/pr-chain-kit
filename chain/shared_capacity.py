@@ -25,6 +25,7 @@ def reserve(
     open_pr_count,
     open_pr_numbers=None,
     reconcile_pending=None,
+    report=None,
 ):
     """Atomically place the verified owner in the finite-capacity set.
 
@@ -33,6 +34,7 @@ def reserve(
     registered while their old heartbeats stop counting against capacity, so a
     returning owner can be counted again.
     Closed PR claims are released.
+    A `report` dict receives what was counted, for the place log (#728).
     """
     owner = snapshot.record
     is_issue = owner.resource.kind == ResourceKind.ISSUE
@@ -41,6 +43,8 @@ def reserve(
     max_focus = inf if max_focus == -1 else max_focus
     max_open_prs = inf if max_open_prs == -1 else max_open_prs
     if max_focus == inf and (not is_issue or max_open_prs == inf):
+        if report is not None:
+            report.update(limit=max_focus)
         return True
     if callable(open_pr_numbers):
         authority._open_pr_numbers_provider = open_pr_numbers
@@ -52,7 +56,17 @@ def reserve(
         open_pr_count=open_pr_count,
         open_pr_numbers=open_pr_numbers,
         reconcile_pending=reconcile_pending,
+        report=report,
     )
+
+
+def _why_held(record):
+    """The reason the place log gives for a place that `record` holds (#728)."""
+    if record.lifecycle in ACTIVE:
+        return "being worked on"
+    if record.lifecycle == ClaimLifecycle.WAITING and record.wake_condition == "status:WAITING-CI":
+        return "waiting for CI checks"
+    return "an unconfirmed GitHub change is open"
 
 
 def _heartbeat_is_stale(authority, record):
@@ -118,6 +132,7 @@ def _reserve(
     open_pr_count,
     open_pr_numbers=None,
     reconcile_pending=None,
+    report=None,
 ):
     owner = snapshot.record
     is_issue = owner.resource.kind == ResourceKind.ISSUE
@@ -126,6 +141,7 @@ def _reserve(
     if max_focus == inf and (not is_issue or max_open_prs == inf):
         return True
     open_numbers = open_pr_numbers() if callable(open_pr_numbers) else open_pr_numbers
+    released = []  # over all tries: a claim is released once, also when the registry write has to be repeated
     for _ in range(12):
         before = authority.store.read_ref(REF)
         registry = authority.store.read_json(before, FILE) if before else {"repository": owner.resource.repository, "slots": []}
@@ -141,6 +157,7 @@ def _reserve(
             raise ValueError("open PR count must be nonnegative")
         retained = []
         held = []
+        why_held = {}
         inherited = False
         registered_owner = False
         owner_key = (owner.resource.ref, owner.generation)
@@ -196,12 +213,14 @@ def _reserve(
                             retained.append(refreshed)
                             if rec.pending_effect is not None or not _heartbeat_is_stale(authority, rec):
                                 held.append(refreshed)
+                                why_held[resource.ref] = _why_held(rec)
                         continue
                 if rec.pending_effect is None:
                     try:
                         authority.release_closed_pull_request(
                             replace(existing, open_pr_numbers=open_pr_numbers)
                         )
+                        released.append((resource.kind.value, resource.number))
                     except ClaimConflict:
                         latest = authority.read(resource)
                         if latest is not None:
@@ -226,6 +245,7 @@ def _reserve(
                                     or not _heartbeat_is_stale(authority, latest_record)
                                 ):
                                     held.append(refreshed)
+                                    why_held[resource.ref] = _why_held(latest_record)
                     continue
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
@@ -247,6 +267,11 @@ def _reserve(
                     key = (resource.ref, rec.generation)
                     live[key] = resource
                     held.append(retained_entry)
+                    why_held[resource.ref] = _why_held(rec)
+            elif (resource.kind == ResourceKind.PR and rec.lifecycle == ClaimLifecycle.WAITING
+                  and rec.wake_condition == "status:WAITING-CI"
+                  and (resource.kind.value, resource.number) not in released):
+                released.append((resource.kind.value, resource.number))
         returning_keys = set(returning)
         held = [
             entry
@@ -279,6 +304,11 @@ def _reserve(
             first_returner = returning[0] if returning else None
             if owner_key not in returning_keys or owner_key == first_returner:
                 allowance = 1
+        holders = [(resource.kind.value, resource.number, why_held[resource.ref])
+                   for resource in (ResourceIdentity.from_dict(entry["resource"]) for entry in held)]
+        if report is not None:
+            report.update(limit=max_focus, holders=holders, released=released, open_prs=count,
+                          full=None if len(held) < max_focus else "all places are taken")
         if (not inherited or registered_owner) and (
             len(held) >= max_focus + allowance
             or (
@@ -286,6 +316,8 @@ def _reserve(
                 and count + held_issues >= max_open_prs + allowance
             )
         ):
+            if report is not None:
+                report["full"] = report["full"] or f"the limit of {max_open_prs} open chain pull requests is reached"
             return False
         if owner_key in returning_keys:
             for entry in retained:
@@ -298,6 +330,11 @@ def _reserve(
         if allowance and needs_allowance and registered_owner and not overflow_active:
             next_overflow = {"resource": owner.resource.to_dict(), "generation": owner.generation}
         if retained == registry["slots"] and next_overflow == overflow:
+            if report is not None:
+                report.update(
+                    full=None,
+                    holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")],
+                )
             return True
         registry["slots"] = retained
         if next_overflow is None:
@@ -307,6 +344,11 @@ def _reserve(
         changed = authority.store.write_json(registry, FILE, parent_oid=before, message="Reserve scheduler capacity")
         revision = authority.store.write_record(replace(current.record, operation_id="reserve:" + uuid4().hex), current.oid)
         if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
+            if report is not None:
+                report.update(
+                    full=None,
+                    holders=[*holders, (owner.resource.kind.value, owner.resource.number, "being worked on")],
+                )
             return True
     raise ClaimConflict("repository capacity changed repeatedly during reservation")
 
