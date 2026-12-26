@@ -4515,7 +4515,8 @@ def issue_retry_policy(st, at=None, *, issue=None):
     policy["edit_scope"] = "text" if has_fingerprint else "any_update"
     policy["on_main_change"] = unreproduced and recent
     if policy["on_main_change"] and not has_fingerprint:
-        policy["main_change_hours"] = 24
+        window_hours = LEGACY_RECONSIDER_WINDOW / 3600
+        policy["main_change_hours"] = int(window_hours) if window_hours.is_integer() else window_hours
     policy["cooldown_seconds"] = max(0, int(ended + BUILD_ERROR_COOLDOWN - at + 0.999))
     return policy
 
