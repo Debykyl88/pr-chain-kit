@@ -200,6 +200,37 @@ def test_in_flight_quota_failures_keep_the_original_pause_start(monkeypatch, tmp
     assert pc.model_limits()["solo"]["since"] == clock[0]
 
 
+def test_quota_pause_write_error_still_blocks_other_pr(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: clock[0])
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    calls = []
+
+    def attempt(_role, _model, _brief, _cwd, outdir, pr, *_args, **_kwargs):
+        calls.append(pr)
+        outdir.mkdir(parents=True, exist_ok=True)
+        if pr == 811:
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1, "secs": 1}
+        return {"rc": 0, "secs": 1}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("pause registry is read-only")
+
+    real_write = pc.write_json_atomic
+    monkeypatch.setattr(pc, "write_json_atomic", denied)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "first", 811)
+
+    monkeypatch.setattr(pc, "write_json_atomic", real_write)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "second", 812)
+    assert calls == [811], f"a later PR started after the pause registry write failed: {calls}"
+
+
 def test_concurrent_quota_pauses_keep_distinct_commands(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
