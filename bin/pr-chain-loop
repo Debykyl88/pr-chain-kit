@@ -269,10 +269,17 @@ def backoff_until(slot):
 RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
 
 
-def resume_slot(running, last_resume, now, backoff_of):
+def looking_passes(running):
+    """The resume children that work on no PR right now: they only ask each parked one whether it can go on (#953)."""
+    working = {run["pid"] for run in shared_activity.live_runs(WORK)}
+    return [name for name, (p, *_rest) in running.items() if str(name).startswith("resume") and p.pid not in working]
+
+
+def resume_slot(running, last_resume, now, backoff_of, looking=()):
     """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
-    while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388)."""
-    if now - last_resume <= 180:
+    while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388). Beside one that only
+    looks it would do the same looking again, so it starts there after half an hour: then that one hangs (#953)."""
+    if now - last_resume <= (1800 if looking else 180):
         return None
     slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
     return slot if slot and now >= backoff_of(slot) else None
@@ -437,7 +444,7 @@ def main():
             # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
             # Two passes overlap, so a waiting upgrade starts new ones only for its first minutes: then the last one can end (#363).
             waited = time.time() - (draining.get("requested_at") or time.time()) if draining is not None else 0
-            free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
+            free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking_passes(running))
             if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
@@ -460,11 +467,12 @@ def main():
             # Shared selection is one policy decision over issues and PRs. Use the normal auto entry in every
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
-            # Resume children use up the limit too, but one thread always stays for new work: a pass over every parked PR can
-            # last for hours (#719).
-            resuming = sum(str(name).startswith("resume") for name in running)
+            # A resume child that works on a PR uses up the limit too, but one thread always stays for new work: a pass over
+            # every parked PR can last for hours (#719). One that only looks holds no thread (#953).
+            looking = len(looking_passes(running))
+            resuming = sum(str(name).startswith("resume") for name in running) - looking
             while (
-                (n_out := max(len(running) - int("batch-step" in running), chains_out())) - resuming
+                (n_out := max(len(running) - int("batch-step" in running), chains_out()) - looking) - resuming
                 < max(limit - resuming, 1) and time.time() >= next_auto
             ):
                 if last_batch_step and time.time() - last_batch_step >= 170:
