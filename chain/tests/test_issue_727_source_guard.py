@@ -45,6 +45,25 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((3, "deadline addend=120"), found)
         self.assertIn((4, "TRANSIENT_CAP addend=5"), found)
 
+    def test_mapping_defaults_are_reported_in_tuning_contexts(self):
+        cases = (
+            (
+                'def fetch(settings):\n    timeout = settings.get("timeout", 30)\n',
+                (2, "timeout addend=30"),
+            ),
+            (
+                'def fetch(settings):\n    run(timeout=settings.get("timeout", 30))\n',
+                (2, "timeout=30"),
+            ),
+            (
+                'def wait(settings):\n    deadline = time.monotonic() + settings.get("timeout", 120)\n',
+                (2, "deadline addend=120"),
+            ),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
     def test_container_controller_grace_uses_worker_stop_setting(self):
         tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
         assignment = next(node for node in ast.walk(tree)
