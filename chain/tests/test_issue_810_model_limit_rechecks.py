@@ -170,7 +170,7 @@ def test_fallback_health_check_respects_cap_reached_by_primary(monkeypatch):
 
     def check_cap():
         checks.append(True)
-        if len(checks) == 2:
+        if len(checks) == 3:
             raise SystemExit("daily token cap reached")
 
     monkeypatch.setitem(pc.LIM, "daily_token_cap", 1)
