@@ -2538,7 +2538,9 @@ def _wake_satisfied(ctx, selected, snapshot):
                 "approved",
                 "feedback",
             )
-        except Exception:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
+        except Exception as exc:  # noqa: BLE001 -- a human signal transport error cannot wake parked work
+            if callable(log := getattr(ctx.pc, "log", None)):
+                log(f"#{selected['number']} passed over: its approval could not be read: {str(exc)[:140]}")
             return True, False
     if status == "WAITING-CI":
         if state.get("ci_wait") == "review":
