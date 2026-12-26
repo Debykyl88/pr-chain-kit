@@ -2456,7 +2456,12 @@ def _wake_satisfied(ctx, selected, snapshot):
         try:
             state_path = ctx.pc.state_path(selected["number"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if callable(log := getattr(ctx.pc, "log", None)):
+                log(
+                    f"#{snapshot.record.resource.number} passed over: its saved work "
+                    f"could not be read: {str(exc)[:140]}"
+                )
             return True, False
     if mismatch := claim_status_mismatch(
         snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
