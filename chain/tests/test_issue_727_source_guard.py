@@ -45,6 +45,18 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((3, "deadline addend=120"), found)
         self.assertIn((4, "TRANSIENT_CAP addend=5"), found)
 
+    def test_numeric_strings_inside_wrappers_are_reported(self):
+        cases = (
+            ('run(timeout=int("30"))\n', "timeout"),
+            ('time.sleep(float("45"))\n', "sleep"),
+            ('deadline = time.monotonic() + int("120")\n', "deadline addend"),
+            ('TRANSIENT_CAP = int("0")\n', "TRANSIENT_CAP addend"),
+            ('timeout = settings.get("timeout", int("60"))\n', "timeout addend"),
+        )
+        for source, label in cases:
+            with self.subTest(label=label):
+                self.assertTrue(any(what.startswith(f"{label}=") for _, what in scan(source)), scan(source))
+
     def test_mapping_defaults_are_reported_in_tuning_contexts(self):
         cases = (
             (
