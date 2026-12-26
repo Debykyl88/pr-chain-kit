@@ -120,7 +120,7 @@ class BlockedShot(unittest.TestCase):
     """A shot that the sandbox made impossible is the chain's fault, not the pull request's."""
 
     REFUSED = ("- P2 none: THE shot - cannot be produced (PR browser proof: build failed at `ENOENT: no such file or "
-               "directory, mkdir .../frontend/dist`) - add a browser proof scenario")
+               "directory, mkdir .../web/frontend/dist`) - add a browser proof scenario")
 
     @classmethod
     def setUpClass(cls):
@@ -129,14 +129,15 @@ class BlockedShot(unittest.TestCase):
 
     def blocked(self, findings):
         pc = entry.SharedWorkerEntryTest.pc
-        with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",))):
+        with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
+                                                       ui_frontend_dir="web/frontend")):
             return pc.shot_blocked_by_sandbox("FAIL\nhead abc\nFindings:\n" + findings +
                                               "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n")
 
     def test_a_refused_write_is_recognized(self):
         self.assertTrue(self.blocked(self.REFUSED))
         self.assertTrue(self.blocked(self.REFUSED.replace(
-            "ENOENT: no such file or directory, mkdir .../frontend/dist",
+                "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
             "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
     def test_a_proof_that_writes_to_a_wrong_place_goes_to_the_fixer(self):
@@ -144,7 +145,13 @@ class BlockedShot(unittest.TestCase):
                       "EROFS: read-only file system, open '/work/web/frontend/tests/out.png'",
                       "ENOENT: no such file or directory, mkdir '/work/web/frontend/distance'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir .../frontend/dist", wrong)), wrong)
+                "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
+
+    def test_a_matching_basename_in_an_unrelated_folder_goes_to_the_fixer(self):
+        for wrong in ("EROFS: read-only file system, open 'docs/dist/proof.png'",
+                      "EROFS: read-only file system, open 'docs/node_modules/.vite-temp/vite.config.ts'"):
+            self.assertFalse(self.blocked(self.REFUSED.replace(
+                "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
 
     def test_a_missing_scenario_stays_a_finding(self):
         self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
