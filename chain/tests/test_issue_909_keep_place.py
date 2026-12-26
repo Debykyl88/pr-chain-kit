@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
+from shared_authority import (
+    GitPushRefStore,
+    ResourceIdentity,
+    ResourceKind,
+    SharedAuthority,
+)
 from shared_capacity import reserve
 
 SLUG = "sample/example"
