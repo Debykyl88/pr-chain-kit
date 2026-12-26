@@ -3378,7 +3378,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
     retained_ref = f"refs/pr-chain/retained-fixes/{pr}/{head}"
     retained = sh("git", "-C", str(CHECKOUT), "rev-parse", "--verify", f"{retained_ref}^{{commit}}")
     retained_head = retained.stdout.strip()
-    if retained.returncode == 0 and retained_head != head:
+    if retained.returncode == 0 and retained_head not in ("", head):
         ancestor = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, retained_head)
         if ancestor.returncode == 0:
             p = sh("git", "-C", str(CHECKOUT), "push", "origin",
