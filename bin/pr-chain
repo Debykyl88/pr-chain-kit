@@ -5393,11 +5393,14 @@ def retried_shots(shots):
 
 
 def shot_blocked_by_sandbox(text):
-    """True when a UI verdict's only finding is THE shot that could not be taken because the sandbox refused a write (#358)."""
+    """True when a UI verdict's only finding is THE shot, lost because a write to a folder the chain provides was refused
+    (#358): a build folder or the installed packages. A proof that writes anywhere else is the pull request's to fix."""
     findings = re.split(r"(?m)^(?:Earlier findings|Follow-up):", text.split("Findings:", 1)[-1])[0]
     findings = [line for line in findings.splitlines() if line.startswith("- P")]
-    return (len(findings) == 1 and "THE shot - cannot be produced" in findings[0]
-            and re.search(r"EROFS|read-only file system|(?:ENOENT|EACCES|EPERM)\b[^`]{0,80}\bmkdir\b", findings[0], re.I) is not None)
+    if len(findings) != 1 or "THE shot - cannot be produced" not in findings[0]:
+        return False
+    provided = "|".join(["node_modules", *(re.escape(Path(name).name) for name in CFG.ui_build_dirs)])
+    return re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*/(?:{provided})(?![\w-])", findings[0]) is not None
 
 
 def ui_review(pr, rnd, head, a, extra=None):
