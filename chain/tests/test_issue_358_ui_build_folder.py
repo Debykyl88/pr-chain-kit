@@ -29,7 +29,9 @@ def step(name, path):
 report.write_text('PASS\\n' + '\\n'.join([
     step('build', web / 'dist/assets/index.js'), step('source', web / 'src/app.tsx'),
     step('new source', web / 'src/new.tsx'), step('other', web.parent / 'other/dist/index.js'),
-    'npm changes nothing: ' + os.environ.get('npm_config_dry_run', 'no')]))
+    'npm changes nothing: ' + os.environ.get('npm_config_dry_run', 'no'),
+    step('vite temp', web / 'node_modules/.vite-temp/vite.config.ts'),
+    step('vite cache', web / 'node_modules/.vite/deps/_metadata.json')]))
 """
 
 
@@ -71,6 +73,20 @@ class BuildFolder(unittest.TestCase):
     def test_a_ui_reviewer_builds_and_cannot_touch_source(self):
         self.assertEqual(self.stage("ui")[:4], ["build written", "source refused", "new source refused", "other refused"])
         self.assertFalse((self.work / "web/dist").exists(), "the build came back into the pull request's folder")
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_a_ui_reviewer_can_write_vite_caches_in_private_dependencies(self):
+        packages = self.helper.root / "installed-packages"
+        (packages / "kept").mkdir(parents=True)
+        (packages / "kept/index.js").write_text("module.exports = 1\n")
+        (self.work / ".git/info/exclude").write_text("/web/node_modules\n")
+        (self.work / "web/node_modules").symlink_to(packages, target_is_directory=True)
+        build_dirs = ("web/dist", "web/node_modules/.vite-temp", "web/node_modules/.vite")
+        with patch.object(self.pc, "WORK", self.helper.root):
+            results = self.stage("ui", build_dirs=build_dirs)
+        self.assertEqual(results[5:7], ["vite temp written", "vite cache written"])
+        self.assertFalse((packages / ".vite-temp/vite.config.ts").exists())
+        self.assertFalse((packages / ".vite/deps/_metadata.json").exists())
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
     def test_other_reviewers_get_no_writable_folder(self):
