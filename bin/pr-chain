@@ -2680,6 +2680,8 @@ def cleanup_pr(pr, force=False, quiet=False):
     pdir = WORK / "prs" / str(pr)
     gone = 0
     for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
+        if job_elsewhere(pr):
+            return gone  # one began meanwhile, and the next folder can be its own
         if wt.exists():
             drop_wt(wt, force=force, quiet=quiet)
             gone += not wt.exists()
