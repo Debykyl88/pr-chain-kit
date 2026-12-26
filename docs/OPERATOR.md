@@ -446,7 +446,7 @@ is missing from this page or the README.
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
 | | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
-| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative |
+| `[land]` | `mode`, `max_base_age_hours`, `merge_bot_wait_seconds`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative; `merge_bot_wait_seconds` is 0 to 900 and only for a repository whose own bot merges approved PRs |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |

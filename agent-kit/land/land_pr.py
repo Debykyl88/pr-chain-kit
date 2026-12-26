@@ -306,9 +306,9 @@ while True:
         sys.exit(f"STOP: {s['mergeStateStatus']} {s['reviewDecision']}; not green: {waiting}")
     time.sleep(15)
 
-# The merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it
-# ("Merge already in progress"). Wait for the bot, and merge directly only if it has not acted.
-end = time.time() + 240
+# A merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it ("Merge already in progress").
+# Where the settings name one, it gets its turn first. Without one, this reads the PR once more and goes on (#935).
+end = time.time() + kit.MERGE_BOT_WAIT
 while True:
     s = state()
     if s["state"] != "OPEN" or s["headRefOid"] != head or time.time() >= end:
@@ -326,7 +326,8 @@ if s["state"] == "OPEN" and s["headRefOid"] == head:
         ready_conclusion = conclusion if identity != pre_ready_dod else pre_ready_dod_conclusion
         if not ready_conclusion or ready_conclusion.upper() not in PASSING:
             sys.exit(f"STOP: dod/ready-for-review did not pass after ready: {summary}")
-    print("the merge bot did not merge within 4 min; merging directly")
+    if kit.MERGE_BOT_WAIT:
+        print(f"the merge bot did not merge within {kit.MERGE_BOT_WAIT / 60:g} min; merging directly")
     gh(kit.MERGER, "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", head)
     time.sleep(3)
 s = state()

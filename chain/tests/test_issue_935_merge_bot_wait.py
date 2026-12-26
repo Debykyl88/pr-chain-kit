@@ -4,7 +4,6 @@
 land_pr.py runs under a virtual clock with a fake gh: a sleep of its own only moves the clock, so the waited seconds can be
 read at the end. Scratch folder, no network."""
 
-import json
 import os
 import pathlib
 import shutil
