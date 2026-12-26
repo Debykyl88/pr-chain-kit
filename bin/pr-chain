@@ -81,7 +81,7 @@ import controlled_agent  # noqa: E402
 import merge_flow  # noqa: E402  batch landing: the planner (git merge-tree only)
 import procs  # noqa: E402  process working folders (/proc or lsof)
 import runners  # noqa: E402
-from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
+from atomic import write_json_atomic, write_text_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
 from ruff_gate import attribution, install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
@@ -1982,12 +1982,12 @@ def limit_clock(until):
 
 
 def write_model_limits(rows):
-    """Persist a command pause; if atomic replacement fails, keep the same pause with a direct write."""
+    """Persist a command pause atomically, failing closed if both writers fail."""
     try:
         write_json_atomic(MODEL_LIMITS, rows, indent=1)
     except OSError as exc:
         try:
-            MODEL_LIMITS.write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
+            write_text_atomic(MODEL_LIMITS, json.dumps(rows, indent=1) + "\n")
         except OSError as fallback_exc:
             try:
                 STOPFILE.touch(exist_ok=True)
@@ -1995,7 +1995,7 @@ def write_model_limits(rows):
                 log(f"model pause registry and STOP file could not be written: {type(stop_exc).__name__}")
             stop = _model_limit_state_error()
             raise stop from fallback_exc
-        log(f"model pause registry atomic write failed; direct write succeeded ({type(exc).__name__})")
+        log(f"model pause registry JSON write failed; atomic text fallback succeeded ({type(exc).__name__})")
 
 
 def model_limit_lines():
