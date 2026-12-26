@@ -427,6 +427,21 @@ class GitPushRefStore:
         except ValueError as exc:
             raise RefStoreError(f"commit {oid} has an invalid timestamp") from exc
 
+    def pending_effect_started_at_utc_ms(self, oid: str, operation_id: str) -> int | None:
+        if not _valid_oid(oid):
+            raise RefStoreError(f"invalid commit object ID: {oid!r}")
+        result = self._git(
+            "log", "--first-parent", "--format=%H", "--fixed-strings",
+            f"--grep=pr-chain shared state {operation_id}", oid, check=False,
+        )
+        if result.returncode:
+            raise RefStoreError(f"could not inspect claim history for effect {operation_id!r}")
+        for candidate in result.stdout.splitlines():
+            pending = self.read_record(candidate).pending_effect
+            if pending is not None and pending.get("operation_id") == operation_id:
+                return self.commit_time_utc_ms(candidate)
+        return None
+
     def read_record(self, oid: str) -> ClaimRecord:
         value = self.read_json(oid, "record.json")
         return ClaimRecord.from_dict(value)
@@ -1450,6 +1465,12 @@ class SharedAuthority:
         started_at = pending.get("started_at_utc_ms")
         if type(started_at) is int and started_at > 0:
             return started_at
+        history_start = getattr(self.store, "pending_effect_started_at_utc_ms", None)
+        operation_id = pending.get("operation_id")
+        if callable(history_start) and isinstance(operation_id, str):
+            started_at = history_start(snapshot.oid, operation_id)
+            if type(started_at) is int and started_at > 0:
+                return started_at
         commit_time = getattr(self.store, "commit_time_utc_ms", None)
         return commit_time(snapshot.oid) if callable(commit_time) else None
 
