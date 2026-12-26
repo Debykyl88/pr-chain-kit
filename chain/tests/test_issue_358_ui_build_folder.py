@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""A UI reviewer may build the pull request's frontend, and its sandbox still protects every source file (#358)."""
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config  # noqa: E402
+import fixture_config  # noqa: E402
+import test_shared_worker_entry as entry  # noqa: E402
+
+git = entry.git
+# What an agent does in its folder. It writes one line for each step, so a refused write is visible and not fatal.
+AGENT = """
+import pathlib
+web, report = pathlib.Path({web!r}), pathlib.Path({report!r})
+def step(name, path):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('x')
+        return name + ' written'
+    except OSError as exc:
+        return name + ' refused'
+report.write_text('PASS\\n' + '\\n'.join([
+    step('build', web / 'dist/assets/index.js'), step('source', web / 'src/app.tsx'),
+    step('new source', web / 'src/new.tsx'), step('other', web.parent / 'other/dist/index.js')]))
+"""
+
+
+@unittest.skipUnless(shutil.which("bwrap") or shutil.which("sandbox-exec"),
+                     "needs the platform's normal read-only wrapper")
+class BuildFolder(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        entry.SharedWorkerEntryTest.setUpClass()
+        cls.pc = entry.SharedWorkerEntryTest.pc
+
+    def setUp(self):
+        self.helper = entry.SharedWorkerEntryTest("test_host_review_can_write_output_but_not_source")
+        self.helper.setUp()
+        self.addCleanup(self.helper.doCleanups)
+        self.work, self.outdir = self.helper.workspace, self.helper.outdir
+        for name in ("web/src/app.tsx", "other/index.js"):
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text("source\n")
+        (self.work / ".gitignore").write_text("dist/\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "frontend")
+
+    def stage(self, role, build_dirs=("web/dist",)):
+        """Run a stage with its real sandbox and give back what its agent could write."""
+        report = self.outdir / ("ui-verdict.md" if role == "ui" else "verdict.md")
+        script = AGENT.format(web=str(self.work.resolve() / "web"), report=str(report))
+        pc = self.pc
+        with self.helper._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
+             patch.object(pc, "CHECKOUT", self.work), patch.object(pc, "WT_ROOT", self.work.parent), \
+             patch.object(pc, "wt_for", return_value=self.work):
+            pc.CFG.ui_build_dirs = build_dirs
+            result = pc._run_shared_agent(
+                role, "fixture:model", self.outdir / "brief.md", self.outdir if role == "ui" else self.work, self.outdir,
+                7, None, None, dict(os.environ), "fixture prompt")
+        self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        return report.read_text().splitlines()[1:]
+
+    def test_a_ui_reviewer_builds_and_cannot_touch_source(self):
+        self.assertEqual(self.stage("ui"), ["build written", "source refused", "new source refused", "other refused"])
+        self.assertFalse((self.work / "web/dist").exists(), "the build came back into the pull request's folder")
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_other_reviewers_get_no_writable_folder(self):
+        self.assertEqual(self.stage("review")[0], "build refused")
+
+    def test_a_folder_with_tracked_files_stays_read_only(self):
+        (self.work / "web/dist").mkdir()
+        (self.work / "web/dist/kept.js").write_text("tracked\n")
+        git(self.work, "add", "-f", "web/dist/kept.js")
+        git(self.work, "commit", "-qm", "tracked build")
+        self.assertEqual(self.stage("ui")[0], "build refused")
+
+    def test_a_folder_that_git_does_not_ignore_stays_read_only(self):
+        self.assertEqual(self.stage("ui", build_dirs=("web/src",))[1:3], ["source refused", "new source refused"])
+
+    def test_a_link_out_of_the_folder_stays_read_only(self):
+        outside = self.helper.root / "outside"
+        outside.mkdir()
+        (self.work / "web/dist").symlink_to(outside)
+        with patch.object(self.pc, "CFG", SimpleNamespace(ui_build_dirs=("web/dist",))):
+            self.assertEqual(self.pc.ui_build_folders("ui", self.work), [])
+
+
+class Setting(unittest.TestCase):
+    def load(self, **ui):
+        cfg = config.Cfg()
+        cfg.load({"ui": ui}, env={}, near=config.UNSET, fallback=config.UNSET, folder=config.UNSET)
+        return cfg.ui_build_dirs
+
+    def test_default_is_the_dist_folder_of_the_frontend(self):
+        self.assertEqual(self.load(frontend_dir="web"), ("web/dist",))
+        self.assertEqual(self.load(), ())
+
+    def test_only_folders_inside_the_repository_are_accepted(self):
+        self.assertEqual(self.load(build_dirs=["a/out", "b"]), ("a/out", "b"))
+        for bad in ("dist", ["/etc"], ["../x"], ["."], [""], [1], [".git/hooks"]):
+            with self.assertRaises(SystemExit, msg=str(bad)):
+                self.load(build_dirs=bad)
+
+
+class BlockedShot(unittest.TestCase):
+    """A shot that the sandbox made impossible is the chain's fault, not the pull request's."""
+
+    REFUSED = ("- P2 none: THE shot - cannot be produced (PR browser proof: build failed at `ENOENT: no such file or "
+               "directory, mkdir .../frontend/dist`) - add a browser proof scenario")
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+        entry.SharedWorkerEntryTest.setUpClass()
+        cls.blocked = staticmethod(lambda findings: entry.SharedWorkerEntryTest.pc.shot_blocked_by_sandbox(
+            "FAIL\nhead abc\nFindings:\n" + findings + "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n"))
+
+    def test_a_refused_write_is_recognized(self):
+        self.assertTrue(self.blocked(self.REFUSED))
+        self.assertTrue(self.blocked(self.REFUSED.replace("ENOENT: no such file or directory, mkdir", "EROFS: read-only file system, open")))
+
+    def test_a_missing_scenario_stays_a_finding(self):
+        self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
+
+    def test_a_second_finding_keeps_the_failure(self):
+        self.assertFalse(self.blocked(self.REFUSED + "\n- P1 app.tsx:3: the button is cut off"))
+
+
+if __name__ == "__main__":
+    unittest.main()
