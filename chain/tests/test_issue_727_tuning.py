@@ -483,6 +483,7 @@ fixed("bin/pr-chain-loop", "range endpoint includes the configured number of res
 fixed("chain/chain_steps.py", "the redesign attempt counter starts at zero before it increments", "tries addend=0")
 fixed("chain/config.py", "zero is valid for the existing update drain setting", "updates_drain_resume_minutes addend=0")
 fixed("chain/github.py", "a rate-limit strike counter starts at zero", "strikes addend=0")
+fixed("chain/shared_authority.py", "a counter of timed-out pushes starts at zero", "timeouts=0")
 fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs addend=0")
 fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
 fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
