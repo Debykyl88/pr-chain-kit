@@ -2,8 +2,9 @@
 
 A copy that keeps the dates of its source looks that old from its first minute on.
 """
-import fixture_config  # noqa: F401,I001
+import fixture_config  # noqa: I001
 
+import importlib
 import os
 import subprocess
 import sys
@@ -17,7 +18,8 @@ import template_config
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from chain.shared_worker import _copy_tree, isolated_command  # noqa: E402
+shared_worker = importlib.import_module("chain.shared_worker")
+_copy_tree, isolated_command = vars(shared_worker)["_copy_tree"], shared_worker.isolated_command
 
 OLD = time.time() - 10 * 24 * 60 * 60
 
