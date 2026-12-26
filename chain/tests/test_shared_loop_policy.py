@@ -54,7 +54,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
             loop._reexec_if_selected = lambda **_kwargs: None
             loop.poll_budget = lambda: None
             loop.start_pause = lambda: 0
-            loop.chains_out = lambda: external_chains
+            loop.chains_out = lambda: external_chains + sum(name != "batch-step" and p.poll() is None for name, p in children)
             loop_deadline = time.monotonic() + 8
             children = []
             spawn = loop.spawn_logged_current
@@ -62,7 +62,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
             def tracked_spawn(*args, **kwargs):
                 child = spawn(*args, **kwargs)
                 if child is not None:
-                    children.append(child[0])
+                    children.append((args[1], child[0]))
                 return child
 
             loop.spawn_logged_current = tracked_spawn
@@ -85,7 +85,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
                         "LOOP_POLICY_STOP_COMMAND": stop_command,
                     }):
                 loop.main()
-            for child in children:
+            for _name, child in children:
                 child.wait(timeout=3)
             loop.spawn_logged_current = spawn
             if not calls.exists():
@@ -97,7 +97,7 @@ class SharedLoopPolicyTests(unittest.TestCase):
             with self.subTest(threads=threads):
                 calls = self._run_loop(threads, shared=True, stop_command="auto")
                 started = [args for args in calls if args and args[0] in ("auto", "run")]
-                self.assertEqual(len(started), 1, calls)
+                self.assertEqual(len(started), threads, calls)  # resume only looks here, so it holds no thread (#953)
                 self.assertEqual(started[0][:2], ["auto", "--land"], calls)
 
     def test_shared_auto_idle_result_is_recognized_for_loop_backoff(self):

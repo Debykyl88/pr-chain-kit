@@ -195,6 +195,7 @@ class LoopTurns(unittest.TestCase):
                 self.end = now[0] + seconds
                 self.command = None
                 live.append(self)
+                self.pid = len(live)  # each one works on a pull request: see live_runs below
 
             def poll(self):
                 return 0 if now[0] >= self.end else None
@@ -228,6 +229,7 @@ class LoopTurns(unittest.TestCase):
                 patch.object(loop, "say", lambda *_: None), patch.object(loop, "slot_ended", lambda *_: None),
                 patch.object(loop, "ended", lambda *_: ""), patch.object(loop, "last_result", lambda *_: "READY"),
                 patch.object(loop, "built_nothing", lambda _: built_nothing),
+                patch.object(loop.shared_activity, "live_runs", lambda _work: iter([{"pid": child.pid} for child in live])),
             ):
                 loop.main()
         self.assertLessEqual(peak[0], threads + 2)  # the two resume children, as before #719

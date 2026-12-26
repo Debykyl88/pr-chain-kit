@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import os
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,8 @@ class BatchLoopTurn(unittest.TestCase):
             both_busy_at = [None]
 
             class Process:
+                pid = 1  # every pass here works on a pull request: see live_runs below
+
                 def __init__(self, done=False):
                     self.done = done
                     self.returncode = 0
@@ -55,6 +58,7 @@ class BatchLoopTurn(unittest.TestCase):
                 if now[0] > 1000:
                     loop.STOP.touch()
 
+            loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter([{"pid": 1}]))
             loop.spawn_logged_current = spawn
             loop.chains_out = lambda: 0
             loop.threads = lambda: 2
