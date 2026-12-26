@@ -189,6 +189,8 @@ def scan(source):
             children, inside = node.values, True
         elif isinstance(node, ast.IfExp):
             children, inside = (node.test, node.body, node.orelse), True
+        elif isinstance(node, ast.Dict) and scan_get_defaults:
+            children, inside = (value for value in node.values if value is not None), True
         elif numeric_conversion(node):
             if numeric_string(node.args[0], include_zero=include_zero):
                 children, inside = (node.args[0],), True
@@ -488,6 +490,7 @@ fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs 
 fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
 fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
       "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("chain/shared_steps.py", "increments the per-head retry counter once", "_retryable_state_fields addend=1")
 fixed("chain/shared_steps.py", "seconds per hour and the existing exponential rest-backoff schedule",
       "deadline addend=3600", "deadline addend=2")
 fixed("bin/pr-chain", "seconds per minute/hour and the existing exponential rest-backoff schedule",
@@ -498,6 +501,7 @@ fixed("bin/pr-chain", "zero initializes a call budget, wait, or remaining retry 
 fixed("bin/pr-chain", "local workers receive no container grace period", "controller_wait_timeout addend=0")
 fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the first line is indexed at zero and capped at 80 characters",
       "retry_capped addend=0", "first addend=0", "first addend=80", "stale_counts addend=0")
+fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
 fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
 
 
