@@ -1,12 +1,13 @@
 """The hardcoded-value guard catches deadline arithmetic and zero-valued limits."""
 import ast
+import importlib
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain" / "tests"))
-from test_issue_727_tuning import scan  # noqa: E402
+scan = importlib.import_module("test_issue_727_tuning").scan
 
 
 class SourceGuard(unittest.TestCase):
@@ -31,6 +32,16 @@ class SourceGuard(unittest.TestCase):
     def test_nested_zero_cap_fallback_is_reported(self):
         source = "TRANSIENT_CAP = configured_cap or 0\n"
         self.assertIn((1, "TRANSIENT_CAP addend=0"), scan(source))
+
+    def test_numeric_values_in_nested_tuning_mappings_are_reported(self):
+        source = (
+            'TIMEOUTS = {"api": 30, "nested": {"write": configured or 45}}\n'
+            'TRANSIENT_CAPS = {"default": configured_cap or 0}\n'
+        )
+        found = set(scan(source))
+        self.assertIn((1, "TIMEOUTS addend=30"), found)
+        self.assertIn((1, "TIMEOUTS addend=45"), found)
+        self.assertIn((2, "TRANSIENT_CAPS addend=0"), found)
 
     def test_literals_inside_wrappers_are_reported_in_tuning_contexts(self):
         source = (
