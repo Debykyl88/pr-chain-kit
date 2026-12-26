@@ -129,19 +129,43 @@ def scan(source):
             return (node.args[-1],)
         return tuple(keyword.value for keyword in node.keywords if keyword.arg == "default")
 
-    def number_parts(node, *, include_zero=False):
+    def numeric_conversion(node):
+        if not isinstance(node, ast.Call) or not node.args:
+            return False
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        return fn in {"int", "float"}
+
+    def numeric_string(node, *, include_zero=False):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            return False
+        try:
+            value = float(node.value)
+        except ValueError:
+            try:
+                value = int(node.value, 0)
+            except ValueError:
+                return False
+        return include_zero or value != 0
+
+    def number_parts(node, *, include_zero=False, coerced_strings=False):
         if _number(node, include_zero=include_zero):
             yield node
             return
+        if coerced_strings and numeric_string(node, include_zero=include_zero):
+            yield node
+            return
         if isinstance(node, ast.Subscript):
-            yield from number_parts(node.value, include_zero=include_zero)
+            yield from number_parts(node.value, include_zero=include_zero, coerced_strings=coerced_strings)
+            return
+        if numeric_conversion(node):
+            yield from number_parts(node.args[0], include_zero=include_zero, coerced_strings=True)
             return
         if isinstance(node, ast.Call) and get_defaults(node):
             for default in get_defaults(node):
-                yield from number_parts(default, include_zero=include_zero)
+                yield from number_parts(default, include_zero=include_zero, coerced_strings=coerced_strings)
             return
         for child in ast.iter_child_nodes(node):
-            yield from number_parts(child, include_zero=include_zero)
+            yield from number_parts(child, include_zero=include_zero, coerced_strings=coerced_strings)
 
     def wrapped_number(node, *, include_zero=False):
         if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
@@ -152,14 +176,24 @@ def scan(source):
             or wrapped_number(arg, include_zero=include_zero)
         ))
 
-    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False):
+    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False, coerced_strings=False):
+        coerced_strings = coerced_strings or scan_get_defaults
         if inside and _number(node, include_zero=include_zero):
+            yield node
+            return
+        if coerced_strings and numeric_string(node, include_zero=include_zero):
             yield node
             return
         if isinstance(node, ast.BoolOp):
             children, inside = node.values, True
         elif isinstance(node, ast.IfExp):
             children, inside = (node.test, node.body, node.orelse), True
+        elif numeric_conversion(node):
+            if numeric_string(node.args[0], include_zero=include_zero):
+                children, inside = (node.args[0],), True
+            else:
+                children = ast.iter_child_nodes(node)
+            coerced_strings = True
         elif wrapped_number(node, include_zero=include_zero):
             children, inside = node.args, True
         elif scan_get_defaults and get_defaults(node):
@@ -168,7 +202,8 @@ def scan(source):
             children = ast.iter_child_nodes(node)
         for child in children:
             yield from fallback_parts(
-                child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults
+                child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults,
+                coerced_strings=coerced_strings,
             )
 
     def addends(node, *, include_zero=False, scan_get_defaults=False):
@@ -193,7 +228,7 @@ def scan(source):
                 else:
                     yield from deadline_addends(operand)
         else:
-            yield from number_parts(node)
+            yield from number_parts(node, coerced_strings=True)
 
     def uses_clock(node):
         return any(
@@ -218,7 +253,7 @@ def scan(source):
                     if _number(kw.value, include_zero=True):
                         hit(node, kw.arg, kw.value)
                     elif isinstance(kw.value, ast.Call) and TUNING_CONTEXT.search(kw.arg):
-                        for value in number_parts(kw.value, include_zero=True):
+                        for value in number_parts(kw.value, include_zero=True, coerced_strings=True):
                             hit(node, kw.arg, value)
                     else:
                         for value in fallback_parts(
@@ -229,7 +264,7 @@ def scan(source):
                 if _number(node.args[0]):
                     hit(node, fn, node.args[0])
                 elif not text_join:
-                    for value in number_parts(node.args[0]):
+                    for value in number_parts(node.args[0], coerced_strings=True):
                         hit(node, fn, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
@@ -356,7 +391,7 @@ fixed("chain/shared_checkpoint.py", STORED, "DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1
       "__init__(heartbeat_interval)=15 * 60", "__init__(checkpoint_interval)=15 * 60")
 fixed("chain/shared_checkpoint.py", POLL, "__init__(poll_interval)=0.25")
 fixed("chain/shared_checkpoint.py", CAS, "range=3")
-fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1")
+fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1", "compare='040000'")
 fixed("chain/shared_config.py", FORMAT, "range=4")
 fixed("chain/shared_config.py", RULE, "file_limit addend=8388608", "total_limit addend=67108864")
 fixed("chain/shared_config.py", STORED, "interval addend=6 * 3600")
@@ -418,11 +453,16 @@ fixed("chain/chain_engine.py", SENTINEL, "limit_of addend=-1", "limits addend=-1
 fixed("chain/config.py", "workflow timeout sentinel, update-setting defaults, and seconds-per-hour conversion",
       "agent_timeout addend=-1", "agent_timeout addend=60", "raw_interval addend=6", "raw_minutes addend=20",
       "updates_drain_resume_minutes addend=1440", "updates_drain_resume_minutes addend=20")
-fixed("chain/github.py", "HTTP status codes and an event counter", "_limit_answer addend=(403, 429)", "strikes addend=1")
+fixed("chain/github.py", "HTTP status codes and an event counter", "_limit_answer addend=(403, 429)", "_limit_answer addend='0'", "strikes addend=1")
 fixed("chain/shared_capacity.py", SENTINEL, "max_focus addend=-1", "max_open_prs addend=-1")
 fixed("chain/shared_steps.py", STORED, "max_hours addend=8", "delay_seconds=10")
 fixed("chain/shared_steps.py", "lifecycle claim IDs use milliseconds", "stage addend=1000")
 fixed("chain/shared_worker.py", POLL, "deadline addend=0.1")
+fixed("chain/chain_engine.py", SENTINEL, "limit_of addend='inf'", "limits addend='inf'")
+fixed("chain/shared_steps.py", SENTINEL, "limit_focus addend='inf'", "limit_open addend='inf'")
+fixed("chain/shared_worker.py", "None means the worker has no timeout", "deadline addend='inf'")
+fixed("bin/pr-chain-board", SENTINEL, "cap='inf'")
+fixed("bin/worktree-janitor", "the existing environment override for its minimum idle age", "MIN_IDLE_H addend='6'")
 fixed("bin/pr-chain", SENTINEL, "AGENT_TIMEOUT addend=-1", "agent_tokens addend=-1")
 fixed("bin/pr-chain", "the Python suite gets three check-timeout allowances; other checks get one",
       "fold_timeout addend=3", "fold_timeout addend=1")
