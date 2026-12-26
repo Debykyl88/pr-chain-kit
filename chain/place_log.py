@@ -73,14 +73,33 @@ def closed(pc, number, reason):
         note(pc, "pr", number, GAVE_BACK, reason)
 
 
-def _state_from_log(log_path):
-    """Recover confirmed state when the sidecar could not be saved."""
-    last, held, limit, known = {}, {}, None, True
+def _state_from_log(log_path, initial=None):
+    """Recover confirmed state from log events after the sidecar's last event."""
+    if initial is None:
+        last, held, limit, known = {}, {}, None, True
+        state_last = {}
+        state_held = {}
+        matched = {}
+    else:
+        state_last = dict(initial["last"])
+        state_held = initial["held"]
+        last = dict(state_last)
+        held = dict(state_held) if isinstance(state_held, dict) else None
+        limit = initial["limit"]
+        known = held is not None
+        matched = {}
     try:
         lines = log_path.read_text().splitlines()
-    except (OSError, UnicodeError):
+    except FileNotFoundError:
+        if initial is not None:
+            return last, held, limit, known
         return {}, {}, None, False
-    for previous in lines:
+    except (OSError, UnicodeError):
+        return last, None, limit, False
+
+    entries = []
+    log_keys = set()
+    for index, previous in enumerate(lines):
         _, separator, rest = previous.partition(" | ")
         key, separator, rest = rest.partition(" | ")
         event, separator, detail = rest.partition(" | ")
@@ -91,13 +110,31 @@ def _state_from_log(log_path):
             continue
         occupancy, holder_separator, holder_names = metrics.partition(" | held by: ")
         holder_suffix = f" | held by: {holder_names}" if holder_separator else ""
+        entry = (index, key, event, reason, occupancy, holder_separator, holder_names, holder_suffix)
+        entries.append(entry)
+        log_keys.add(key)
+        if initial is not None and state_last.get(key) == [event, reason + holder_suffix]:
+            matched[key] = index
+
+    if initial is not None:
+        if any(key in log_keys and key not in matched for key in state_last):
+            held = None
+            known = False
+
+    for index, key, event, reason, occupancy, holder_separator, holder_names, holder_suffix in entries:
+        if initial is not None and key in state_last:
+            if key not in matched or index <= matched[key]:
+                continue
         last[key] = [event, reason + holder_suffix]
         if event in (TOOK, TAKEN_OVER):
-            held[key] = WORKING
+            if held is not None:
+                held[key] = WORKING
         elif event in (PARKED_KEEPS, STILL_HELD):
-            held[key] = reason
+            if held is not None:
+                held[key] = reason
         elif event in (GAVE_BACK, PARKED_FREE):
-            held.pop(key, None)
+            if held is not None:
+                held.pop(key, None)
         if holder_separator:
             recovered = {}
             valid = True
@@ -110,6 +147,9 @@ def _state_from_log(log_path):
             if valid:
                 held = recovered
                 known = True
+            else:
+                held = None
+                known = False
         if " of " in occupancy:
             count, _, shown_limit = occupancy.partition(" of ")
             try:
@@ -143,18 +183,23 @@ def _state_from_log(log_path):
                         limit = None
             known = False
         else:
+            held = None
             known = False
     return last, held, limit, known
 
 
 def _write(pc, key, event, reason, report, echo):
     path = pc.WORK / "places-state.json"
+    log_path = pc.WORK / "places.log"
     try:
         state = json.loads(path.read_text())
-        last, held, limit = dict(state["last"]), state["held"], state["limit"]
+        last, held, limit, known = _state_from_log(log_path, state)
+        if not known:
+            held = None
     except (OSError, ValueError, KeyError, TypeError):
-        last, recovered_held, limit, known = _state_from_log(pc.WORK / "places.log")
-        held = recovered_held if known else None
+        last, held, limit, known = _state_from_log(log_path)
+        if not known:
+            held = None
     if report and "holders" in report:
         held = {_name(kind, number): why for kind, number, why in report["holders"]}
         limit = report["limit"]
@@ -180,7 +225,6 @@ def _write(pc, key, event, reason, report, echo):
         shown = "no limit" if limit in (None, -1, float("inf")) else limit
         places = f"places {'not counted yet,' if held is None else len(held)} {'limit' if held is None else 'of'} {shown}"
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {key} | {event} | {reason} | {places}{holders}"
-        log_path = pc.WORK / "places.log"
         already_logged = False
         try:
             with open(log_path) as fh:
