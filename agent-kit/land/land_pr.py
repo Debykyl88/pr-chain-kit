@@ -306,12 +306,25 @@ while True:
         sys.exit(f"STOP: {s['mergeStateStatus']} {s['reviewDecision']}; not green: {waiting}")
     time.sleep(15)
 
+
+def settled(s):
+    """GitHub counts an approval, works out the merge state and reruns the readiness check some seconds late (#935)."""
+    if was_draft:
+        identity, conclusion, _ = latest_dod()
+        if identity == pre_ready_dod or not conclusion:
+            return False
+    return (not s["isDraft"] and s.get("reviewDecision") != "REVIEW_REQUIRED"
+            and s["mergeStateStatus"] not in ("UNKNOWN", "BLOCKED"))
+
+
 # A merge bot merges an approved, ready, CLEAN PR on its own; merging here too races it ("Merge already in progress").
-# Where the settings name one, it gets its turn first. Without one, this reads the PR once more and goes on (#935).
-end = time.time() + kit.MERGE_BOT_WAIT
+# Where the settings name one, it gets its turn first. Without one, the first settled reading decides.
+start = time.time()
 while True:
     s = state()
-    if s["state"] != "OPEN" or s["headRefOid"] != head or time.time() >= end:
+    waited = time.time() - start
+    if (s["state"] != "OPEN" or s["headRefOid"] != head or waited >= max(240, kit.MERGE_BOT_WAIT)
+            or waited >= kit.MERGE_BOT_WAIT and settled(s)):
         break
     time.sleep(15)
 if s["state"] == "OPEN" and s["headRefOid"] == head:
