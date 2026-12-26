@@ -477,5 +477,44 @@ def test_board_state_exposes_active_model_limit(monkeypatch):
     assert "model_limits" in board.PAGE
 
 
+def test_long_quota_result_is_not_lost_after_diagnostic_trailer(monkeypatch, tmp_path):
+    monkeypatch.setattr(pc, "MODEL_LIMITS", tmp_path / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+
+    def quota_with_trailer(_role, _model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n" + "diagnostic detail " * 400)
+        return {"rc": 1, "secs": 1}
+
+    monkeypatch.setattr(pc, "_run_agent", quota_with_trailer)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "long-run", 811)
+    assert "solo" in pc.model_limits()
+
+
+def test_unreadable_quota_result_blocks_the_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(pc, "MODEL_LIMITS", tmp_path / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    outdir = tmp_path / "unreadable-run"
+    err_path = outdir / "err.txt"
+    real_read_text = pathlib.Path.read_text
+
+    def quota_attempt(_role, _model, _brief, _cwd, agent_outdir, _pr, *_args, **_kwargs):
+        agent_outdir.mkdir(parents=True, exist_ok=True)
+        (agent_outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        return {"rc": 1, "secs": 1}
+
+    def deny_error_log(path, *args, **kwargs):
+        if path == err_path:
+            raise PermissionError("agent error log is unreadable")
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(pc, "_run_agent", quota_attempt)
+    monkeypatch.setattr(pathlib.Path, "read_text", deny_error_log)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, outdir, 811)
+    assert "solo" in pc.model_limits()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
