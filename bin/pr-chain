@@ -109,6 +109,7 @@ kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
+import shared_activity  # noqa: E402  which jobs run on this computer
 
 
 class IssueBudgetStop(Exception):
@@ -2660,6 +2661,13 @@ def pr_leftovers(pr):
             + list(CODE_INDEX.glob(stem + "*")))
 
 
+def job_elsewhere(pr):
+    """True while a job of another process on this computer works on this PR. Jobs register in active-runs/; `claims/<n>/pid`
+    has no writer any more, so every running job looked dead (#943). A process's own job does not count: it tidies up at its end."""
+    return any(run["kind"] == "pr" and run["number"] == int(pr) and run["pid"] != os.getpid()
+               for run in shared_activity.live_runs(WORK))
+
+
 def cleanup_pr(pr, force=False, quiet=False):
     """A chain that ended needs none of the working copies its stages made. Remove every worktree of the PR (with the code
     index each built), the UI stacks' build output and orphan round worktrees. `force` (the PR merged or closed) also
@@ -2667,8 +2675,7 @@ def cleanup_pr(pr, force=False, quiet=False):
     Leftovers of finished PRs are what fills the disk. Returns how many worktrees went."""
     if DRY:
         return 0
-    claim = CLAIMS / str(pr)
-    if claim.exists() and pid_alive((claim / "pid").read_text().strip() if (claim / "pid").exists() else ""):
+    if job_elsewhere(pr):
         return 0  # a chain is working on it right now
     pdir = WORK / "prs" / str(pr)
     gone = 0
@@ -5762,7 +5769,7 @@ def doctor():
             set_state(n, status="CLOSED", why=f"doctor: GitHub no longer lists the PR as open (state was {s})")
             states[n] = "CLOSED"
             rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open", action="set to CLOSED"))
-        elif s == "running" and not pid_alive((CLAIMS / str(n) / "pid").read_text().strip() if (CLAIMS / str(n) / "pid").exists() else ""):
+        elif s == "running" and not job_elsewhere(n):
             # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
             # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
             # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
