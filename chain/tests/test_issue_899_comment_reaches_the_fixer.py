@@ -69,6 +69,8 @@ class CommentReachesTheFixerTest(unittest.TestCase):
                 self.assertEqual(self.dispatch({**WAITING, "status": status}), "resume_seed_check")
                 self.assertIn(FIRST[1], self.ctx.seed.read_text())
                 self.assertEqual(self.dispatch({**WAITING, "status": status}, signal=(None, None)), "new_pr")
+                self.assertEqual(self.dispatch({**WAITING, "status": status}, head="h1", only_main=True), "resume_seed_check")
+                self.assertEqual(self.dispatch({**WAITING, "status": status}, head="h1"), "new_pr")
 
     def test_a_retry_without_an_open_comment_starts_a_review(self):
         retry = {**WAITING, "status": "RECOVERY-RETRY"}
