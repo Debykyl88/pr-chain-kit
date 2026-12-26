@@ -469,6 +469,49 @@ class SharedWakeResumeTest(unittest.TestCase):
         self.pc.log.assert_called_once()
         self.assertIn("permission denied", self.pc.log.call_args.args[0])
 
+    def test_human_signal_read_error_is_logged_after_candidate_approval(self):
+        state = {
+            "status": "AWAIT-HUMAN",
+            "gate_head": OLD_HEAD,
+            "gate_at": "2026-12-14T10:00:00Z",
+        }
+        self.state_path.parent.mkdir(parents=True)
+        self.state_path.write_text(json.dumps(state))
+        self.ctx.external_entry = "auto"
+        self.ctx.shared.approved_prs = set()
+        self.pc.HUMAN_LABEL = "human-approved"
+        self.pc.log = Mock()
+        self.pc.human_signal = Mock(return_value=("approved", "2026-12-14T10:01:00Z"))
+        selected = {
+            "kind": "pr",
+            "number": PR,
+            "pr": {"number": PR, "headRefOid": OLD_HEAD, "labels": [{"name": "human-approved"}]},
+        }
+        self.assertTrue(shared_steps._approved_here(self.ctx, selected["pr"]))
+        self.pc.human_signal = Mock(side_effect=TimeoutError("review API timeout"))
+        snapshot = SimpleNamespace(
+            oid="parked-claim",
+            record=SimpleNamespace(
+                resource=ResourceIdentity(REPO, ResourceKind.PR, PR),
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="parked-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+        )
+
+        with (
+            patch.object(shared_steps, "_limit_park", return_value=False),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=None),
+            patch.object(shared_steps, "claim_status_mismatch", return_value=None),
+            patch.object(shared_steps, "_clear_checkpoint_mismatch_reason"),
+            patch.object(shared_steps, "_machine_park_wakes", return_value=None),
+        ):
+            self.assertFalse(shared_steps._resting_claim_wake_satisfied(self.ctx, selected, snapshot))
+
+        self.pc.log.assert_called_once()
+        self.assertIn("review API timeout", self.pc.log.call_args.args[0])
+
     def recovery_retry_snapshot(self):
         parked, saved_state = parked_snapshot()
         parked.record.wake_condition = "status:RECOVERY-RETRY"
