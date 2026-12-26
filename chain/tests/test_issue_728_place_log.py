@@ -269,7 +269,7 @@ class VerifyTests(Case):
             heartbeat_interval_seconds=900, missed_heartbeat_count=3)
         open_prs = [{"number": s.record.resource.number, "author": {"login": "chain-bot"}} for s in others
                     if s.record.lifecycle is not ClaimLifecycle.WAITING]  # a waiting one stands for a closed pull request
-        ctx = NS(pc=self.pc(), limits={"prs_at_once": limit, "max_open_prs": -1}, why="",
+        ctx = NS(pc=self.pc(is_our_author=lambda _login: True), limits={"prs_at_once": limit, "max_open_prs": -1}, why="",
                  shared=NS(pr_snapshot=mine, pr_number=9, handoff=False))
         with patch.object(shared_steps, "_authority", return_value=authority), \
                 patch.object(shared_steps, "_activate"), patch.object(shared_steps, "_open_prs", return_value=open_prs):
