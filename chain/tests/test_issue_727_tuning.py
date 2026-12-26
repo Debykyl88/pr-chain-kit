@@ -98,6 +98,8 @@ RETURN_NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|c
 RETURN_NAMES = {"agent_run_count", "agent_tokens", "codex_usage"}
 TUNING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|tries|retry|retries|seconds|secs|minutes|days|hours|"
                             r"slots|idle|strikes|reds|interval|delay|stale)", re.IGNORECASE)
+MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|count|counts|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                              r"slots|idle|strikes|reds|interval|delay|stale)", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
@@ -189,6 +191,8 @@ def scan(source):
             children, inside = node.values, True
         elif isinstance(node, ast.IfExp):
             children, inside = (node.test, node.body, node.orelse), True
+        elif isinstance(node, ast.Dict) and scan_get_defaults:
+            children, inside = (value for value in node.values if value is not None), True
         elif numeric_conversion(node):
             if numeric_string(node.args[0], include_zero=include_zero):
                 children, inside = (node.args[0],), True
@@ -241,7 +245,21 @@ def scan(source):
             for child in ast.walk(node)
         )
 
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    tuning_values = set()
+    for statement in tree.body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target] if isinstance(statement, ast.AnnAssign) else []
+        if any(isinstance(target, ast.Name) and target.id == "TUNING" for target in targets) and statement.value is not None:
+            tuning_values.update(ast.walk(statement.value))
+    for node in ast.walk(tree):
+        if node in tuning_values:
+            continue
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and isinstance(key.value, str) and MAPPING_CONTEXT.search(key.value)
+                        and value is not None):
+                    for number in number_parts(value, include_zero=True, coerced_strings=True):
+                        hit(node, key.value, number)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and uses_clock(node):
             for addend in deadline_addends(node):
                 hit(node, "deadline addend", addend)
@@ -288,18 +306,22 @@ def scan(source):
                             hit(node, "compare", value)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                name = getattr(target, "id", getattr(target, "attr", ""))
-                if NAME.search(name):
+                key = target.slice if isinstance(target, ast.Subscript) else None
+                name = (key.value if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        else getattr(target, "id", getattr(target, "attr", "")))
+                mapping_key = isinstance(target, ast.Subscript) and isinstance(key, ast.Constant) and isinstance(key.value, str)
+                setting_context = bool(TUNING_CONTEXT.search(name) or mapping_key)
+                if (MAPPING_CONTEXT.search(name) if mapping_key else NAME.search(name)):
                     if _number(node.value, include_zero=True):
                         hit(node, name, node.value)
-                    elif (TUNING_CONTEXT.search(name) and isinstance(node.value, ast.Call)
+                    elif (setting_context and isinstance(node.value, ast.Call)
                           and (node.value.func.attr if isinstance(node.value.func, ast.Attribute)
                                else getattr(node.value.func, "id", "")) not in {"get", "max", "min", "range"}):
                         for value in number_parts(node.value, include_zero=True):
                             hit(node, f"{name} addend", value)
                     else:
                         for addend in addends(
-                            node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name))
+                            node.value, include_zero=True, scan_get_defaults=setting_context
                         ):
                             hit(node, f"{name} addend", addend)
         elif isinstance(node, ast.AugAssign):
@@ -370,7 +392,7 @@ fixed("chain/controlled_agent.py", POLL, "run(interval)=0.1", "run_registered(in
 fixed("chain/dependencies.py", FORMAT, "_MAX_VERSION_COMPONENT_DIGITS=4300", "maxsplit=1")
 fixed("chain/dependencies.py", "how many package names a message shows", "compare=3")
 fixed("chain/egress_proxy.py", PROXY, "TLS_RECORD_LIMIT=16384", "CLIENT_HELLO_TIMEOUT=10", "default=3128",
-      "compare=1000", "settimeout=10", "settimeout=30", "blocked_log_count=1001")
+      "compare=1000", "limit=1000", "settimeout=10", "settimeout=30", "blocked_log_count=1001")
 fixed("chain/github.py", FORMAT, "EX_LIMITED=75", "max_pages=30")
 fixed("chain/github.py", ALL_PAGES, "issue_dependency_counts(max_pages)=1000", "compare=1000")
 fixed("chain/github.py", PAGES, "prs(max_pages)=10", "issues(max_pages)=10")
@@ -431,6 +453,11 @@ fixed("chain/chain_steps.py", "increments one redesign attempt", "tries addend=1
 fixed("chain/egress_proxy.py", "initializes or increments the blocked-message counter",
       "blocked_log_count=0", "blocked_log_count=1")
 fixed("chain/github.py", "force a fresh read or reset the hourly counters", "max_age=0", "limited=0")
+fixed("chain/github.py", "initializes or clears the secondary-rate-limit strike counter", "strikes=0")
+fixed("chain/merge_flow.py", "a stalled Git transfer is aborted after the fixed low-speed safety window",
+      "GIT_HTTP_LOW_SPEED_LIMIT='1000'")
+fixed("chain/merge_flow.py", "rounds the displayed merge estimate to one decimal place", "minutes_to_land=1")
+fixed("bin/pr-chain", "cooldown initially defaults to zero until its value is computed", "cooldown_seconds=0")
 fixed("chain/report.py", "initializes an elapsed-time accumulator", "agent_secs=0.0")
 fixed("chain/merge_flow.py", "GitHub merge result is an exit code",
       "land_window return=0", "land_window return=1", "land_window return=2")
@@ -489,6 +516,7 @@ fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs 
 fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
 fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
       "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("chain/shared_steps.py", "increments the per-head retry counter once", "_retryable_state_fields addend=1", "retries=1")
 fixed("chain/shared_steps.py", "seconds per hour and the existing exponential rest-backoff schedule",
       "deadline addend=3600", "deadline addend=2")
 fixed("bin/pr-chain", "seconds per minute/hour and the existing exponential rest-backoff schedule",
@@ -499,6 +527,7 @@ fixed("bin/pr-chain", "zero initializes a call budget, wait, or remaining retry 
 fixed("bin/pr-chain", "local workers receive no container grace period", "controller_wait_timeout addend=0")
 fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the first line is indexed at zero and capped at 80 characters",
       "retry_capped addend=0", "first addend=0", "first addend=80", "stale_counts addend=0")
+fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
 fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
 
 
