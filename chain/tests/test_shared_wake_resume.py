@@ -438,6 +438,37 @@ class SharedWakeResumeTest(unittest.TestCase):
 
         self.assertEqual(result, (True, True))
 
+    def test_local_saved_state_read_error_is_logged(self):
+        resource = ResourceIdentity(REPO, ResourceKind.PR, PR)
+        snapshot = SimpleNamespace(
+            oid="parked-claim",
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="parked-generation",
+                wake_condition="status:WAITING-CI",
+                pending_effect=None,
+            ),
+        )
+        denied_state = SimpleNamespace(
+            exists=lambda: True,
+            read_text=Mock(side_effect=PermissionError("permission denied")),
+        )
+        self.pc.state_path = Mock(return_value=denied_state)
+        self.pc.log = Mock()
+
+        with (
+            patch.object(shared_steps, "_limit_park", return_value=False),
+            patch.object(shared_steps, "_read_remote_checkpoint", return_value=None),
+        ):
+            result = shared_steps._wake_satisfied(
+                self.ctx, {"kind": "pr", "number": PR}, snapshot
+            )
+
+        self.assertEqual(result, (True, False))
+        self.pc.log.assert_called_once()
+        self.assertIn("permission denied", self.pc.log.call_args.args[0])
+
     def recovery_retry_snapshot(self):
         parked, saved_state = parked_snapshot()
         parked.record.wake_condition = "status:RECOVERY-RETRY"
