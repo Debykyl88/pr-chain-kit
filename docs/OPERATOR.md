@@ -379,7 +379,7 @@ When a fixer advances the PR head before a run parks, final parking snapshots th
 
 Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post already in progress. A write left pending by another controller still needs provider reconciliation before the chain continues.
 
-Comments and issue posts with unconfirmed outcomes stay pending for 24 hours. Recovery checks their marker first; after that limit, work can resume while the marker and replayable body remain saved. The next publisher pass confirms a late post or retries it. While a post is pending, `pr-chain status` names its PR and says it is waiting on an unconfirmed GitHub post.
+Comments and issue posts with unconfirmed outcomes stay pending for `timeline_retry_hours` (24 hours). Recovery checks their marker first; after that limit, work can resume while the marker and replayable body remain saved. The next publisher pass confirms a late post or retries it. While a post is pending, `pr-chain status` names its PR and says it is waiting on an unconfirmed GitHub post.
 
 In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).
 
@@ -798,6 +798,9 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `build_rest_max_hours` | 8 | 1 to 720 | hours | longest rest after repeated build failures of one issue |
 | `gh_retry_first_wait_seconds` | 10 | 0 to 3600 | seconds | wait before the second try of a failed GitHub read |
 | `gh_retry_second_wait_seconds` | 30 | 0 to 3600 | seconds | wait before the third try of a failed GitHub read |
+| `git_retry_first_wait_seconds` | 1 | 0 to 3600 | seconds | wait before the second try of a failed remote git read or push |
+| `git_retry_second_wait_seconds` | 3 | 0 to 3600 | seconds | wait before the third try of a failed remote git read or push |
+| `timeline_retry_hours` | 24 | 1 to 8760 | hours | age at which a comment or issue post GitHub never confirmed is sent again |
 | `gh_list_cache_seconds` | 60 | 0 to 3600 | seconds | how long a list of pull requests or issues is shared |
 | `gh_read_cache_seconds` | 15 | 0 to 3600 | seconds | how long one GitHub read is reused |
 | `gh_links_cache_seconds` | 600 | 0 to 86400 | seconds | how long issue links and merge-flow reviews are reused |

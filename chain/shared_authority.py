@@ -48,7 +48,6 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/+~-]{0,199}$")
 
 GITHUB_RESET_SECONDS = 3600  # GitHub primary rate limits reset hourly
 GIT_TIMEOUT_RC = 124  # returncode a timed-out _git(check=False) call reports
-RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a remote read or an exact ref push that failed
 
 
 class SharedAuthorityError(RuntimeError):
@@ -300,6 +299,12 @@ def _kill_and_reap(proc: subprocess.Popen[str]) -> None:
         if stream is not None:
             stream.close()
 
+
+def retry_pauses() -> tuple[float, float]:
+    """Seconds before the second and the third try of a remote read or an exact ref push that failed (#913)."""
+    return config.tune("git_retry_first_wait_seconds"), config.tune("git_retry_second_wait_seconds")
+
+
 def run_git(command: list[str], *, input_text: str | None = None, text: bool = True) -> subprocess.CompletedProcess:
     """Run a git command that may talk to a remote: bounded, never prompting, and fully killed on timeout.
 
@@ -392,7 +397,7 @@ class GitPushRefStore:
 
     def _read_remote(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run a git read and repeat it after a network fault (#913). A push has its own rule in compare_and_swap."""
-        for pause in (*RETRY_PAUSES, None):
+        for pause in (*retry_pauses(), None):
             result = self._git(*args, check=False)
             if result.returncode in (0, GIT_TIMEOUT_RC) or pause is None:  # a timeout has waited a minute already
                 return result
@@ -670,7 +675,7 @@ class GitPushRefStore:
             for ref, (_, new_oid) in sorted(normalized.items())
         )
         timeouts = 0
-        for pause in (*RETRY_PAUSES, None):
+        for pause in (*retry_pauses(), None):
             pushed = self._git(*push_args, check=False)
             if pushed.returncode == 0:
                 return True
