@@ -153,30 +153,35 @@ for ends in ({"MERGED": {"group": "done"}}, pc.FLOW["end_states"]):
 assert [row[0] for row in finished] == ["MODEL-LIMIT", "MODEL-LIMIT"], finished
 assert all("out of usage" in row[1] and row[2] == "parked" for row in finished), finished
 
-# 9. An atomic pause-state write failure must stop the chain, not write the JSON directly.
+# 9. An atomic pause-state write failure falls back to the atomic text writer.
+write_text_atomic = sys.modules["atomic"].write_text_atomic
+
 limit_file = TMP / "model-limit-atomic-failure.json"
-stop_file = TMP / "model-limit-stop"
-saved_limits, saved_stop, saved_writer = pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic
+saved_limits, saved_writer = pc.MODEL_LIMITS, pc.write_json_atomic
+saved_text_writer = getattr(pc, "write_text_atomic", None)
 attempted = []
 
 
-def fail_atomic(path, rows, **kwargs):
-    attempted.append((path, rows))
+def fail_json_atomic(path, rows, **kwargs):
     raise OSError("atomic replacement failed")
 
 
-pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic = limit_file, stop_file, fail_atomic
+def record_text_atomic(path, text):
+    attempted.append((path, text))
+    return write_text_atomic(path, text)
+
+
+pc.MODEL_LIMITS, pc.write_json_atomic, pc.write_text_atomic = limit_file, fail_json_atomic, record_text_atomic
 expected_limits = {"solo": {"until": clock[0]}}
 try:
     pc.write_model_limits(expected_limits)
-except pc.ModelLimit as stop:
-    assert "unreadable" in str(stop), stop
-else:
-    raise AssertionError("an atomic model-limit write failure must stop fail closed")
 finally:
-    pc.MODEL_LIMITS, pc.STOPFILE, pc.write_json_atomic = saved_limits, saved_stop, saved_writer
-assert attempted == [(limit_file, expected_limits)], attempted
-assert stop_file.exists(), stop_file
-assert not limit_file.exists(), limit_file
+    pc.MODEL_LIMITS, pc.write_json_atomic = saved_limits, saved_writer
+    if saved_text_writer is None:
+        del pc.write_text_atomic
+    else:
+        pc.write_text_atomic = saved_text_writer
+assert attempted == [(limit_file, json.dumps(expected_limits, indent=1) + "\n")], attempted
+assert json.loads(limit_file.read_text()) == expected_limits, limit_file.read_text()
 
 print("test_issue_810_model_limit: ok")
