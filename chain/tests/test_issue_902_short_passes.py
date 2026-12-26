@@ -43,7 +43,7 @@ class ShortPasses(unittest.TestCase):
                 patch.object(pc, "DRY", False), patch.object(pc, "pr_state_files", return_value=files),
                 patch.object(pc, "exclusion", return_value=None),
                 patch.object(pc, "pr_info", side_effect=lambda number: {
-                    "state": "OPEN", "headRefName": "b", "headRefOid": NEW if number == 12 else SEEN}),
+                    "state": "OPEN", "headRefName": "b", "headRefOid": NEW if number in (12, 15) else SEEN}),
                 patch.object(pc.chain_engine.shared_steps, "init"),
                 patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=list(claims)),
                 patch.object(pc, "resume_worker_limit", return_value=threads),
@@ -58,6 +58,11 @@ class ShortPasses(unittest.TestCase):
         ran, results = self.resume(threads=3)
         self.assertNotIn(12, ran)
         self.assertEqual(results[12], "new commit: free for the next thread")
+
+    def test_the_same_goes_for_one_that_only_the_shared_state_knows(self):
+        ran, results = self.resume(threads=3, claims=[(15, {"status": "AWAIT-HUMAN", "head": SEEN, "gate_head": SEEN})])
+        self.assertNotIn(15, ran)
+        self.assertEqual(results[15], "new commit: free for the next thread")
 
     def test_what_is_finished_lands_before_an_interrupted_run_is_retried(self):
         self.assertEqual(self.resume(threads=3)[0], [13, 14, 11])
