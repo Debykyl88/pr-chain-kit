@@ -116,25 +116,20 @@ def _state_from_log(log_path, initial=None):
         if initial is not None and state_last.get(key) == [event, reason + holder_suffix]:
             matched[key] = index
 
-    if initial is not None:
-        if any(key in log_keys and key not in matched for key in state_last):
-            held = None
-            known = False
+    if initial is not None and any(key in log_keys and key not in matched for key in state_last):
+        held = None
+        known = False
 
     for index, key, event, reason, occupancy, holder_separator, holder_names, holder_suffix in entries:
-        if initial is not None and key in state_last:
-            if key not in matched or index <= matched[key]:
-                continue
+        if initial is not None and key in state_last and (key not in matched or index <= matched[key]):
+            continue
         last[key] = [event, reason + holder_suffix]
-        if event in (TOOK, TAKEN_OVER):
-            if held is not None:
-                held[key] = WORKING
-        elif event in (PARKED_KEEPS, STILL_HELD):
-            if held is not None:
-                held[key] = reason
-        elif event in (GAVE_BACK, PARKED_FREE):
-            if held is not None:
-                held.pop(key, None)
+        if held is not None and event in (TOOK, TAKEN_OVER):
+            held[key] = WORKING
+        elif held is not None and event in (PARKED_KEEPS, STILL_HELD):
+            held[key] = reason
+        elif held is not None and event in (GAVE_BACK, PARKED_FREE):
+            held.pop(key, None)
         if holder_separator:
             recovered = {}
             valid = True
