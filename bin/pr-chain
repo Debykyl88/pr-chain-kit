@@ -5993,7 +5993,7 @@ def shared_resume_all(a, workers=None):
     # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
     # An unreadable PR stays in the list; the shared run decides what to do with it.
     results = []
-    moved = set()
+    seen = {}
     for number in list(by_number):
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
@@ -6012,8 +6012,8 @@ def shared_resume_all(a, workers=None):
             del by_number[number]
             ended = "MERGED" if state == "MERGED" else "CLOSED"
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
-        elif by_number[number].get("status") == "AWAIT-HUMAN" and chain_engine.shared_steps.moved_since_the_gate(info, by_number[number]):
-            moved.add(number)
+        else:
+            seen[number] = info
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6085,10 +6085,15 @@ def shared_resume_all(a, workers=None):
     worker_limit = resume_worker_limit()
     if count is None and worker_limit > 1 and not DRY:  # with one thread, or by hand with --count, the review runs here
         for number, state in sorted(by_number.items()):
-            if number in moved and state.get("status") == "AWAIT-HUMAN":
-                # A whole new review takes hours, and everything after it in this pass would wait for it (#902).
-                results.append((number, "new commit: free for the next thread"))
-                del by_number[number]
+            if state.get("status") == "AWAIT-HUMAN":
+                try:
+                    info = seen.get(number) or pr_info(number)  # not seen: only the shared state knows of it
+                except Exception:  # noqa: BLE001 -- an unreadable PR stays in the pass; the shared run decides
+                    continue
+                if shared_steps.moved_since_the_gate(info, state):
+                    # A whole new review takes hours, and everything after it in this pass would wait for it (#902).
+                    results.append((number, "new commit: free for the next thread"))
+                    del by_number[number]
                 continue
             if (state.get("status"), state.get("ci_wait")) != ("WAITING-CI", "review") or STOPFILE.exists():
                 continue
