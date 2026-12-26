@@ -2,6 +2,7 @@
 import fixture_config  # noqa: F401,I001
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +101,76 @@ class PlaceFirst(unittest.TestCase):
         self.assertEqual(len(self.logs), 2, self.logs)
         self.assertRegex(self.logs[0], r"#81 .*TLS handshake timeout")
         self.assertRegex(self.logs[1], r"#81 .*could not read refs")
+
+
+class EveryUnreadableThingLeavesAReason(unittest.TestCase):
+    """Whatever cannot be read while a parked one is looked at, the log names the number and the reason, once."""
+
+    def setUp(self):
+        self.logs = []
+        self.broken = RuntimeError("TLS handshake timeout")
+        pc = SimpleNamespace(log=self.logs.append, pr_info=mock.Mock(side_effect=self.broken), RETRYABLE=("STACK-DOWN",),
+                             branch_head=lambda info: info["headRefOid"], human_signal=lambda *_args: ("waiting", ""),
+                             local_issue_reconsiderable=lambda _number: True, CFG=SimpleNamespace(land_mode="pr"))
+        self.ctx = SimpleNamespace(pc=pc, external_entry="auto", external_context={}, shared=SimpleNamespace(), why=None)
+
+    def claim(self, condition, kind="pr"):
+        resource = SimpleNamespace(kind=SimpleNamespace(value=kind), number=81)
+        return SimpleNamespace(oid="c", record=SimpleNamespace(
+            resource=resource, lifecycle=SimpleNamespace(value="waiting"), wake_condition=condition, pending_effect=None,
+            park_reason=None, handoff_status=None, generation="g", wake_updated_at_utc_ms=None))
+
+    def assert_one_reason(self, case):
+        self.assertEqual(len(self.logs), 1, (case, self.logs))
+        self.assertRegex(self.logs.pop(), r"^#81 passed over: .*could not be read: TLS handshake timeout$", case)
+
+    def test_a_pull_request_in_every_parked_state(self):
+        for status in ("POLICY-HOLD", "RECOVERY-RETRY", "AWAIT-HUMAN", "WAITING-CI", "LAND-STOPPED", "RESTING"):
+            claim = self.claim(f"status:{status}")
+            state = {"status": status, "head": "a" * 40}
+            remote = SimpleNamespace(claim_snapshot=claim, manifest={"workflow_state": {"saved_state": state}})
+            with mock.patch.multiple(shared_steps, _limit_park=lambda *_args: False, claim_status_mismatch=lambda *_args: None,
+                                     _clear_checkpoint_mismatch_reason=lambda *_args: None,
+                                     _machine_park_wakes=lambda *_args: None, _read_remote_checkpoint=lambda *_args: remote):
+                self.assertEqual(shared_steps._wake_satisfied(self.ctx, {"kind": "pr", "number": 81}, claim), (True, False))
+            self.assert_one_reason(status)
+
+    def test_a_pull_request_that_the_chain_itself_parked(self):
+        selected = {"kind": "pr", "number": 81}
+        self.assertFalse(shared_steps._machine_park_wakes(self.ctx, selected, self.claim("status:STACK-DOWN"), {"head": "a" * 40}))
+        self.assert_one_reason("STACK-DOWN")
+        with mock.patch.object(shared_steps, "_person_park", return_value=("why", 1.0)):
+            self.assertFalse(shared_steps._park_released(self.ctx, 81, self.claim("status:NEEDS-PERSON")))
+        self.assert_one_reason("NEEDS-PERSON")
+
+    def test_an_issue(self):
+        selected = {"kind": "issue", "number": 81}
+        with mock.patch.object(shared_steps, "_confirmed_waiting_revision", side_effect=self.broken), \
+                mock.patch.object(shared_steps, "_limit_park", return_value=False):
+            for condition in ("build-error-until:1", "preflight-pr:5", "status:BUILD-FAILED"):
+                self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, self.claim(condition, "issue")), (True, False))
+                self.assert_one_reason(condition)
+        with mock.patch.object(shared_steps, "_confirmed_waiting_revision", side_effect=self.broken), \
+                mock.patch.object(shared_steps, "_limit_park", return_value=True):
+            self.assertFalse(shared_steps._issue_rate_limit_wakes(self.ctx, self.claim("status:RECOVERY-RETRY", "issue")))
+            self.assert_one_reason("rate limit")
+
+    def test_a_local_save_that_cannot_be_read(self):
+        row = {"number": 81, "headRefOid": "a" * 40, "headRefName": "x", "author": {"login": "me"}, "state": "OPEN"}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(shared_steps, "_targets_configured_base", return_value=True):
+            save = Path(folder) / "STATE.json"
+            self.ctx.pc.__dict__.update(state_path=lambda _number: save, exclusion=lambda *_args: None, DRY=False,
+                                        batch_pr_reason=lambda *_args: None, is_our_author=lambda _login: True)
+            looks = (lambda: shared_steps._checks_finished_here(self.ctx, row), lambda: shared_steps._pr_is_candidate(self.ctx, row),
+                     lambda: shared_steps._parked_pr_with_finished_checks(self.ctx, [row], (), {}, ()))
+            self.assertFalse(looks[0]())
+            self.assertIsNone(looks[2]())
+            self.assertEqual(self.logs, [], "a pull request without a save is the normal case")
+            save.write_text("{")
+            for look in looks:
+                self.assertFalse(look())
+                self.assertEqual(len(self.logs), 1, self.logs)
+                self.assertRegex(self.logs.pop(), r"^#81 passed over: its saved work could not be read: ")
 
 
 if __name__ == "__main__":
