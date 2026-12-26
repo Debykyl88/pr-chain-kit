@@ -5408,8 +5408,14 @@ def shot_blocked_by_sandbox(text):
     findings = [line for line in findings.splitlines() if line.startswith("- P")]
     if len(findings) != 1 or "THE shot - cannot be produced" not in findings[0]:
         return False
-    provided = "|".join(["node_modules", *(re.escape(Path(name).name) for name in CFG.ui_build_dirs)])
-    return re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*/(?:{provided})(?![\w-])", findings[0]) is not None
+    provided_paths = [Path(name).as_posix() for name in CFG.ui_build_dirs]
+    frontend_dir = getattr(CFG, "ui_frontend_dir", "")
+    if frontend_dir:
+        provided_paths.append((Path(frontend_dir) / "node_modules").as_posix())
+    if not provided_paths:
+        return False
+    provided = "|".join(re.escape(name) for name in provided_paths)
+    return re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*?(?<![\w.-])(?:{provided})(?![\w.-])", findings[0]) is not None
 
 
 def ui_review(pr, rnd, head, a, extra=None):
