@@ -6,6 +6,7 @@ import fixture_config  # noqa: I001
 
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,24 @@ class FreshCopies(unittest.TestCase):
         with patch.object(os, "utime", utime):
             _copy_tree(self.source, self.base / "copy")
         self.assertEqual(looked_old, [])
+
+    def test_a_file_changed_during_copy_keeps_the_copied_mtime(self):
+        source_file = self.source / "old.txt"
+        real_copy, real_copy2 = shutil.copy, shutil.copy2
+
+        def change_then_copy(copy_function, source, destination, **kwargs):
+            Path(source).write_text("updated during copy")
+            os.utime(source, (time.time(), time.time()))
+            return copy_function(source, destination, **kwargs)
+
+        with patch.object(shutil, "copy", side_effect=lambda src, dst, **kw: change_then_copy(real_copy, src, dst, **kw)), \
+             patch.object(shutil, "copy2", side_effect=lambda src, dst, **kw: change_then_copy(real_copy2, src, dst, **kw)):
+            copied = self.base / "copy"
+            _copy_tree(self.source, copied)
+
+        copied_file = copied / "old.txt"
+        self.assertEqual(copied_file.read_text(), "updated during copy")
+        self.assertAlmostEqual(copied_file.stat().st_mtime, source_file.stat().st_mtime, delta=2)
 
     @unittest.skipUnless(hasattr(os, "setxattr"), "Python reads and writes extended attributes on Linux only")
     def test_a_copy_for_an_agent_preserves_extended_attributes(self):
