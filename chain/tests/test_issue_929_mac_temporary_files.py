@@ -60,10 +60,26 @@ class FreshCopies(unittest.TestCase):
             _copy_tree(self.source, self.base / "copy")
         self.assertEqual(looked_old, [])
 
+    def test_a_copy_for_an_agent_preserves_extended_attributes(self):
+        attribute = "com.example.pr_chain_test" if sys.platform == "darwin" else "user.pr_chain_test"
+        source_file = self.source / "old.txt"
+        os.setxattr(source_file, attribute, b"preserve-me")
+        copied = self.base / "copy"
+        _copy_tree(self.source, copied)
+        self.assertEqual(os.getxattr(copied / "old.txt", attribute), b"preserve-me")
+
     def test_the_settings_a_test_copies_count_as_read_now(self):
         with patch.object(template_config, "TEMPLATE", self.source):
             template_config.copy_template(self.base / "config")
         self.assertIn("sub/old.txt", self.assert_read_now(self.base / "config"))
+
+    def test_a_test_template_copy_preserves_extended_attributes(self):
+        attribute = "com.example.pr_chain_test" if sys.platform == "darwin" else "user.pr_chain_test"
+        source_file = self.source / "old.txt"
+        os.setxattr(source_file, attribute, b"preserve-me")
+        with patch.object(template_config, "TEMPLATE", self.source):
+            template_config.copy_template(self.base / "config")
+        self.assertEqual(os.getxattr(self.base / "config" / "old.txt", attribute), b"preserve-me")
 
     def test_a_missing_file_of_commands_is_named_as_missing(self):
         script = ("import importlib.machinery, importlib.util, sys\n"
