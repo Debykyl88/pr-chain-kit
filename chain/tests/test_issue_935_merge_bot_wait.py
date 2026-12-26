@@ -116,6 +116,11 @@ class MergeBotWait(unittest.TestCase):
         self.assertIn(f"#1 MERGED by bot merge commit {'e' * 40}", out)
         self.assertLessEqual(slept, 45, out)
 
+    def test_a_short_bot_wait_is_not_rounded_up_to_the_poll_interval(self):
+        code, out, merged, slept = self.land(wait="1")
+        self.assertEqual((code, merged), (0, True), out)
+        self.assertLessEqual(slept, 4, out)  # the one-second bot turn plus post-merge confirmation
+
     def test_after_the_turn_of_the_bot_the_landing_merges(self):
         code, out, merged, slept = self.land(wait="240")
         self.assertEqual((code, merged), (0, True), out)
