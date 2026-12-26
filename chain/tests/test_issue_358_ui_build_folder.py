@@ -120,12 +120,25 @@ class BlockedShot(unittest.TestCase):
     def setUpClass(cls):
         os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
         entry.SharedWorkerEntryTest.setUpClass()
-        cls.blocked = staticmethod(lambda findings: entry.SharedWorkerEntryTest.pc.shot_blocked_by_sandbox(
-            "FAIL\nhead abc\nFindings:\n" + findings + "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n"))
+
+    def blocked(self, findings):
+        pc = entry.SharedWorkerEntryTest.pc
+        with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",))):
+            return pc.shot_blocked_by_sandbox("FAIL\nhead abc\nFindings:\n" + findings +
+                                              "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n")
 
     def test_a_refused_write_is_recognized(self):
         self.assertTrue(self.blocked(self.REFUSED))
-        self.assertTrue(self.blocked(self.REFUSED.replace("ENOENT: no such file or directory, mkdir", "EROFS: read-only file system, open")))
+        self.assertTrue(self.blocked(self.REFUSED.replace(
+            "ENOENT: no such file or directory, mkdir .../frontend/dist",
+            "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
+
+    def test_a_proof_that_writes_to_a_wrong_place_goes_to_the_fixer(self):
+        for wrong in ("ENOENT: no such file or directory, mkdir '/work/out/shots'",
+                      "EROFS: read-only file system, open '/work/web/frontend/tests/out.png'",
+                      "ENOENT: no such file or directory, mkdir '/work/web/frontend/distance'"):
+            self.assertFalse(self.blocked(self.REFUSED.replace(
+                "ENOENT: no such file or directory, mkdir .../frontend/dist", wrong)), wrong)
 
     def test_a_missing_scenario_stays_a_finding(self):
         self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
