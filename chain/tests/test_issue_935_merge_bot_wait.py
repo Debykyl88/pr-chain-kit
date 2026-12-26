@@ -33,7 +33,9 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 # The pull request is ready to merge as soon as it is approved. BOT_AT: the waited seconds after which a bot merges it.
-# TURNS: what the reading right after the first ready one finds, "red", "dismissed" or "behind".
+# TURNS: what the reading right after the first ready one finds, "red", "dismissed" or "behind"; "late-review": GitHub
+# counts the approval 20 seconds later than it reports the merge state; "rerun-passes" and "rerun-fails": a draft with an
+# old passing readiness result, whose new run becomes visible 20 seconds after the pull request is ready.
 FAKE_GH = "#!" + sys.executable + r'''
 import json, os, sys
 d, a = os.environ["FAKE_GH"], sys.argv[1:]
@@ -45,12 +47,23 @@ elif a[0] == "api" and "/rules/branches/" in a[1]:
     print(json.dumps([{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci/tests"}]}}]))
 elif a[0] == "api" and "/protection/required_status_checks" in a[1]:
     print(json.dumps({"contexts": [], "checks": []}))
+elif a[0] == "api" and "check-runs?check_name=dod/ready-for-review" in a[1]:
+    runs = [{"id": 1, "started_at": "2026-12-26T10:00:00Z", "conclusion": "success"}]
+    if has("ready") and slept >= 20:
+        runs.append({"id": 2, "started_at": "2026-12-26T12:00:00Z",
+                     "conclusion": "failure" if os.environ["TURNS"] == "rerun-fails" else "success"})
+    print(json.dumps({"check_runs": runs}))
+elif a[:2] == ["pr", "ready"]:
+    open(d + "/ready", "w").close()
 elif a[:2] == ["pr", "view"]:
-    pr = {"state": "OPEN", "isDraft": False, "author": {"login": "owner"}, "headRefOid": "a" * 40, "baseRefOid": "b" * 40,
+    draft = os.environ["TURNS"].startswith("rerun") and not has("ready")
+    pr = {"state": "OPEN", "isDraft": draft, "author": {"login": "owner"}, "headRefOid": "a" * 40, "baseRefOid": "b" * 40,
           "baseRefName": "main", "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "mergedBy": None,
           "mergeCommit": None, "statusCheckRollup": [{"name": "ci/tests", "conclusion": "SUCCESS"}]}
     if has("approved"):
         pr.update(mergeStateStatus="CLEAN", reviewDecision="APPROVED")
+        if os.environ["TURNS"] == "late-review" and slept < 20:
+            pr["reviewDecision"] = "REVIEW_REQUIRED"
         if has("seen"):
             turn = os.environ["TURNS"]
             if turn == "red":
@@ -116,6 +129,23 @@ class MergeBotWait(unittest.TestCase):
                 self.assertNotEqual(code, 0, out)
                 self.assertFalse(merged, out)
                 self.assertIn(reason, out)
+
+    def test_an_approval_that_github_counts_late_still_lands(self):
+        code, out, merged, slept = self.land(turns="late-review")
+        self.assertEqual((code, merged), (0, True), out)
+        self.assertLessEqual(slept, 60, out)
+
+    def test_a_draft_waits_for_its_new_readiness_result(self):
+        code, out, merged, slept = self.land(turns="rerun-passes")
+        self.assertEqual((code, merged), (0, True), out)
+        self.assertGreaterEqual(slept, 20, out)
+        self.assertLessEqual(slept, 60, out)
+
+    def test_an_old_readiness_result_does_not_merge_a_draft(self):
+        code, out, merged, _ = self.land(turns="rerun-fails")
+        self.assertNotEqual(code, 0, out)
+        self.assertFalse(merged, out)
+        self.assertIn("dod/ready-for-review", out)
 
 
 class Setting(unittest.TestCase):
