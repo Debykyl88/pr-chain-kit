@@ -1921,7 +1921,6 @@ class AgentStopped(BaseException):
 
 ModelLimit = chain_engine.ModelLimit  # the account behind a model command is out of usage; the engine ends the run MODEL-LIMIT
 MODEL_LIMITS = WORK / "model-limits.json"  # {command: {"until": epoch seconds, "since": epoch seconds}}; status and pick read it
-LIMIT_TAIL = 2000  # characters at the end of an agent's output that may hold its last message
 
 
 def limit_now():
@@ -2018,11 +2017,17 @@ def model_limit_lines():
 
 
 def _limit_message(outdir):
-    """The end of a dead agent's output when it is the account's usage-limit message, else "". Only the end is read: an
-    agent that worked on rate-limit code mentions the same words earlier in its output."""
-    tails = [(outdir / name).read_text(errors="replace")[-LIMIT_TAIL:] for name in ("err.txt", "out.jsonl")
-             if (outdir / name).exists()]
-    return next((tail for tail in tails if QUOTA_ERROR.search(tail)), "")
+    """The agent's quota output, or a marker when its output cannot be read safely."""
+    for name in ("err.txt", "out.jsonl"):
+        try:
+            text = (outdir / name).read_text(errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return "agent output unreadable"
+        if QUOTA_ERROR.search(text):
+            return text
+    return ""
 
 
 def model_limit_probe(model, role, _cwd, pr):
@@ -2211,9 +2216,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
 
 
 def _quota_output(outdir):
-    text = "\n".join((outdir / name).read_text(errors="replace") for name in ("err.txt", "out.jsonl")
-                      if (outdir / name).exists())
-    return bool(QUOTA_ERROR.search(text))
+    return bool(_limit_message(outdir))
 
 
 def _shared_model_credentials(env, profile):
