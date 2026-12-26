@@ -2122,6 +2122,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
 
         candidate = Path(cwd).expanduser().resolve()
         if role in READ_ONLY_AGENT_ROLES:
+            env = {**env, "npm_config_dry_run": "true"}  # `npm ci` would empty the linked packages, then fail (#358)
             stage_wt = wt_for(outdir)
             if stage_wt.is_dir() and _worker_git_root(stage_wt):
                 candidate = stage_wt.resolve()
