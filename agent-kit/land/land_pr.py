@@ -326,7 +326,8 @@ while True:
     if (s["state"] != "OPEN" or s["headRefOid"] != head or waited >= max(240, kit.MERGE_BOT_WAIT)
             or waited >= kit.MERGE_BOT_WAIT and settled(s)):
         break
-    time.sleep(15)
+    bot_wait_remaining = kit.MERGE_BOT_WAIT - waited
+    time.sleep(min(15, bot_wait_remaining) if bot_wait_remaining > 0 else 15)
 if s["state"] == "OPEN" and s["headRefOid"] == head and s["mergeStateStatus"] == "UNKNOWN":
     unknown_end = time.time() + 120
     while time.time() < unknown_end:
