@@ -144,6 +144,47 @@ def test_expired_pause_does_not_launch_health_check_after_daily_token_cap(monkey
     assert starts == [], f"health check agent started before daily cap check: {len(starts)} call(s)"
 
 
+def test_fallback_health_check_respects_cap_reached_by_primary(monkeypatch):
+    pc.MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
+    pc.MODEL_LIMITS.write_text(json.dumps({
+        "backup": {"since": clock[0] - 600, "next_check": clock[0], "until": clock[0]},
+    }))
+    calls = []
+    checks = []
+
+    def resolve(command):
+        return SimpleNamespace(name=command.removeprefix("cmd:"))
+
+    def provider_for(model):
+        if model.name == "solo":
+            return "primary", {"fallbacks": ["backup"]}
+        return "backup", {}
+
+    def fake_attempt(role, model, brief, cwd, outdir, pr, home, profile=None, **kwargs):
+        calls.append(model.name)
+        if model.name == "solo":
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1}
+        return {"rc": 0}
+
+    def check_cap():
+        checks.append(True)
+        if len(checks) == 2:
+            raise SystemExit("daily token cap reached")
+
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", 1)
+    monkeypatch.setattr(pc, "configured_providers", lambda: {"backup": {"command": "cmd:backup"}})
+    monkeypatch.setattr(pc, "provider_for_model", provider_for)
+    monkeypatch.setattr(pc, "resolve_cmd", resolve)
+    monkeypatch.setattr(pc, "_run_agent", fake_attempt)
+    monkeypatch.setattr(pc, "model_limit_probe", REAL_MODEL_LIMIT_PROBE)
+    monkeypatch.setattr(pc, "check_daily_token_cap", check_cap)
+    with pytest.raises(SystemExit, match="daily token cap reached"):
+        pc.run_agent("review", resolve("cmd:solo"), "brief", TMP, TMP / "fallback-run", 812)
+    assert calls == ["solo"], f"fallback health check started after the primary reached the cap: {calls}"
+
+
 def test_in_flight_quota_failures_keep_the_original_pause_start(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
