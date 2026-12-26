@@ -166,6 +166,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 | `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. With `false` they can run without a sandbox, and a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
+| `[ui] build_dirs` | Folders the UI reviewer may build in, by default `dist` in the frontend folder. Everything else in its worktree stays read-only. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
 | `[runner]` | Opt-in local container or SSH execution for stage agents. The default `local` keeps the current controller execution. |

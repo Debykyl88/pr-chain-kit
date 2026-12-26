@@ -1820,6 +1820,27 @@ def shared_workspace_writable(role, profile, report_only):
     return profile is None or profile.get("permission_mode", "read-only") == "read-write"
 
 
+def ui_build_folders(role, workspace):
+    """The build folders ([ui] build_dirs) a UI reviewer may write in its read-only worktree, made if missing (#358).
+
+    Only a folder that git ignores and that holds no tracked file: a build may appear there, a source file never changes.
+    """
+    if role != "ui":
+        return []
+    root, folders = Path(workspace).resolve(), []
+    for name in CFG.ui_build_dirs:
+        folder = root / name
+        if not folder.parent.is_dir() or folder.resolve() != folder or (folder.exists() and not folder.is_dir()):
+            continue
+        ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", f"{name}/"], capture_output=True)
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", name], capture_output=True)
+        if ignored.returncode or tracked.returncode or tracked.stdout:
+            continue
+        folder.mkdir(exist_ok=True)  # a mount needs its folder, and nobody can make it later under the read-only parent
+        folders.append(folder)
+    return folders
+
+
 def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
@@ -1860,7 +1881,8 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
         for root in protected:
             if root.exists():
                 args += ["--ro-bind", str(root), str(root)]
-        for path in dict.fromkeys(writable):
+        build = ui_build_folders(role, stage_wt) if role in READ_ONLY_AGENT_ROLES else []
+        for path in dict.fromkeys([*writable, *build]):
             args += ["--bind", str(path), str(path)]
         if not profile.get("network", True):
             args.append("--unshare-net")
@@ -1890,11 +1912,14 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
     output = Path(outdir).resolve()
     if any(output == root or output in root.parents or root in output.parents for root in protected):
         raise RuntimeError(f"review output folder overlaps a protected source path: {output}")
+    build = ui_build_folders(role, stage_wt)
     if bwrap:  # the whole filesystem as it is, then each protected root again read-only (later binds win)
         ro = [a for root in protected if root.exists() for a in ("--ro-bind", str(root), str(root))]
-        return [bwrap, "--dev-bind", "/", "/", *ro, "--", *cmd]
+        rw = [a for folder in build for a in ("--bind", str(folder), str(folder))]
+        return [bwrap, "--dev-bind", "/", "/", *ro, *rw, "--", *cmd]
     rules = ["(version 1)", "(allow default)"]
     rules.extend(f"(deny file-write* (subpath {_sbpl_quote(root)}))" for root in protected)
+    rules.extend(f"(allow file-write* (subpath {_sbpl_quote(folder)}))" for folder in build)  # later rules win
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
@@ -5306,7 +5331,7 @@ def ui_focus(pr, info, main, head, d):
         sw = next((e for e in envs if "SCENARIO" in e), "")
         out.append(f"- Browser proof this PR adds or changes: `{f}`. Scenarios new in this PR: {', '.join(names) or 'not detected, read the diff'}. "
                    f"Its switches: {', '.join(envs) or 'none'}.")
-        out.append("  Ready command, from the worktree's frontend folder (run `npm run build 2>&1 | tail -5` first when `dist/` is missing): "
+        out.append("  Ready command, from the worktree's frontend folder (run `npm run build 2>&1 | tail -5` first when `dist/index.html` is missing): "
                    f"`{'PLAYWRIGHT_BROWSERS_PATH=' + str(CFG.playwright_browsers) + ' ' if CFG.playwright_browsers else ''}HOME={SCRATCH_HOME} {' '.join(f'{k}={v}' for k, v in CFG.agent_env.items())} "
                    + (f"{sw}={','.join(names)} " if sw and names else "") + f"node tests/{pathlib_name(f)} {d}/proof 2>&1 | tail -30`")
     seen, old = set(), []
@@ -5365,6 +5390,14 @@ def retried_shots(shots):
     if not isinstance(retried, list):
         return set()
     return {name for name in retried if isinstance(name, str)}
+
+
+def shot_blocked_by_sandbox(text):
+    """True when a UI verdict's only finding is THE shot that could not be taken because the sandbox refused a write (#358)."""
+    findings = re.split(r"(?m)^(?:Earlier findings|Follow-up):", text.split("Findings:", 1)[-1])[0]
+    findings = [line for line in findings.splitlines() if line.startswith("- P")]
+    return (len(findings) == 1 and "THE shot - cannot be produced" in findings[0]
+            and re.search(r"EROFS|read-only file system|(?:ENOENT|EACCES|EPERM)\b[^`]{0,80}\bmkdir\b", findings[0], re.I) is not None)
 
 
 def ui_review(pr, rnd, head, a, extra=None):
@@ -5498,7 +5531,9 @@ def ui_review(pr, rnd, head, a, extra=None):
                unacceptable_screenshots=describe_problems(screenshot_failure), **res)
         return "NO-VERDICT", vp, head
     verdict = parse_verdict(vp)
-    if verdict is None and vp.exists() and vp.read_text().lstrip("`*# \n").upper().startswith("STACK-BROKEN"):
+    text = vp.read_text() if vp.exists() else ""
+    if (verdict is None and text.lstrip("`*# \n").upper().startswith("STACK-BROKEN")
+            or verdict == "FAIL" and shot_blocked_by_sandbox(text)):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
         return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
     if dirty_after_agent and verdict is None:

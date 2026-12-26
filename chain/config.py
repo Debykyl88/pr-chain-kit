@@ -281,6 +281,12 @@ class Cfg:
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
+        build_dirs = ui.get("build_dirs", [f"{self.ui_frontend_dir}/dist"] if self.ui_frontend_dir else [])
+        if not isinstance(build_dirs, list) or not all(
+                isinstance(name, str) and Path(name).parts and not Path(name).is_absolute()
+                and not {"..", ".git"} & set(Path(name).parts) for name in build_dirs):
+            raise SystemExit("settings [ui] build_dirs must be a list of folders inside the repository")
+        self.ui_build_dirs = tuple(build_dirs)
         self.ui_stamp_file = ui.get("stamp_file", "")
         self.ui_stack_script = _p(ui["stack_script"], near, fallback) if ui.get("stack_script") else None
         self.ui_shoot_script = _p(ui["shoot_script"], near, fallback) if ui.get("shoot_script") else CHAIN_DIR / "ui_shoot.py"
