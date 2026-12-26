@@ -42,7 +42,7 @@ class CommentReachesTheFixerTest(unittest.TestCase):
         """Where a resumed run goes on, with this saved state and this head on GitHub."""
         pc.state_path(7).write_text(json.dumps(saved))
         self.ctx = SimpleNamespace(
-            pc=pc, pr=7, info={"headRefOid": head}, counts={}, prev={}, external_entry="resume", external_context={}, why="", seed=None,
+            pc=pc, pr=7, info={"headRefOid": head, "labels": []}, counts={}, prev={}, external_entry="resume", external_context={}, why="", seed=None,
             shared=SimpleNamespace(verified=True, owner=SimpleNamespace(kind="pr"), restored_state={}, resume_status=None),
         )
         with patch.object(pc, "branch_head", return_value=head), patch.object(pc, "human_signal", return_value=signal), \
@@ -62,6 +62,13 @@ class CommentReachesTheFixerTest(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertEqual(self.dispatch({**WAITING, "status": status}, head="h1", only_main=True), "resume_seed_check")
                 self.assertIn("head h1", self.ctx.seed.read_text())
+
+    def test_a_comment_sent_with_a_withdrawn_approval_reaches_the_fixer(self):
+        for status in ("LAND-STOPPED", "WAITING-CI"):
+            with self.subTest(status=status):
+                self.assertEqual(self.dispatch({**WAITING, "status": status}), "resume_seed_check")
+                self.assertIn(FIRST[1], self.ctx.seed.read_text())
+                self.assertEqual(self.dispatch({**WAITING, "status": status}, signal=(None, None)), "new_pr")
 
     def test_a_retry_without_an_open_comment_starts_a_review(self):
         retry = {**WAITING, "status": "RECOVERY-RETRY"}
