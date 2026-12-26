@@ -57,6 +57,16 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertTrue(any(what.startswith(f"{label}=") for _, what in scan(source)), scan(source))
 
+    def test_numeric_strings_inside_nested_calls_are_reported(self):
+        cases = (
+            ('run(timeout=coerce("70"))\n', "timeout"),
+            ('deadline = time.monotonic() + coerce("150")\n', "deadline addend"),
+            ('timeout = settings.get("timeout", coerce("60"))\n', "timeout addend"),
+        )
+        for source, label in cases:
+            with self.subTest(label=label):
+                self.assertTrue(any(what.startswith(f"{label}=") for _, what in scan(source)), scan(source))
+
     def test_mapping_defaults_are_reported_in_tuning_contexts(self):
         cases = (
             (
