@@ -61,6 +61,7 @@ DEFAULTS = {
     "janitor_interval_seconds": 3600, "quiet_stage_minutes": 45, "lane_status_fresh_hours": 3, "stale_work_hours": 24,
     "github_secondary_first_wait_seconds": 60, "github_secondary_max_wait_seconds": 900,
     "github_min_block_seconds": 60, "github_corrupt_block_seconds": 60, "github_low_water_fraction": 0.10,
+    "git_retry_first_wait_seconds": 1, "git_retry_second_wait_seconds": 3, "timeline_retry_hours": 24,
     "label_retry_seconds": 3600, "lock_wait_seconds": 60.0, "heartbeat_retry_seconds": 30.0,
     "ownership_wait_seconds": 60.0, "pending_effect_poll_seconds": 1,
     "environment_refresh_seconds": 900, "environment_stale_seconds": 2700,
