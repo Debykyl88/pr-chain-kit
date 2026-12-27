@@ -3306,18 +3306,18 @@ def ci_evidence(head, *, include_attention=False):
     rows = []
     attention = []
     for check in rollup or []:
-        name = check.get("name") or check.get("context")
-        if not name:
+        raw_name = check.get("name") or check.get("context")
+        if not raw_name:
             continue
-        name = ci_public_text(name)
-        reported.add(name)
+        name = ci_public_text(raw_name)
+        reported.add(str(raw_name))
         check_run = check.get("__typename") == "CheckRun"
         status = ci_public_text(check.get("status") or check.get("state") or "UNKNOWN")
         result = ci_public_text(check.get("conclusion") or check.get("state") or "PENDING")
         run_id = check.get("databaseId") if check_run else None
         run_id = str(run_id) if isinstance(run_id, int) and not isinstance(run_id, bool) else "unavailable"
         kind = "check run" if check_run else "commit status"
-        requirement = "required" if name in required_names else "optional"
+        requirement = "required" if raw_name in required_names else "optional"
         row = (f"- `{name}` ({requirement} {kind}): status `{status}`, result `{result}`, "
                f"check-run ID `{run_id}`")
         details = check.get("detailsUrl") or check.get("targetUrl")
