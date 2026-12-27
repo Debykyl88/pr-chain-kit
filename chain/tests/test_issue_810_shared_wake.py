@@ -26,6 +26,13 @@ class ModelLimitWake(unittest.TestCase):
         saved = {"status": "MODEL-LIMIT", "head": retry.OLD_HEAD, "limit_model": "solo"}
         return retry.SharedRetryCapTest._wake(self, "status:MODEL-LIMIT", saved, requested=requested)
 
+    def _work_through_symlink(self):
+        target = self.root / "actual-work"
+        target.mkdir()
+        work = self.root / "work-alias"
+        work.symlink_to(target, target_is_directory=True)
+        return work
+
     def test_stays_parked_while_the_command_is_paused(self):
         self.assertEqual(self._wake(), (False, False))
 
@@ -62,7 +69,7 @@ class ModelLimitWake(unittest.TestCase):
         self.assertEqual(self._wake(), (True, True))
 
     def test_resume_dispatch_restores_the_checkpointed_stage(self):
-        work = self.root / "work"
+        work = self._work_through_symlink()
         review_dir = work / "prs" / str(retry.PR) / "r1-review"
         review_dir.mkdir(parents=True)
         verdict_path = review_dir / "verdict.md"
@@ -141,7 +148,7 @@ class ModelLimitWake(unittest.TestCase):
         self.assertEqual(ctx.end_status, "MODEL-LIMIT")
 
     def test_resume_dispatch_uses_shared_park_when_local_status_was_not_saved(self):
-        work = self.root / "work"
+        work = self._work_through_symlink()
         review_dir = work / "prs" / str(retry.PR) / "r1-review"
         review_dir.mkdir(parents=True)
         (review_dir / "verdict.md").write_text("FAIL\n")
