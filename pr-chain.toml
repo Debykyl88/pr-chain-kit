@@ -96,9 +96,9 @@ env = {}
 # "per-stage": every stage agent gets a fresh empty HOME under the work folder, removed when it finishes (it will not see
 # the parent's CLI logins). Unset = the parent's HOME.
 # home = "per-stage"
-# Reviewers (review, gate, addendum, ui) run under macOS sandbox-exec or Linux bubblewrap (bwrap) with writes to
-# the checkout denied. Without either they refuse to start unless this is false; then only the post-run clean-worktree
-# check guards.
+# With the host runner, `require_sandbox = true` requires macOS sandbox-exec or Linux bubblewrap (bwrap); without either,
+# host reviewers refuse to start. Set it false to rely on the post-run clean-worktree check.
+# Container reviewers use Docker isolation; this setting does not gate container startup.
 require_sandbox = true
 # Opt in to recording each stage runner's local environment and session so a restarted controller can reattach.
 # recover_runs = true

@@ -1785,8 +1785,9 @@ def agent_cmd(model, prompt="Read <brief.md> and follow it exactly.", brief=BRIE
 
 READ_ONLY_AGENT_ROLES = frozenset(("review", "gate", "addendum", "ui"))
 READ_ONLY_PROOF_FILE = ".read-only-review.json"
-# macOS: sandbox-exec denies writes. Linux: bubblewrap remounts the same paths read-only. Neither, with
-# [agent] require_sandbox = false: only the post-run clean-worktree check guards.
+# Host-runner reviewers: macOS sandbox-exec denies writes; Linux bubblewrap remounts paths read-only. If neither exists
+# and [agent] require_sandbox = false, only the post-run clean-worktree check guards.
+# Container reviewers use Docker isolation; they do not use this host-runner startup guard.
 READ_ONLY_POLICY = ("macos-path-write-deny-v1" if shutil.which("sandbox-exec") else
                     "linux-bwrap-ro-bind-v1" if shutil.which("bwrap") else "post-run-clean-check-v1")
 
