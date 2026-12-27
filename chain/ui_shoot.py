@@ -32,9 +32,8 @@ LOADING_GONE = r"""() => {
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
-        const loadingMessage = /^(?:loading|cargando|carregando|chargement|caricamento)(?:\s+[^.!?\r\n]*)?\s*(?:…|\.{3})?(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/i.test(message);
-        const ellipsisMessage = /(?:…|\.{3})(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/.test(message);
-        if ((loadingMessage || ellipsisMessage) && visible(text.currentNode.parentElement)) return false;
+        const loadingMessage = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[^.!?\r\n]*)?\s*(?:…|\.{3})?(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/i.test(message);
+        if (loadingMessage && visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
         '[aria-label*="spinner" i],[data-loading="true"],[data-skeleton],' +
