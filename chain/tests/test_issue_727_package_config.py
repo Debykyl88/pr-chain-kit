@@ -43,6 +43,23 @@ with patch("chain.container_egress.subprocess.run", return_value=SimpleNamespace
         result = subprocess.run([sys.executable, "-c", code, str(ROOT)], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_package_import_preserves_a_foreign_top_level_config(self):
+        code = """
+import importlib
+import sys
+import types
+sys.path.insert(0, sys.argv[1])
+foreign = types.ModuleType("config")
+foreign.marker = "host-config"
+sys.modules["config"] = foreign
+package_config = importlib.import_module("chain.config")
+host_config = importlib.import_module("config")
+assert host_config is foreign, "chain import replaced the host's config module"
+assert package_config is not foreign
+"""
+        result = subprocess.run([sys.executable, "-c", code, str(ROOT)], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
