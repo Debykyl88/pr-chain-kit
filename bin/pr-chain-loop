@@ -277,9 +277,9 @@ def looking_passes(running):
 
 def resume_slot(running, last_resume, now, backoff_of, looking=()):
     """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
-    while the first is still busy, so a resume stuck on one PR's fixer does not stop the rest (#388). Beside one that only
-    looks it would do the same looking again, so it starts there after half an hour: then that one hangs (#953)."""
-    if now - last_resume <= (1800 if looking else 180):
+    while the first has a live run, so a resume stuck on one PR's fixer does not stop the rest (#388). A pass without a
+    live run never permits a second child (#953)."""
+    if looking or now - last_resume <= 180:
         return None
     slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
     return slot if slot and now >= backoff_of(slot) else None
