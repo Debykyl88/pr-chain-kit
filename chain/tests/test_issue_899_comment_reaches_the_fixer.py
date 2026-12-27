@@ -113,6 +113,13 @@ class CommentReachesTheFixerTest(unittest.TestCase):
         self.assertIn("cut at the end", text)
         self.assertIn("cut at the end", "\n".join(self.logs))
 
+    def test_a_truncated_comment_is_not_marked_answered(self):
+        note = ("2026-01-01T00:03:00Z", "request " + "x" * 9000)
+        seed = self.seed(note)
+        pc.dismiss_human_feedback(7, seed)
+        saved = json.loads(pc.state_path(7).read_text())
+        self.assertNotIn(pc.feedback_key(note), saved.get("dismissed_feedback", []))
+
 
 if __name__ == "__main__":
     unittest.main()
