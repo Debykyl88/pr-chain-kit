@@ -29,7 +29,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -289,17 +288,6 @@ def resume_activity(running, scan_external=False):
                 if repo is not None and repo.lower() != CONF.slug.lower():
                     continue
             pids.add(pid)
-    if pids:
-        try:
-            activity_dir = WORK / "active-runs"
-            activity_dir.mkdir(exist_ok=True)
-            with os.scandir(activity_dir):
-                pass
-            with tempfile.NamedTemporaryFile(prefix=".resume-activity-", dir=activity_dir) as probe:
-                probe.write(b"ok")
-                probe.flush()
-        except OSError:
-            return set(), pids
     working = {run["pid"] for run in shared_activity.live_runs(WORK)}
     return pids - working, pids & working
 
