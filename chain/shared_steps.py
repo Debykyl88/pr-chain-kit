@@ -914,13 +914,23 @@ def _verify(ctx, kind, *, delay=True):
                 limit_focus = ctx.limits.get("prs_at_once", ctx.pc.LIM.get("prs_at_once", float("inf")))
                 limit_open = ctx.limits.get("max_open_prs", ctx.pc.LIM.get("max_open_prs", float("inf")))
 
+                branches = {}
+
                 def open_chain_prs():
-                    return {
-                        row["number"]
+                    branches.update(
+                        (row["number"], row.get("headRefName") or "")
                         for row in _open_prs(ctx, links=False)
                         if type(row.get("number")) is int
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
-                    }
+                    )
+                    return set(branches)
+
+                def on_hold_list(pr):
+                    try:
+                        numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+                    except (OSError, UnicodeError):
+                        return False  # an unreadable list frees nothing: count as before
+                    return pr in numbered or any(branches.get(pr, "").startswith(p) for p in prefixes)
 
                 capacity = shared_capacity.reserve(
                     authority,
@@ -928,6 +938,7 @@ def _verify(ctx, kind, *, delay=True):
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
+                    held=on_hold_list,
                     report=counted,
                 )
                 for released_kind, released_number in counted.get("released", ()):
@@ -939,6 +950,9 @@ def _verify(ctx, kind, *, delay=True):
                         "the PR is no longer counted as an open chain PR while waiting for CI checks",
                         report=counted,
                     )
+                for held_kind, held_number in counted.get("on_hold", ()):
+                    place_log.note(ctx.pc, held_kind, held_number, place_log.GAVE_BACK,
+                                   "it is on the hold list and only waits for CI checks", report=counted)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 for released_kind, released_number in counted.get("released", ()):

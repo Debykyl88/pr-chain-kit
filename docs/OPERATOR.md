@@ -690,7 +690,8 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
   `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs that `pick`, `resume`, and batch landing skip, one per line as `<pr> <reason>` or
   `branch:<prefix> <reason>` to skip every PR whose head branch starts with that prefix. Resume logs the exclusion and
-  leaves the PR's waiting state unchanged.
+  leaves the PR's waiting state unchanged. A listed PR that only waits for its CI checks also
+  gives up its `prs_at_once` place, and asks for one again when the line is removed.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
 ### Recovering a stage after a controller crash

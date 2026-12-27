@@ -16,12 +16,13 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
-def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, report=None):
+def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, held=None, report=None):
     """Atomically place the verified owner in the finite-capacity set.
 
     open_pr_count() must perform an uncached GitHub read. It may return the
     numbers of open chain-owned PRs, allowing a closed CI wait to free its slot.
     A released or superseded generation stops consuming a reservation.
+    held(number) says a PR is on the hold list: while it only waits for CI no run may take it, so it takes no place (#923).
     A `report` dict receives what was counted, for the place log (#728).
     """
     owner = snapshot.record
@@ -50,6 +51,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
         slots = []
         holders = []
         released = []
+        on_hold = []
         inherited = False
         for entry in registry["slots"]:
             resource = ResourceIdentity.from_dict(entry["resource"])
@@ -70,6 +72,10 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
                 continue
             ci_wait = (rec.lifecycle == ClaimLifecycle.WAITING and rec.wake_condition == "status:WAITING-CI"
                        and (type(open_prs) is int or resource.number in open_prs))
+            if (ci_wait and held is not None and resource.kind == ResourceKind.PR and not rec.pending_effect
+                    and held(resource.number)):
+                on_hold.append((resource.kind.value, resource.number))
+                continue
             if rec.lifecycle in ACTIVE or ci_wait or rec.pending_effect:
                 slots.append(entry)
                 holders.append((resource.kind.value, resource.number,
@@ -80,7 +86,7 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, repo
                   and type(open_prs) is not int and resource.number not in open_prs):
                 released.append((resource.kind.value, resource.number))
         if report is not None:
-            report.update(limit=max_focus, holders=holders, released=released, open_prs=count,
+            report.update(limit=max_focus, holders=holders, released=released, on_hold=on_hold, open_prs=count,
                           full=None if len(slots) < max_focus else "all places are taken")
         if not inherited and (len(slots) >= max_focus or
                 (is_issue and count + sum(s["resource"]["kind"] == "issue" for s in slots) >= max_open_prs)):
