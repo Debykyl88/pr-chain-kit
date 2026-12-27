@@ -178,6 +178,11 @@ class BlockedShot(unittest.TestCase):
             self.assertFalse(self.blocked(self.REFUSED.replace(
                 "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
 
+    def test_a_full_build_path_under_an_unrelated_parent_goes_to_the_fixer(self):
+        wrong = self.REFUSED.replace(
+            "mkdir .../web/frontend/dist", "mkdir '/repo/docs/web/frontend/dist/assets'")
+        self.assertFalse(self.blocked(wrong))
+
     def test_a_path_that_the_reviewer_shortened_is_recognized(self):
         full = "ENOENT: no such file or directory, mkdir .../web/frontend/dist"
         for short in ("mkdir .../frontend/dist", "mkdir '\u2026/frontend/dist/assets'",
