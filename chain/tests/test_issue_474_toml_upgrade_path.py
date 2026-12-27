@@ -125,7 +125,13 @@ def test_parked_work(home, env):
     print(result.stdout.strip())
 
 
+def test_board_probe_lifetime_is_process_scoped():
+    assert "server.shutdown()" not in BOARD_PROBE
+    assert "server.server_close()" not in BOARD_PROBE
+
+
 def main():
+    test_board_probe_lifetime_is_process_scoped()
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("KIT_", "PR_CHAIN_", "GH_", "GITHUB_", "XDG_"))}
