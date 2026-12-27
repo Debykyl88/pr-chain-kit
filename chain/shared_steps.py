@@ -3988,7 +3988,8 @@ def shared_resume_dispatch(ctx, args):
                 "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
                 "how", *path_fields,
             }
-            pr_dir = (Path(ctx.pc.WORK) / "prs" / str(ctx.pr)).resolve()
+            pr_dir = Path(os.path.abspath(Path(ctx.pc.WORK) / "prs" / str(ctx.pr)))
+            resolved_pr_dir = pr_dir.resolve()
             for name, value in stage_context.items():
                 if name not in allowed_fields:
                     continue
@@ -4001,12 +4002,13 @@ def shared_resume_dispatch(ctx, args):
                     path_value = Path(value["path"])
                     if path_value.is_absolute():
                         return "new_pr"
-                    path = (pr_dir / path_value).resolve()
+                    path = pr_dir / path_value
+                    resolved_path = path.resolve()
                     try:
-                        path.relative_to(pr_dir)
+                        resolved_path.relative_to(resolved_pr_dir)
                     except ValueError:
                         return "new_pr"
-                    if not path.exists():
+                    if not resolved_path.exists():
                         return "new_pr"
                     setattr(ctx, name, path)
                     continue
