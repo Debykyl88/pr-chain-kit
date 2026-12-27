@@ -22,7 +22,27 @@ class ReadmeClaims(unittest.TestCase):
     def test_the_layout_lists_real_paths_and_every_folder(self):
         block = re.search(r"^## Layout\n+```\n(.*?)^```", README, re.M | re.S).group(1)
         paths = re.findall(r"^(\S+)", block, re.M)  # the lines that go on with a description start with a space
-        self.assertEqual([path for path in paths if not (ROOT / path).exists()], [])
+        documented = list(paths)
+        top_level = {path.split("/", 1)[0] for path in paths}
+        for row in block.splitlines():
+            fields = row.split()
+            if not fields:
+                continue
+            primary, *details = fields
+            prefix = primary if primary.endswith("/") else ""
+            for raw in details:
+                token = raw.strip("`(),;")
+                if not (
+                    "/" in token
+                    or token.endswith((".md", ".py", ".json", ".toml"))
+                    or (prefix == "bin/" and re.fullmatch(r"[a-z][a-z0-9-]*", token))
+                ):
+                    continue
+                if "/" in token and token.split("/", 1)[0] in top_level:
+                    documented.append(token)
+                elif prefix:
+                    documented.append(prefix + token)
+        self.assertEqual([path for path in documented if not (ROOT / path).exists()], [])
         files = subprocess.run(["git", "ls-files"], cwd=ROOT, text=True, capture_output=True, check=True).stdout.splitlines()
         self.assertEqual({file.split("/")[0] for file in files if "/" in file} - {path.split("/")[0] for path in paths}, set())
 
