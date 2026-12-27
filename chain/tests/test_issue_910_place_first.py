@@ -54,6 +54,35 @@ class PlaceFirst(unittest.TestCase):
         self.assertEqual(self.pick({80: None, 81: REFUSED, 82: None}, {81}), 81)
         self.assertEqual(self.read, [80, 81])  # after a refused one, only finished ones are worth a look
 
+    def test_a_known_settled_head_does_not_poll_checks_again(self):
+        head = "a" * 40
+        saved = SimpleNamespace(
+            exists=lambda: True,
+            read_text=lambda: f'{{"status":"WAITING-CI","ci_wait":"review","head":"{head}","ci_settled":"{head}"}}',
+        )
+        self.ctx.pc.state_path = lambda _number: saved
+        self.ctx.pc.pr_info = mock.Mock(return_value={"headRefOid": head})
+        self.ctx.pc.branch_head = lambda info: info["headRefOid"]
+        self.ctx.pc.ci_pending = mock.Mock(side_effect=TimeoutError("temporary check read timeout"))
+        row = {"number": 81, "headRefOid": head, "labels": []}
+        snapshot = claim("waiting", "ci_pending", "status:WAITING-CI")
+
+        with mock.patch.multiple(
+            shared_steps,
+            _read_candidate_claim=lambda *_args: ("ready", snapshot, None),
+            _limit_park=lambda *_args: False,
+            _read_remote_checkpoint=lambda *_args: None,
+            claim_status_mismatch=lambda *_args: None,
+            _clear_checkpoint_mismatch_reason=lambda *_args: None,
+            _machine_park_wakes=lambda *_args: None,
+        ):
+            selected = shared_steps._first_available(
+                self.ctx, "pr", [row], preferred_numbers={81}, prefer_woken=True
+            )
+
+        self.assertEqual(selected, row)
+        self.ctx.pc.ci_pending.assert_not_called()
+
     def test_an_approved_one_keeps_its_turn(self):
         self.ctx.shared.approved_prs = {81}  # its landing needs no free place (#835)
         self.assertEqual(self.pick({81: REFUSED, 82: PARKED}, {81, 82}), 81)
