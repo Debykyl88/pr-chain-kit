@@ -90,6 +90,13 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
         self.assertEqual(self.passes(1), [1])
         self.assertEqual(self.writes, [["--remove-label", MARK]])
 
+    def test_a_blocked_bug_keeps_its_mark_without_reading_the_body(self):
+        self.labels.add(MARK)
+        self.body = "## Root cause\nThe cache key is stale."
+        self.ctx.pc.gh_client().issue_dependency_counts = lambda **kwargs: {1: 1}
+        self.assertEqual(self.passes(1), [None])
+        self.assertEqual((self.reads, self.writes, self.labels), ([], [], {"ready", "bug", MARK}))
+
     def test_a_repository_without_the_label_gets_it(self):
         self.known.clear()
         self.assertEqual(self.passes(2), [None] * 2)
