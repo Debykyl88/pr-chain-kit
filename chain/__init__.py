@@ -1,4 +1,4 @@
-"""The chain's modules import each other by plain name; this lets `from chain import ...` work the same way."""
+"""Keep package imports pointed at this kit's settings without taking another module's global name."""
 import importlib
 import sys
 from pathlib import Path
@@ -16,5 +16,4 @@ except (AttributeError, OSError, TypeError):
 if is_kit_config:
     sys.modules.setdefault(f"{__name__}.config", config_module)
 else:
-    config_module = importlib.import_module(f"{__name__}.config")
-    sys.modules["config"] = config_module
+    importlib.import_module(f"{__name__}.config")

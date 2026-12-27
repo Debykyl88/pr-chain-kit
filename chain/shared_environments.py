@@ -7,8 +7,13 @@ import uuid
 from pathlib import Path
 
 from atomic import write_json_atomic
-from config import tune
-from shared_config import read_object, validate_environments
+
+if __package__:
+    from .config import tune
+    from .shared_config import read_object, validate_environments
+else:
+    from config import tune
+    from shared_config import read_object, validate_environments
 
 
 def installation_id(work):

@@ -13,7 +13,10 @@ from pathlib import Path
 
 from atomic import write_json_atomic
 
-import config
+if __package__:
+    from . import config
+else:
+    import config
 
 
 def instance_id() -> str:

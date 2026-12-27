@@ -7,17 +7,29 @@ import time
 from contextlib import nullcontext
 from urllib.parse import quote
 
-import github
-import config
-from shared_authority import LostOwnership, ResourceIdentity, ResourceKind
-from shared_publisher import (
-    Confirmed,
-    PendingEffect,
-    Publisher,
-    Unknown,
-    matches_publisher,
-    reconcile_pending_publication,
-)
+if __package__:
+    from . import config, github
+    from .shared_authority import LostOwnership, ResourceIdentity, ResourceKind
+    from .shared_publisher import (
+        Confirmed,
+        PendingEffect,
+        Publisher,
+        Unknown,
+        matches_publisher,
+        reconcile_pending_publication,
+    )
+else:
+    import config
+    import github
+    from shared_authority import LostOwnership, ResourceIdentity, ResourceKind
+    from shared_publisher import (
+        Confirmed,
+        PendingEffect,
+        Publisher,
+        Unknown,
+        matches_publisher,
+        reconcile_pending_publication,
+    )
 
 
 # How long a claim must be without a heartbeat before another controller sends its lost label again, or drops its lost

@@ -18,7 +18,10 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-import config
+if __package__:
+    from . import config
+else:
+    import config
 
 DAY = 86400
 

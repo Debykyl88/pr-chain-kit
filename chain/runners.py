@@ -17,11 +17,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-import config
-
 if __package__:
+    from . import config
     from .container_egress import DockerEgressNetwork
 else:
+    import config
     from container_egress import DockerEgressNetwork
 
 

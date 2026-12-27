@@ -24,10 +24,15 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-import config
-import place_log
-from github import Limited
-from shared_authority import RefStoreError
+if __package__:
+    from . import config, place_log
+    from .github import Limited
+    from .shared_authority import RefStoreError
+else:
+    import config
+    import place_log
+    from github import Limited
+    from shared_authority import RefStoreError
 
 
 class SharedStepError(RuntimeError):

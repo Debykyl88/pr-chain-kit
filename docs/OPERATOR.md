@@ -908,3 +908,5 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `ui_screenshot_tablet_height_pixels` | 1180 | 240 to 4320 | pixels | height of the tablet screenshot viewport |
 | `ui_screenshot_phone_width_pixels` | 390 | 320 to 7680 | pixels | width of the phone screenshot viewport |
 | `ui_screenshot_phone_height_pixels` | 844 | 240 to 4320 | pixels | height of the phone screenshot viewport |
+| `ui_screenshot_load_wait_milliseconds` | 1500 | 0 to 60000 | milliseconds | wait after a UI route loads before taking a screenshot |
+| `ui_screenshot_theme_wait_milliseconds` | 300 | 0 to 60000 | milliseconds | wait after changing the screenshot theme |

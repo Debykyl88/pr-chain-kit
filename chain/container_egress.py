@@ -5,10 +5,14 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-import config
 import uuid
 from pathlib import Path
 from typing import TextIO
+
+if __package__:
+    from . import config
+else:
+    import config
 
 
 class DockerEgressNetwork:

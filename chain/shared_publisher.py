@@ -9,9 +9,13 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-import config
-import github
-from shared_authority import PendingEffect as AuthorityPendingEffect
+if __package__:
+    from . import config, github
+    from .shared_authority import PendingEffect as AuthorityPendingEffect
+else:
+    import config
+    import github
+    from shared_authority import PendingEffect as AuthorityPendingEffect
 
 
 class PendingEffect(RuntimeError):

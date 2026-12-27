@@ -5,8 +5,13 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from atomic import write_json_atomic
-import config
-from shared_visibility import Visibility
+
+if __package__:
+    from . import config
+    from .shared_visibility import Visibility
+else:
+    import config
+    from shared_visibility import Visibility
 
 
 def _digest(path):

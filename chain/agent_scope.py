@@ -15,7 +15,10 @@ import time
 import uuid
 from pathlib import Path
 
-import config
+if __package__:
+    from . import config
+else:
+    import config
 
 def _environment_buffer(stdout):
     """Keep the filtered environment off argv and prefer memory over system temp."""

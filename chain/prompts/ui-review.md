@@ -61,7 +61,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    (`animations: "disabled"` in JavaScript). It finishes running transitions first, so a screenshot taken right after a
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
-   `PR_CHAIN_UI_VIEWPORTS={{UI_VIEWPORTS}} uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
+   `PR_CHAIN_UI_VIEWPORTS={{UI_VIEWPORTS}} PR_CHAIN_UI_WAITS={{UI_WAITS}} uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
    It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
    blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
    at the configured desktop, tablet, and phone dimensions, plus overflow.json. Kind A: every changed state gets shots at

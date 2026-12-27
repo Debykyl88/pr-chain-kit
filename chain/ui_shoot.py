@@ -35,15 +35,38 @@ def parse_viewports(value):
         raise argparse.ArgumentTypeError("expected one desktop, one tablet, and one phone viewport")
     return sizes
 
+
+def parse_waits(value):
+    names = {"load", "theme"}
+    waits = {}
+    for item in value.split(","):
+        name, equals, milliseconds = item.partition("=")
+        if not equals or name not in names or name in waits:
+            raise argparse.ArgumentTypeError("expected one load and one theme wait in milliseconds")
+        try:
+            wait = int(milliseconds)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"invalid screenshot wait for {name!r}") from None
+        if not 0 <= wait <= 60000:
+            raise argparse.ArgumentTypeError(f"screenshot wait for {name!r} must be from 0 to 60000 milliseconds")
+        waits[name] = wait
+    if set(waits) != names:
+        raise argparse.ArgumentTypeError("expected one load and one theme wait in milliseconds")
+    return waits
+
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--url", required=True)
 ap.add_argument("--routes", default="/")
 ap.add_argument("--out", required=True)
 ap.add_argument("--viewports", type=parse_viewports, default=os.environ.get("PR_CHAIN_UI_VIEWPORTS"),
                 metavar="NAME=WIDTHxHEIGHT,...")
+ap.add_argument("--waits", type=parse_waits, default=os.environ.get("PR_CHAIN_UI_WAITS"), metavar="load=MS,theme=MS")
 a = ap.parse_args()
 if a.viewports is None:
     ap.error("set --viewports or PR_CHAIN_UI_VIEWPORTS")
+if a.waits is None:
+    ap.error("set --waits or PR_CHAIN_UI_WAITS")
 SIZES = a.viewports
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
@@ -60,17 +83,17 @@ with sync_playwright() as p:
                 ctx = br.new_context(viewport={"width": w, "height": h}, color_scheme=theme, has_touch=(size == "phone"))
                 pg = ctx.new_page()
                 pg.goto(a.url + route, wait_until="load")
-                pg.wait_for_timeout(1500)
+                pg.wait_for_timeout(a.waits["load"])
                 pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
-                pg.wait_for_timeout(300)
+                pg.wait_for_timeout(a.waits["theme"])
                 key = f"{slug}-{size}-{theme}"
                 for attempt in range(2):
                     if attempt:
                         retried.append(key)
                         pg.reload(wait_until="load")
-                        pg.wait_for_timeout(1500)
+                        pg.wait_for_timeout(a.waits["load"])
                         pg.evaluate(f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
-                        pg.wait_for_timeout(300)
+                        pg.wait_for_timeout(a.waits["theme"])
                     overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
                     image = out / f"{key}.png"
                     pg.screenshot(path=str(image), animations="disabled")

@@ -272,6 +272,8 @@ field_guide = ""
 # ui_screenshot_tablet_height_pixels = 1180  # height of the tablet screenshot viewport
 # ui_screenshot_phone_width_pixels = 390  # width of the phone screenshot viewport
 # ui_screenshot_phone_height_pixels = 844  # height of the phone screenshot viewport
+# ui_screenshot_load_wait_milliseconds = 1500  # wait after a UI route loads before taking a screenshot
+# ui_screenshot_theme_wait_milliseconds = 300  # wait after changing the screenshot theme
 
 [compute]
 enabled = false                    # opt in to per-agent instance and storage estimates on the Spend page

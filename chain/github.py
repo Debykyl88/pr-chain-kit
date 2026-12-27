@@ -18,11 +18,15 @@ import shutil
 import subprocess
 import sys
 import time
-import config
 from contextlib import contextmanager
 from pathlib import Path
 
 from atomic import write_json_atomic
+
+if __package__:
+    from . import config
+else:
+    import config
 
 EX_LIMITED = 75  # EX_TEMPFAIL: GitHub said stop; try again after the block
 RESOURCES = ("core", "graphql")

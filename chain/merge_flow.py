@@ -25,9 +25,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
-import config
-from config import parse_required_checks
+if __package__:
+    from . import config, github
+    from .config import parse_required_checks
+else:
+    import config
+    import github  # the one gh runner (#353): its per-account rate-limit guard covers every gh start
+    from config import parse_required_checks
 
 logger = logging.getLogger(__name__)
 

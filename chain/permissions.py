@@ -8,8 +8,11 @@ import re
 import subprocess
 import time
 
-import github
-import config
+if __package__:
+    from . import config, github
+else:
+    import config
+    import github
 
 APP_REQUIRED = {
     "contents": "write",

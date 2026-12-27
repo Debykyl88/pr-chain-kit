@@ -3,7 +3,11 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-import config
+
+if __package__:
+    from . import config
+else:
+    import config
 
 
 def proc_cwds(own_only=False):
