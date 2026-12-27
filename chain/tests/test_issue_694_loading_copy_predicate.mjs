@@ -53,4 +53,10 @@ assert.equal(
   true,
   "ordinary explanatory copy must not block capture",
 );
+assert.equal(
+  isReady("Choose a folder, then wait…"),
+  true,
+  "ordinary explanatory copy ending in an ellipsis must not block capture",
+);
+assert.equal(isReady("More options…"), true, "a static ellipsis button must not block capture");
 console.log("Issue #694 loading copy predicate: PASS");
