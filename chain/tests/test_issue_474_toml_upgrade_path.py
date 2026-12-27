@@ -30,14 +30,13 @@ class ProbeServer(ThreadingHTTPServer):
   socketserver.TCPServer.server_bind(self)
   self.server_name, self.server_port = self.server_address
 server=ProbeServer(('127.0.0.1', 0), board.H); Thread(target=server.serve_forever, daemon=True).start()
-try:
- for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
-   assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
- for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
-  with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
-   assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
-finally: server.shutdown(); server.server_close()
+# This probe runs in a dedicated child process; exiting closes the daemon server without a platform-sensitive shutdown wait.
+for route in ('/', '/config', '/wiki', '/spend', '/prs', '/issues'):
+ with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  assert response.status == 200 and response.headers.get_content_type() == 'text/html', route
+for route in ('/cache.js', '/actions.js', '/runs.js', '/repo.js'):
+ with urllib.request.urlopen('http://127.0.0.1:%d%s' % (server.server_port, route), timeout=3) as response:
+  assert response.status == 200 and response.headers.get_content_type() == 'text/javascript', route
 """
 
 
