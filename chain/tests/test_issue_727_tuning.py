@@ -102,6 +102,7 @@ TUNING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|windo
 MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|count|counts|tries|retry|retries|seconds|secs|minutes|days|hours|"
                               r"slots|idle|strikes|reds|interval|delay|stale|timer|after|later)", re.IGNORECASE)
 POSITIONAL_TIME_CALL = re.compile(r"(?:^|_)(?:timeout|timer|wait_for|call_later|delay|after|later)(?:_|$)", re.IGNORECASE)
+POSITIONAL_CAP_CALL = re.compile(r"pool|executor|semaphore|queue|barrier|limiter", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
@@ -267,18 +268,20 @@ def scan(source):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            positional_cap_call = bool(POSITIONAL_CAP_CALL.search(fn))
             text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
                          and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
             for kw in node.keywords:
-                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument")):
+                tuning_kw = bool(TUNING_CONTEXT.search(kw.arg or "")) or positional_cap_call
+                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument") or positional_cap_call):
                     if _number(kw.value, include_zero=True):
                         hit(node, kw.arg, kw.value)
-                    elif isinstance(kw.value, ast.Call) and TUNING_CONTEXT.search(kw.arg):
+                    elif isinstance(kw.value, ast.Call) and tuning_kw:
                         for value in number_parts(kw.value, include_zero=True, coerced_strings=True):
                             hit(node, kw.arg, value)
                     else:
                         for value in fallback_parts(
-                            kw.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(kw.arg))
+                            kw.value, include_zero=True, scan_get_defaults=tuning_kw
                         ):
                             hit(node, kw.arg, value)
             if fn in CALLS and node.args:
@@ -287,7 +290,7 @@ def scan(source):
                 elif not text_join:
                     for value in number_parts(node.args[0], coerced_strings=True):
                         hit(node, fn, value)
-            elif POSITIONAL_TIME_CALL.search(fn):
+            elif POSITIONAL_TIME_CALL.search(fn) or positional_cap_call:
                 for arg in node.args:
                     for value in number_parts(arg, include_zero=True, coerced_strings=True):
                         hit(node, fn, value)

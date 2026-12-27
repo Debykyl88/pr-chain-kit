@@ -8,7 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 if __package__:
-    from . import chain_steps, config, github, shared_activity, shared_config, shared_steps
+    from . import (
+        chain_steps,
+        config,
+        github,
+        shared_activity,
+        shared_config,
+        shared_steps,
+    )
 else:
     import chain_steps
     import config
