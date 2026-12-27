@@ -421,14 +421,25 @@ def test_local_state_write_error_does_not_replace_model_limit(monkeypatch, tmp_p
 
 def test_shared_finish_keeps_model_limit_when_local_state_write_fails(monkeypatch):
     class Authority:
+        def read(self, *_args):
+            return latest
+
         def verify(self, *_args):
             return True
 
         def observe_staleness(self, *_args):
             return None
 
+        def park(self, *_args, **_kwargs):
+            return None
+
+    latest = SimpleNamespace(record=SimpleNamespace(generation="g", run_id="r", checkpoint_oid="cp"))
+    supervisor = SimpleNamespace(
+        checkpoint_now=lambda: SimpleNamespace(status="confirmed", checkpoint_oid="cp"),
+        release=lambda: None,
+    )
     owner = SimpleNamespace(kind="pr", number=921, generation="g", run_id="r", resource=object(),
-                            authority=Authority(), supervisor=None)
+                            authority=Authority(), supervisor=supervisor, snapshot=latest)
     monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("read-only")))
     monkeypatch.setattr(pc, "log", lambda *_args: None)
     monkeypatch.setattr(pc, "DRY", False)
@@ -436,7 +447,9 @@ def test_shared_finish_keeps_model_limit_when_local_state_write_fails(monkeypatc
     monkeypatch.setattr(pc, "cap_stop", lambda _pr: None)
     monkeypatch.setattr(shared_steps, "before_node", lambda *_args: True)
     monkeypatch.setattr(shared_steps, "_visibility", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(shared_steps, "_worker_is_active", lambda *_args: True)
     monkeypatch.setattr(shared_steps, "_deactivate", lambda *_args: None)
+    monkeypatch.setattr(pc, "ledger", lambda **_kwargs: None)
     monkeypatch.setitem(chain_steps.STEPS, "test_model_limit_finish", lambda *_args: (_ for _ in ()).throw(
         pc.ModelLimit("model command is out of usage")))
     ctx = SimpleNamespace(pc=pc, pr=921, a=None, limits={}, counts=defaultdict(int), why="", ended=None, node=None,
