@@ -422,7 +422,7 @@ def _worker_container_mounts():
             continue
         try:
             mounts = json.loads(inspected.stdout)
-        except (json.JSONDecodeError, TypeError):
+        except (ValueError, TypeError):
             continue
         if not isinstance(mounts, list):
             continue
