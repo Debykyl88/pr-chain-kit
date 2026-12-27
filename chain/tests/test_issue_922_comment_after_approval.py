@@ -1,0 +1,97 @@
+"""#922: a change request written after the approval keeps the pull request out of the landing."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("issue922_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+PR, HEAD = 922, "a" * 40
+STATE = {"status": "BATCH-READY", "head": HEAD, "gate_head": HEAD, "gate_at": "2026-01-01T10:00:00Z"}
+LABEL = [{"name": "human-approved"}]
+
+
+class CommentAfterApproval(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name)
+        (self.work / "prs" / str(PR)).mkdir(parents=True)
+        (self.work / "prs" / str(PR) / "STATE.json").write_text(json.dumps(STATE))
+        self.body, self.reads = "please move the button", 0
+        self.info = {"number": PR, "state": "OPEN", "isDraft": False, "labels": LABEL, "headRefOid": HEAD,
+                     "headRefName": "feature", "isCrossRepository": False, "files": [], "baseRefName": pc.CFG.branch, "reviewDecision": "APPROVED",
+                     "updatedAt": "2026-01-01T12:00:00Z"}
+        for name, value in (("WORK", self.work), ("BATCH", self.work / "batch.json"), ("DRY", False),
+                            ("STOPFILE", self.work / "STOP"), ("LEDGER", self.work / "ledger.jsonl"),
+                            ("TRUSTED", {"trusted"}), ("gh_events", self.events), ("branch_head", lambda info: info["headRefOid"])):
+            self.patch(name, value)
+        self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr: self.info))
+
+    def patch(self, name, value):
+        patcher = patch.object(pc, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def events(self, path):
+        self.reads += 1
+        if path.endswith("/events"):
+            return [{"event": "labeled", "label": LABEL[0], "actor": {"login": "trusted"}, "created_at": "2026-01-01T11:00:00Z"}]
+        if path.endswith(f"issues/{PR}/comments"):
+            return [{"user": {"login": "trusted"}, "created_at": "2026-01-01T11:30:00Z", "body": self.body}]
+        return []
+
+    def test_a_later_change_request_withdraws_the_approval(self):
+        self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
+
+    def test_a_comment_that_says_approved_or_that_the_chain_wrote_changes_nothing(self):
+        for body in ("approved", f"{pc.MARK}note -->\nstatus"):
+            with self.subTest(body=body):
+                self.body = body
+                self.info["updatedAt"] += "x"
+                self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
+
+    def test_comments_are_read_again_only_after_the_pull_request_changed(self):
+        self.body = "approved"
+        pc.approval_withdrawn(self.info, STATE)
+        self.reads = 0
+        self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
+        self.assertEqual(self.reads, 0)
+        self.body, self.info["updatedAt"] = "please move the button", "2026-01-01T13:00:00Z"
+        self.assertTrue(pc.approval_withdrawn(self.info, STATE))
+
+    def test_the_pull_request_is_not_planned_into_a_group(self):
+        planned, ended = [], []
+        self.patch("pr_info", lambda _n, **_kw: self.info)
+        self.patch("exclusion", lambda *_a: None)
+        self.patch("die", lambda n, status, why: ended.append((n, status)) or status)
+        self.patch("batch_plan", lambda b, live, ready, *_a: planned.extend(set(ready) - _a[0]))
+        self.patch("_shared_batch_finish_claims", lambda: None)
+        pc._batch_step_body(types.SimpleNamespace())
+        self.assertEqual((planned, ended), ([], [(PR, "NEEDS-PERSON")]))
+
+    def test_a_landing_that_waited_does_not_go_on(self):
+        for status in ("WAITING-CI", "LAND-STOPPED"):
+            with self.subTest(status=status):
+                saved = {**STATE, "status": status}
+                ctx = types.SimpleNamespace(
+                    pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
+                    external_context={}, shared=types.SimpleNamespace(
+                        verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
+                        restored_state={"saved_state": saved}))
+                route = pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
+                self.assertEqual((route, ctx.why.split(";")[0]), ("new_pr", f"saved {status} without the approval this pull request needs"))
+
+
+if __name__ == "__main__":
+    unittest.main()
