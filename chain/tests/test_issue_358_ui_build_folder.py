@@ -55,7 +55,7 @@ class BuildFolder(unittest.TestCase):
         git(self.work, "add", "-A")
         git(self.work, "commit", "-qm", "frontend")
 
-    def stage(self, role, build_dirs=("web/dist",)):
+    def stage(self, role, build_dirs=("web/dist",), frontend_dir=""):
         """Run a stage with its real sandbox and give back what its agent could write."""
         report = self.outdir / ("ui-verdict.md" if role == "ui" else "verdict.md")
         script = AGENT.format(web=str(self.work.resolve() / "web"), report=str(report))
@@ -64,6 +64,7 @@ class BuildFolder(unittest.TestCase):
              patch.object(pc, "CHECKOUT", self.work), patch.object(pc, "WT_ROOT", self.work.parent), \
              patch.object(pc, "wt_for", return_value=self.work):
             pc.CFG.ui_build_dirs = build_dirs
+            pc.CFG.ui_frontend_dir = frontend_dir
             result = pc._run_shared_agent(
                 role, "fixture:model", self.outdir / "brief.md", self.outdir if role == "ui" else self.work, self.outdir,
                 7, None, None, dict(os.environ), "fixture prompt")
@@ -83,7 +84,7 @@ class BuildFolder(unittest.TestCase):
         (self.work / "web/node_modules").symlink_to(packages, target_is_directory=True)
         build_dirs = ("web/dist", "web/node_modules/.vite-temp", "web/node_modules/.vite")
         with patch.object(self.pc, "WORK", self.helper.root):
-            results = self.stage("ui", build_dirs=build_dirs)
+            results = self.stage("ui", build_dirs=build_dirs, frontend_dir="web")
         self.assertEqual(results[5:7], ["vite temp written", "vite cache written"])
         self.assertFalse((packages / ".vite-temp/vite.config.ts").exists())
         self.assertFalse((packages / ".vite/deps/_metadata.json").exists())
