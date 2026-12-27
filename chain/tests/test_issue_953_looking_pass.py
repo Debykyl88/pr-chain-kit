@@ -63,9 +63,9 @@ class LookingPass(unittest.TestCase):
         self.assertEqual(started.count("resume"), 2, f"a second pass goes on with the rest (#388): {started}")
         self.assertEqual(started.count("auto"), 2, started)
 
-    def test_a_second_pass_starts_when_the_first_one_looks_for_half_an_hour(self):
+    def test_a_pass_without_a_live_run_never_starts_a_second_pass(self):
         self.assertEqual(self.starts(29).count("resume"), 1)
-        self.assertEqual(self.starts(32).count("resume"), 2, "a pass that hangs must not stop the rest")
+        self.assertEqual(self.starts(32).count("resume"), 1, "a pass without a live run never permits a second pass")
 
 
 if __name__ == "__main__":
