@@ -4,11 +4,24 @@ import os
 import socket
 import time
 import uuid
-from contextlib import suppress
+import fcntl
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from atomic import write_json_atomic
 from recovery import process_start
+
+
+@contextmanager
+def run_lock(work, kind, number):
+    path = work / "active-runs"
+    path.mkdir(exist_ok=True)
+    with (path / f".{kind}-{number}.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def host_session():
@@ -32,7 +45,7 @@ class Activity:
 
     def clear(self):
         if self.path is not None and self.record is not None:
-            with suppress(OSError):
+            with suppress(OSError), run_lock(self.path.parent.parent, self.record["kind"], self.record["number"]):
                 self.path.unlink(missing_ok=True)
         self.record = None
 
@@ -52,8 +65,9 @@ class Activity:
         record["node"] = node
         if record != self.record:
             try:
-                self.path.parent.mkdir(exist_ok=True)
-                write_json_atomic(self.path, record)
+                with run_lock(self.path.parent.parent, owner.kind, owner.number):
+                    self.path.parent.mkdir(exist_ok=True)
+                    write_json_atomic(self.path, record)
             except OSError:
                 return  # board visibility cannot decide claim ownership
             self.record = record

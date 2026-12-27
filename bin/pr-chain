@@ -2675,33 +2675,34 @@ def cleanup_pr(pr, force=False, quiet=False):
     Leftovers of finished PRs are what fills the disk. Returns how many worktrees went."""
     if DRY:
         return 0
-    if job_elsewhere(pr):
-        return 0  # a chain is working on it right now
-    pdir = WORK / "prs" / str(pr)
-    gone = 0
-    for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
+    with shared_activity.run_lock(WORK, "pr", int(pr)):
         if job_elsewhere(pr):
-            return gone  # one began meanwhile, and the next folder can be its own
-        if wt.exists():
-            drop_wt(wt, force=force, quiet=quiet)
-            gone += not wt.exists()
-    for stack in pdir.glob("*/stack"):
-        if job_elsewhere(pr):
-            return gone  # a job may have started after the last worktree check
-        clean_stack(stack)
-    stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
-    for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
-        if job_elsewhere(pr):
-            return gone
-        try:
-            f.unlink()
-        except OSError:
-            pass
-    if gone:
-        sh("git", "-C", str(CHECKOUT), "worktree", "prune")
-        ledger(pr=pr, stage="cleanup", worktrees=gone, forced=force)
-        log(f"#{pr} cleaned {gone} leftover worktree(s)" + (" of a finished PR" if force else ""))
-    return gone
+            return 0  # a chain is working on it right now
+        pdir = WORK / "prs" / str(pr)
+        gone = 0
+        for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
+            if job_elsewhere(pr):
+                return gone  # one began meanwhile, and the next folder can be its own
+            if wt.exists():
+                drop_wt(wt, force=force, quiet=quiet)
+                gone += not wt.exists()
+        for stack in pdir.glob("*/stack"):
+            if job_elsewhere(pr):
+                return gone  # a job may have started after the last worktree check
+            clean_stack(stack)
+        stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
+        for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
+            if job_elsewhere(pr):
+                return gone
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        if gone:
+            sh("git", "-C", str(CHECKOUT), "worktree", "prune")
+            ledger(pr=pr, stage="cleanup", worktrees=gone, forced=force)
+            log(f"#{pr} cleaned {gone} leftover worktree(s)" + (" of a finished PR" if force else ""))
+        return gone
 
 
 def src_path(wt):
