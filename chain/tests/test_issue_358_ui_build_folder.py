@@ -82,9 +82,8 @@ class BuildFolder(unittest.TestCase):
         (packages / "kept/index.js").write_text("module.exports = 1\n")
         (self.work / ".git/info/exclude").write_text("/web/node_modules\n")
         (self.work / "web/node_modules").symlink_to(packages, target_is_directory=True)
-        build_dirs = ("web/dist", "web/node_modules/.vite-temp", "web/node_modules/.vite")
         with patch.object(self.pc, "WORK", self.helper.root):
-            results = self.stage("ui", build_dirs=build_dirs, frontend_dir="web")
+            results = self.stage("ui", build_dirs=("web/dist",), frontend_dir="web")
         self.assertEqual(results[5:7], ["vite temp written", "vite cache written"])
         self.assertFalse((packages / ".vite-temp/vite.config.ts").exists())
         self.assertFalse((packages / ".vite/deps/_metadata.json").exists())
