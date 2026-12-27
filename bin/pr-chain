@@ -108,6 +108,7 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import place_log  # noqa: E402  one line per change of a chain place (#728)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -778,9 +779,14 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
         op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
-        result = owner.authority.guarded_update_refs(
-            owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
-        )
+        from shared_visibility import reconcile_pending
+        with owner.authority.serialize_operation(owner.snapshot):
+            claim = owner.authority.read(owner.resource)
+            if claim is not None:  # a status comment without an answer must not cost the finished commit (#906)
+                reconcile_pending(owner.authority, claim, config.SHARED_CONFIG["github"], own_run=owner.run_id)
+            result = owner.authority.guarded_update_refs(
+                owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
+            )
         if result is False:
             return failed("remote branch changed before the guarded update")
         if hasattr(result, "record"):
@@ -3369,6 +3375,23 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         return None, "fork PR: only the author can push"
     if branch_head(info) != head:
         return None, "branch moved since the review"
+    retained_ref = f"refs/pr-chain/retained-fixes/{pr}/{head}"
+    retained = sh("git", "-C", str(CHECKOUT), "rev-parse", "--verify", f"{retained_ref}^{{commit}}")
+    retained_head = retained.stdout.strip()
+    if retained.returncode == 0 and retained_head not in ("", head):
+        ancestor = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, retained_head)
+        if ancestor.returncode == 0:
+            p = sh("git", "-C", str(CHECKOUT), "push", "origin",
+                   f"{retained_ref}:refs/heads/{info['headRefName']}", timeout=300)
+            if p.returncode:
+                return None, "push refused: " + p.stderr[-200:]
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref)
+            ledger(pr=pr, stage="push", round=rnd, head=retained_head, redfirst_flags=[])
+            return retained_head, "pushed retained fixer commit"
+        if ancestor.returncode == 1:
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref, check=True)
+        else:
+            return None, "could not verify the retained fixer commit"
     worker_merge_head = None
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
@@ -3479,6 +3502,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             return None, blocked + "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
         if p.returncode:
+            sh("git", "-C", str(CHECKOUT), "update-ref", retained_ref, new, check=True)
             return None, blocked + "push refused: " + p.stderr[-200:]
         ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
         note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
@@ -5923,6 +5947,10 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
+def note_not_tried(number, why):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
+
+
 def drop_shared_owner():
     """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
     owner = current_shared_owner()
@@ -5975,6 +6003,7 @@ def shared_resume_all(a, workers=None):
     if count is not None:
         count = max(0, int(count))
         if count == 0:
+            note_not_tried(None, "this retry pass was started with --count 0 and looked at none")
             return []
     batch_work = {}
     if CFG.land_mode == "batch":
@@ -6019,12 +6048,14 @@ def shared_resume_all(a, workers=None):
         if state != "OPEN":
             del by_number[number]
             ended = "MERGED" if state == "MERGED" else "CLOSED"
+            place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
     claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
     dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
+    confirmed_resume_numbers = set()
     try:
         from types import SimpleNamespace
 
@@ -6036,6 +6067,7 @@ def shared_resume_all(a, workers=None):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            confirmed_resume_numbers.add(number)
             if state.get("status") == "BATCH-READY":
                 claimed_ready.add(number)
             else:
@@ -6100,13 +6132,15 @@ def shared_resume_all(a, workers=None):
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, "the STOP file is present")
             return None
         slot = None
         try:
             slot = acquire_resume_worker_slot(worker_limit)
-            if slot is None:
-                return None
-            if STOPFILE.exists():
+            if slot is None or STOPFILE.exists():
+                if number in confirmed_resume_numbers:
+                    note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -6158,6 +6192,9 @@ def shared_resume_all(a, workers=None):
 
     candidates = sorted(by_number.items())
     if count is not None:
+        for number, _state in candidates[count:]:
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
