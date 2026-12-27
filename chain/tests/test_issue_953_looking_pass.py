@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LookingPass(unittest.TestCase):
-    def starts(self, minutes, *, working=False, threads=3):
+    def starts(self, minutes, *, working=False, working_after_first_auto=False, threads=3):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
@@ -44,8 +44,11 @@ class LookingPass(unittest.TestCase):
             loop.STOP = types.SimpleNamespace(exists=lambda: clock.now >= end)
             loop.time = types.SimpleNamespace(time=lambda: clock.now, sleep=nap, strftime=lambda *_a: "00:00:00",
                                               localtime=lambda *_a: None, monotonic=lambda: clock.now)
-            loop.shared_activity = types.SimpleNamespace(live_runs=lambda _work: iter(
-                [{"kind": "pr", "number": 7, "pid": pid} for pid in passes[:1]] if working else []))
+            def live_runs(_work):
+                active = working or (working_after_first_auto and started.count("auto") > 0)
+                return iter([{"kind": "pr", "number": 7, "pid": pid} for pid in passes[:1]] if active else [])
+
+            loop.shared_activity = types.SimpleNamespace(live_runs=live_runs)
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
             loop.chains_out = lambda: sum(kind != "batch-step" for kind in started)  # every process counts, as in `ps`
             loop.spawn_logged_current = spawn
@@ -61,6 +64,10 @@ class LookingPass(unittest.TestCase):
     def test_a_pass_that_works_on_a_pull_request_holds_a_thread(self):
         started = self.starts(10, working=True)
         self.assertEqual(started.count("resume"), 2, f"a second pass goes on with the rest (#388): {started}")
+        self.assertEqual(started.count("auto"), 2, started)
+
+    def test_a_pass_that_starts_work_while_filling_slots_uses_a_thread(self):
+        started = self.starts(1 / 6, working_after_first_auto=True)
         self.assertEqual(started.count("auto"), 2, started)
 
     def test_a_pass_without_a_live_run_never_starts_a_second_pass(self):
