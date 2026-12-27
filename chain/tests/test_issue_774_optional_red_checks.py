@@ -83,7 +83,9 @@ class OptionalCheckReview(unittest.TestCase):
 
     def review_brief(self, response=None):
         seen = {"briefs": []}
-        responses = iter(response or [f"PASS\nhead {HEAD}\nAccepts: complete\nFindings:\nnone\n"])
+        default = (f"PASS\nhead {HEAD}\nAccepts: complete\nOptional check decisions:\n"
+                   f"- `{OPTIONAL}` — caused by this pull request: it covers the changed screenshot script.\nFindings:\nnone\n")
+        responses = iter(response or [default])
 
         def run_agent(_role, _model, brief_path, _cwd, outdir, _pr):
             seen["briefs"].append(pathlib.Path(brief_path).read_text())
