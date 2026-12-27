@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LookingPass(unittest.TestCase):
-    def starts(self, minutes, *, working=False, working_after_first_auto=False, threads=3):
+    def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
@@ -50,9 +50,12 @@ class LookingPass(unittest.TestCase):
 
             loop.shared_activity = types.SimpleNamespace(live_runs=live_runs)
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
-            loop.chains_out = lambda: sum(kind != "batch-step" for kind in started)  # every process counts, as in `ps`
+            loop.chains_out = lambda: int(external_idle_pass) + sum(kind != "batch-step" for kind in started)
             loop.spawn_logged_current = spawn
-            with patch("builtins.print"):
+            process_list = types.SimpleNamespace(
+                stdout="900 /usr/bin/python -B /kit/bin/pr-chain resume --repo org/app\n" if external_idle_pass else ""
+            )
+            with patch.object(loop.subprocess, "run", return_value=process_list), patch("builtins.print"):
                 loop.main()
             return started
 
@@ -73,6 +76,11 @@ class LookingPass(unittest.TestCase):
     def test_a_pass_without_a_live_run_never_starts_a_second_pass(self):
         self.assertEqual(self.starts(29).count("resume"), 1)
         self.assertEqual(self.starts(32).count("resume"), 1, "a pass without a live run never permits a second pass")
+
+    def test_an_idle_pass_left_by_a_loop_restart_does_not_hold_a_thread(self):
+        started = self.starts(10, external_idle_pass=True)
+        self.assertEqual(started.count("auto"), 3, started)
+        self.assertEqual(started.count("resume"), 1, started)
 
 
 if __name__ == "__main__":
