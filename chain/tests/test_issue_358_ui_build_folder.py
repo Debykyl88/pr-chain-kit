@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import config  # noqa: E402
-import fixture_config  # noqa: E402
-import test_shared_worker_entry as entry  # noqa: E402
+import config
+import fixture_config
+import test_shared_worker_entry as entry
 
 git = entry.git
 # What an agent does in its folder. It writes one line for each step, so a refused write is visible and not fatal.
