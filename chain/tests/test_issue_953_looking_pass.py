@@ -52,12 +52,12 @@ class LookingPass(unittest.TestCase):
                 active = working or (working_after_first_auto and started.count("auto") > 0)
                 return iter([{"kind": "pr", "number": 7, "pid": pid} for pid in passes[:1]] if active else [])
 
+            activity = loop.shared_activity
             if activity_write_failure:
-                loop.shared_activity.Activity(work).update(
+                activity.Activity(work).update(
                     types.SimpleNamespace(kind="pr", number=7, generation="test"), "build"
                 )
-            else:
-                loop.shared_activity = types.SimpleNamespace(live_runs=live_runs)
+            loop.shared_activity = types.SimpleNamespace(Activity=activity.Activity, live_runs=live_runs)
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
             loop.chains_out = lambda: int(external_idle_pass) + sum(kind != "batch-step" for kind in started)
             loop.spawn_logged_current = spawn
@@ -92,8 +92,13 @@ class LookingPass(unittest.TestCase):
         self.assertEqual(started.count("resume"), 0, started)
 
     def test_a_live_pass_still_holds_a_thread_when_its_activity_cannot_be_written(self):
-        started = self.starts(1 / 6, activity_write_failure=True)
+        started = self.starts(1 / 6, working=True, activity_write_failure=True)
         self.assertEqual(started.count("auto"), 2, started)
+
+    def test_an_idle_pass_leaves_all_threads_when_activity_cannot_be_probed(self):
+        started = self.starts(10, activity_write_failure=True)
+        self.assertEqual(started.count("auto"), 3, started)
+        self.assertEqual(started.count("resume"), 1, f"no second pass without a live run: {started}")
 
 
 if __name__ == "__main__":
