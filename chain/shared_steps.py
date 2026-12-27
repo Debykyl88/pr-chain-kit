@@ -314,6 +314,42 @@ def _checkpoint_workflow_state(ctx):
         "head": getattr(ctx, "head", None) or getattr(ctx, "first_head", None),
         "saved_state": saved_state,
     }
+    if getattr(ctx, "end_status", None) == "MODEL-LIMIT":
+        state["end_status"] = "MODEL-LIMIT"
+    if owner is not None and owner.kind == "pr":
+        stage_context = {}
+        path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+        pr_dir = Path(ctx.pc.WORK) / "prs" / str(owner.number)
+        for name in (
+            "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+            "approved", "from_gate",
+            "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
+            "how", "vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp",
+        ):
+            value = getattr(ctx, name, None)
+            if name in path_fields:
+                if value is None:
+                    stage_context[name] = None
+                    continue
+                if not isinstance(value, (str, Path)):
+                    continue
+                path = Path(value)
+                if not path.is_absolute():
+                    path = pr_dir / path
+                try:
+                    relative = path.resolve().relative_to(pr_dir.resolve())
+                except ValueError:
+                    continue
+                stage_context[name] = {"path": relative.as_posix()}
+            elif value is None or type(value) in (str, bool, int, float):
+                stage_context[name] = value
+            elif isinstance(value, (dict, list)):
+                try:
+                    json.dumps(value, allow_nan=False)
+                except (TypeError, ValueError):
+                    continue
+                stage_context[name] = value
+        state["stage_context"] = stage_context
     gate_keys = (
         "gate_head",
         "gate_at",
@@ -3833,9 +3869,72 @@ def shared_resume_dispatch(ctx, args):
         state.pop("screenshot_evidence_sha256", None)
         state.pop("screenshot_verdict", None)
         state.pop("screenshot_head", None)
-    ctx.prev = state
-    ctx.shared.resume_status = state.get("status")
     status = state.get("status")
+    if status != "MODEL-LIMIT" and restored.get("end_status") == "MODEL-LIMIT":
+        state = {**state, "status": "MODEL-LIMIT"}
+        status = "MODEL-LIMIT"
+    if status != "MODEL-LIMIT" and _record_value(
+        getattr(ctx.shared.owner, "snapshot", None), "wake_condition"
+    ) == "status:MODEL-LIMIT":
+        state = {**state, "status": "MODEL-LIMIT"}
+        status = "MODEL-LIMIT"
+    ctx.prev = state
+    ctx.shared.resume_status = status
+    if status == "MODEL-LIMIT":
+        stage = restored.get("node") or getattr(ctx.shared, "restored_stage", None)
+        stage_context = restored.get("stage_context")
+        resumable = {
+            "redesign", "carry_cover", "review", "audit", "ui_review", "ui_fix", "ui_audit", "fix",
+            "land_audit", "land_cover", "land_fix", "ui_final", "shared_screenshot_approval",
+        }
+        saved_head = restored.get("head") or state.get("head")
+        if stage in resumable and saved_head == current_head and isinstance(stage_context, dict):
+            ctx.info = info
+            ctx.first_head = current_head
+            ctx.head = saved_head
+            ctx.st0 = dict(state)
+            ctx.rested = state.get("rest_total") or 0
+            ui_re = getattr(ctx.pc, "UI_RE", None)
+            ctx.ui = bool(ui_re and any(
+                ui_re.search(file["path"])
+                for file in (info.get("files") or [])
+                if isinstance(file, dict) and isinstance(file.get("path"), str)
+            ))
+            classify = getattr(ctx.pc, "classify_dependency_pr", None)
+            ctx.dep = classify(info) if callable(classify) else None
+            ctx.need_ui = ctx.ui and not getattr(getattr(ctx, "a", None), "vision_ok", False)
+            path_fields = {"vp", "fixed_in", "summary_vp", "ui_vp", "uvp", "gp"}
+            allowed_fields = {
+                "verdict", "src", "extra", "class_note", "last_fix", "carried", "covered", "need_ui", "ui",
+                "approved", "from_gate",
+                "audited", "uv", "uhead", "ui_tag", "prev_key", "red_bad", "carry_old", "reviewer", "shot_head",
+                "how", *path_fields,
+            }
+            pr_dir = (Path(ctx.pc.WORK) / "prs" / str(ctx.pr)).resolve()
+            for name, value in stage_context.items():
+                if name not in allowed_fields:
+                    continue
+                if name in path_fields:
+                    if value is None:
+                        setattr(ctx, name, None)
+                        continue
+                    if not isinstance(value, dict) or set(value) != {"path"} or not isinstance(value["path"], str):
+                        return "new_pr"
+                    path_value = Path(value["path"])
+                    if path_value.is_absolute():
+                        return "new_pr"
+                    path = (pr_dir / path_value).resolve()
+                    try:
+                        path.relative_to(pr_dir)
+                    except ValueError:
+                        return "new_pr"
+                    if not path.exists():
+                        return "new_pr"
+                    setattr(ctx, name, path)
+                    continue
+                if value is None or type(value) in (str, bool, int, float, list, dict):
+                    setattr(ctx, name, value)
+            return f"model_limit_resume_{stage}"
     if status == "RECOVERY-RETRY":
         ctx.counts.clear()
     if status in restart_statuses:
@@ -3996,6 +4095,8 @@ def _resting_state_fields(ctx):
 
 def finish(ctx, status, end):
     """Persist shared lifecycle only while the final generation is still current."""
+    if status == "MODEL-LIMIT":
+        ctx.end_status = status
     owner = ctx.shared.owner
     if ctx.why:
         ctx.pc.log(f"{status}: {ctx.why}")
