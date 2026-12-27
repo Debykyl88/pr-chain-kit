@@ -526,6 +526,9 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
   When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
+- When `[limits] max_open_prs` is reached for open PRs by configured chain authors, automatic selection skips new issues
+  and uses a free slot for an eligible PR. Existing issue-to-PR handoff retries remain eligible because they reuse an
+  existing PR; the atomic reservation check still enforces the limit when schedulers select at the same time.
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
