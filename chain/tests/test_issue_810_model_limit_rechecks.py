@@ -363,6 +363,39 @@ def test_later_success_clears_pause_after_overlapping_failure(monkeypatch, tmp_p
     assert "solo" not in pc.model_limits()
 
 
+def test_stale_successful_check_cannot_clear_a_new_quota_pause(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "WORK", tmp_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: clock[0])
+    limits_path.write_text(json.dumps({
+        "solo": {"since": clock[0] - 600, "next_check": clock[0], "until": clock[0], "revision": 1},
+    }))
+    stale_entered, release_stale = Event(), Event()
+
+    def check(_model, _role, _cwd, pr):
+        if pr == "stale":
+            stale_entered.set()
+            assert release_stale.wait(timeout=3)
+        return True
+
+    monkeypatch.setattr(pc, "model_limit_probe", check)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        stale = pool.submit(pc.model_limit_stop, SimpleNamespace(name="solo"), "review", "stale")
+        assert stale_entered.wait(timeout=3)
+        pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "clear")
+        outdir = tmp_path / "new-quota"
+        outdir.mkdir()
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        with pytest.raises(pc.ModelLimit):
+            pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "quota", outdir)
+        release_stale.set()
+        stale.result(timeout=3)
+
+    assert "solo" in pc.model_limits(), "a stale successful check cleared a new quota pause"
+
+
 def test_lock_open_failure_still_stops_quota_limited_agent(monkeypatch, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
