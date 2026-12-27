@@ -417,6 +417,11 @@ can read. Use the isolated runner for work that should lack that access.
 An environment allowlist still applies if configured. A credential-only
 allowlist does not preserve the host environment.
 
+When a stage worker ends, PR Chain removes Docker containers whose bind-mount
+sources are inside that worker's private folder. The startup sweep also removes
+containers mounted from worker folders that no longer exist. Unrelated
+containers, Docker images, and networks are left alone.
+
 An isolated worker gets a brief in which every host path of a mounted folder is replaced with the path of its own copy, including a path followed by a comma, period, backtick or parenthesis.
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit.

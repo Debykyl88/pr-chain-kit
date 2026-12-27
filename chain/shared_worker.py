@@ -57,6 +57,7 @@ _CONTROLLER_NAMES = frozenset({
     "control-handoff.md", "shared-owner.json", "publisher.json", "worker-state.json", "checkpoint-state.json",
     "screenshot-evidence.json", ".read-only-review.json", ".readonly-review.json",
 })
+_WORKER_DOCKER_CLEANUP_TIMEOUT = 8
 
 
 def _run(args: Sequence[str], *, cwd: Path | None = None, data: bytes | None = None,
@@ -387,11 +388,122 @@ def _legacy_worker_active(folder: Path) -> bool:
     return True
 
 
+def _worker_container_mounts():
+    """Return Docker container IDs and bind-mount sources when the local CLI answers."""
+    runtime = shutil.which("docker")
+    if runtime is None:
+        return None
+    env = _docker_runtime_environment(runtime)
+    try:
+        listed = subprocess.run(
+            [runtime, "ps", "-aq"], env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, text=True,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    if listed.returncode:
+        return None
+
+    containers = []
+    for container_id in listed.stdout.splitlines():
+        container_id = container_id.strip()
+        if not container_id:
+            continue
+        try:
+            inspected = subprocess.run(
+                [runtime, "inspect", "--format", "{{json .Mounts}}", container_id],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, text=True,
+            )
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
+            continue
+        if inspected.returncode:
+            continue
+        try:
+            mounts = json.loads(inspected.stdout)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(mounts, list):
+            continue
+        sources = [mount["Source"] for mount in mounts
+                   if isinstance(mount, dict) and isinstance(mount.get("Source"), str)]
+        containers.append((container_id, sources))
+    return runtime, env, containers
+
+
+def _path_is_within(source: str, folder: Path) -> bool:
+    try:
+        path = Path(source)
+        root = folder.resolve(strict=False)
+        if not path.is_absolute():
+            return False
+        path = path.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return False
+    return path == root or root in path.parents
+
+
+def _worker_root_from_source(source: str, parent: Path) -> Path | None:
+    try:
+        path = Path(source)
+        if not path.is_absolute():
+            return None
+        path = path.resolve(strict=False)
+        parent = parent.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    root = path
+    while root != root.parent:
+        if root.parent == parent and root.name.startswith("pr-chain-worker-"):
+            return root
+        root = root.parent
+    return None
+
+
+def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id: str) -> None:
+    try:
+        result = subprocess.run(
+            [runtime, "rm", "-f", container_id], env=dict(env), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False,
+        )
+        status = "removed" if result.returncode == 0 else "removal failed"
+    except (OSError, subprocess.TimeoutExpired):
+        status = "removal failed"
+    try:
+        print(f"worker container {container_id}: {status}", file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+
+
+def _remove_worker_containers(folder: Path) -> None:
+    result = _worker_container_mounts()
+    if result is None:
+        return
+    runtime, env, containers = result
+    for container_id, sources in containers:
+        if any(_path_is_within(source, folder) for source in sources):
+            _remove_worker_container(runtime, env, container_id)
+
+
+def _sweep_orphaned_worker_containers(parent: Path) -> None:
+    result = _worker_container_mounts()
+    if result is None:
+        return
+    runtime, env, containers = result
+    for container_id, sources in containers:
+        roots = (_worker_root_from_source(source, parent) for source in sources)
+        if any(root is not None and not root.exists() for root in roots):
+            _remove_worker_container(runtime, env, container_id)
+
+
 def _sweep_dead_workers(parent: Path) -> None:
     """Remove worker folders whose process is gone. A killed process never removes its own (#659).
 
     A folder without a lock is still being made, or an older version made it: it goes after a day without a change inside.
     """
+    _sweep_orphaned_worker_containers(parent)
     for old in parent.glob("pr-chain-worker-*"):
         try:
             info = old.lstat()
@@ -411,10 +523,12 @@ def _sweep_dead_workers(parent: Path) -> None:
                             pending.append(entry)
                 if (time.time() - latest_change > 24 * 60 * 60
                         and not _legacy_worker_active(old)):
+                    _remove_worker_containers(old)
                     shutil.rmtree(old, ignore_errors=True)
                 continue
             with handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _remove_worker_containers(old)
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:  # held by a live worker, or another sweep got there first
             continue
@@ -1232,8 +1346,10 @@ class IsolatedCommand:
             self._closed = True
             if self.dependency_copy is not None:
                 private, lock = self.dependency_copy
+                _remove_worker_containers(private)
                 shutil.rmtree(private, ignore_errors=True)
                 lock.close()
+            _remove_worker_containers(self.root)
             shutil.rmtree(self.root, ignore_errors=True)
             self._root_lock.close()
 
