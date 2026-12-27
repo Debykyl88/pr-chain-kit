@@ -5684,7 +5684,7 @@ def prepare_shared_human_seed(pr, st, notes):
 
 
 def dismiss_human_feedback(pr, vp):
-    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    match = re.match(r"\AFAIL\nhead [^\n]+\nFeedback-keys: ([0-9a-f]{64}(?:,[0-9a-f]{64})*)\n", vp.read_text())
     if match:
         st = json.loads(state_path(pr).read_text())
         set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
