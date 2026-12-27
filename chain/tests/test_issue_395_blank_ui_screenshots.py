@@ -89,6 +89,7 @@ def load_chain(tmp_path):
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
     sys.modules[name] = module
     loader.exec_module(module)
+    module.one_minute_load_per_core = lambda: 0.0
     return module
 
 
