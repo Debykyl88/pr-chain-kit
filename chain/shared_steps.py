@@ -1751,8 +1751,6 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
         route, snapshot, _resource_id = _read_candidate_claim(ctx, "issue", number)
         if route != "handoff_retry":
             continue
-        if not _has_repro(ctx, issue):
-            continue
         details = _confirmed_handoff_retry(ctx, snapshot, automatic=True)
         if details is None:
             continue
@@ -1782,6 +1780,8 @@ def _handoff_retry_candidates(ctx, prs, issue_rows):
             continue
         if open_blockers:
             ctx.pc.log(f"issue #{issue['number']} skipped: {open_blockers} open native blocker(s)")
+            continue
+        if not _has_repro(ctx, issue):
             continue
         available.append((key, issue))
     return [item for _, item in sorted(available, key=lambda pair: pair[0])]
