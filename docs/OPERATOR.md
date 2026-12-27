@@ -467,7 +467,7 @@ is missing from this page or the README.
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |
-| | `build_dirs` | `["<frontend_dir>/dist"]` | folders the UI reviewer may write to build the frontend; only folders that git ignores and that hold no tracked file |
+| | `build_dirs` | `["<frontend_dir>/dist"]` | folders the UI reviewer may write to build the frontend; the host UI stage also gets Vite caches in its private dependency copy |
 | | `stamp_file` | `""` | a tracked file the UI stack stamps for its build; worktree cleanup restores it |
 | | `stack_script` | unset | starts the app stack (`up` / `down`); unset = UI PRs end `STACK-DOWN` |
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
