@@ -2,7 +2,7 @@
 
 Only the `gh` process is a stand-in here. The write goes through the real bin/pr-chain: a stand-in for `sh` hid that it
 refuses every write without a claim."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import os
@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "chain"))
 loader = importlib.machinery.SourceFileLoader("repro_mark_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 MARK = "status/needs-repro"
 
@@ -64,7 +64,10 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
 
     def gh(self, argv, **kw):
         args = argv[1:]
-        done = lambda code=0, err="": subprocess.CompletedProcess(argv, code, "", err)  # noqa: E731
+
+        def done(code=0, err=""):
+            return subprocess.CompletedProcess(argv, code, "", err)
+
         if args[:2] == ["label", "create"]:
             self.known.add(args[2])
             return done()
