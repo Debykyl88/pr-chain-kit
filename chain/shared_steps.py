@@ -1704,8 +1704,6 @@ def _eligible_issues(ctx, prs, issue_rows=None):
                                respect_cooldown=policy.get("respect_build_error_cooldown", True),
                                issue_updated_at=issue.get("updatedAt")):  # else one `gh issue view` per old failure (#733)
             continue
-        if _REPRO_REQUIRED_LABEL in names and not _has_repro(ctx, issue):  # one read per issue, so only for a ready one
-            continue
         preliminary.append(issue)
 
     if not preliminary:
@@ -1719,7 +1717,7 @@ def _eligible_issues(ctx, prs, issue_rows=None):
 
     candidates = []
     for issue in preliminary:
-        n, names = issue["number"], _label_names(issue)
+        n = issue["number"]
         try:
             open_blockers = _open_native_blocker_count(dependency_counts, n)
         except SharedStepError as exc:
@@ -1728,6 +1726,9 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if open_blockers:
             pc.log(f"issue #{n} skipped: {open_blockers} open native blocker(s)")
             continue
+        if _REPRO_REQUIRED_LABEL in _label_names(issue) and not _has_repro(ctx, issue):
+            continue
+        names = _label_names(issue)
         ranks = {"ready_for_agent": "status/ready-for-agent" not in names, "bug": "bug" not in names,
                  "oldest_issue_number": n}
         candidates.append(((_priority(issue, order), *(ranks[key] for key in ties), n), issue))
