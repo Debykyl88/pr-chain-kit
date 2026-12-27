@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
+    _worker_container_mounts,
     isolated_command,
 )
 
@@ -60,7 +61,8 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "elif args == ['ps', '-aq']:\n"
             "    print('\\n'.join(state['containers']))\n"
             "elif len(args) == 4 and args[0] == 'inspect' and args[1] == '--format':\n"
-            "    print(json.dumps(state['containers'][args[3]]['mounts']))\n"
+            "    container = state['containers'][args[3]]\n"
+            "    print(container.get('mounts_json') or json.dumps(container['mounts']))\n"
             "elif len(args) == 3 and args[:2] == ['rm', '-f']:\n"
             "    container = state['containers'].pop(args[2], None)\n"
             "    if container is None:\n"
@@ -131,6 +133,17 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         self.assertEqual(set(self.fake_docker_state()["containers"]), {"live", "unmounted"})
         self.assertTrue(live_root.is_dir())
+
+    def test_inspect_skips_mounts_with_oversized_json_integer(self):
+        self.install_fake_docker({
+            "oversized": {"mounts": [], "mounts_json": "[" + "9" * 5000 + "]"},
+            "valid": {"mounts": [{"Source": "/safe"}]},
+        })
+
+        result = _worker_container_mounts()
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result[2], [("valid", ["/safe"])])
 
     def test_hung_docker_does_not_hold_worker_close_open(self):
         self.install_fake_docker({})
