@@ -15,12 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class LookingPass(unittest.TestCase):
-    def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3):
+    def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3,
+               activity_write_failure=False):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
             work = root / "work"
             work.mkdir()
+            if activity_write_failure:
+                (work / "active-runs").write_text("blocks directory creation")
             (root / "board.json").write_text(json.dumps({"threads": threads}))
             with patch.dict(os.environ, {"PR_CHAIN_CONFIG": fixture_config.path(), "KIT_WORK": str(work),
                                          "PR_CHAIN_WT_ROOT": str(root / "wt"), "KIT_REPO": "org/app"}):
@@ -32,7 +35,8 @@ class LookingPass(unittest.TestCase):
 
             def spawn(_log, *args, **_kwargs):
                 started.append(args[0])
-                child = types.SimpleNamespace(poll=lambda: None, returncode=None, pid=1000 + len(started))
+                pid = os.getpid() if activity_write_failure and args[0] == "resume" else 1000 + len(started)
+                child = types.SimpleNamespace(poll=lambda: None, returncode=None, pid=pid)
                 if args[0] == "resume":
                     passes.append(child.pid)
                 return child, 0
@@ -48,7 +52,12 @@ class LookingPass(unittest.TestCase):
                 active = working or (working_after_first_auto and started.count("auto") > 0)
                 return iter([{"kind": "pr", "number": 7, "pid": pid} for pid in passes[:1]] if active else [])
 
-            loop.shared_activity = types.SimpleNamespace(live_runs=live_runs)
+            if activity_write_failure:
+                loop.shared_activity.Activity(work).update(
+                    types.SimpleNamespace(kind="pr", number=7, generation="test"), "build"
+                )
+            else:
+                loop.shared_activity = types.SimpleNamespace(live_runs=live_runs)
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
             loop.chains_out = lambda: int(external_idle_pass) + sum(kind != "batch-step" for kind in started)
             loop.spawn_logged_current = spawn
@@ -81,6 +90,10 @@ class LookingPass(unittest.TestCase):
         started = self.starts(10, external_idle_pass=True)
         self.assertEqual(started.count("auto"), 3, started)
         self.assertEqual(started.count("resume"), 0, started)
+
+    def test_a_live_pass_still_holds_a_thread_when_its_activity_cannot_be_written(self):
+        started = self.starts(1 / 6, activity_write_failure=True)
+        self.assertEqual(started.count("auto"), 2, started)
 
 
 if __name__ == "__main__":
