@@ -1589,7 +1589,9 @@ def _parked_pr_with_finished_checks(ctx, rows, settled, issues, order):
     _rank_open_prs(ctx, ranked, issues, order)
     for row in ranked:
         pc.leave_settled_to_a_thread(row["number"], parked[row["number"]][1])
-        if _checks_finished_here(ctx, row) and _pr_is_candidate(ctx, row) and _first_available(ctx, "pr", [row]):
+        if _checks_finished_here(ctx, row) and _pr_is_candidate(ctx, row) and _first_available(
+            ctx, "pr", [row], preferred_numbers={row["number"]}
+        ):
             return row
     return None
 
@@ -2008,7 +2010,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
                 selected = {
                     "kind": "pr", "number": row["number"], "pr": row, "requested": False
                 }
-                if not _resting_claim_wake_satisfied(ctx, selected, snapshot):
+                finished_here = row["number"] in (preferred_numbers or ())
+                if not finished_here and not _resting_claim_wake_satisfied(ctx, selected, snapshot):
                     continue
             elif not (
                 str(_record_value(snapshot, "wake_condition") or "").startswith(
