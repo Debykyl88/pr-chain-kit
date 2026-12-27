@@ -2686,9 +2686,13 @@ def cleanup_pr(pr, force=False, quiet=False):
             drop_wt(wt, force=force, quiet=quiet)
             gone += not wt.exists()
     for stack in pdir.glob("*/stack"):
+        if job_elsewhere(pr):
+            return gone  # a job may have started after the last worktree check
         clean_stack(stack)
     stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
     for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
+        if job_elsewhere(pr):
+            return gone
         try:
             f.unlink()
         except OSError:
