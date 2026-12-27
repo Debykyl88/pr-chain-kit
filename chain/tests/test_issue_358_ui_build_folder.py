@@ -3,7 +3,9 @@
 import os
 import shutil
 import sys
+import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -182,6 +184,51 @@ class BlockedShot(unittest.TestCase):
         wrong = self.REFUSED.replace(
             "mkdir .../web/frontend/dist", "mkdir '/repo/docs/web/frontend/dist/assets'")
         self.assertFalse(self.blocked(wrong))
+
+    def test_a_prefixed_build_path_does_not_turn_ui_fail_into_stack_down(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "worktree"
+            finding = ("- P2 none: THE shot - cannot be produced (ENOENT: no such file or directory, "
+                       "mkdir '/repo/docs/web/frontend/dist/assets') - proof failed")
+
+            def run_agent(role, model, brief, cwd, outdir, pr):
+                (Path(outdir) / "ui-verdict.md").write_text(
+                    f"FAIL\nhead h0\nFindings:\n{finding}\n", encoding="utf-8")
+                return {"rc": 0}
+
+            patches = [
+                patch.object(pc, "WORK", root),
+                patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
+                                                           ui_frontend_dir="web/frontend")),
+                patch.object(pc, "UI_STACK", "fixture-stack"),
+                patch.object(pc, "pr_info", return_value={"title": "fixture", "body": "", "author": {"login": "owner"}, "files": []}),
+                patch.object(pc, "fetch", return_value="main"),
+                patch.object(pc, "make_wt", return_value=None),
+                patch.object(pc, "wt_for", return_value=work),
+                patch.object(pc, "drop_wt", return_value=None),
+                patch.object(pc, "read_only_worktree_changed", return_value=False),
+                patch.object(pc, "issues_text", return_value=""),
+                patch.object(pc, "write_open_issues", return_value=None),
+                patch.object(pc, "public_pr_body", return_value=""),
+                patch.object(pc, "pr_body_guidance", return_value=""),
+                patch.object(pc, "render", return_value="fixture"),
+                patch.object(pc, "ui_focus", return_value="fixture"),
+                patch.object(pc, "term_shots", return_value="none"),
+                patch.object(pc, "term_cmd", return_value="fixture"),
+                patch.object(pc, "src_path", return_value="source"),
+                patch.object(pc, "screenshot_problems", return_value={}),
+                patch.object(pc, "clean_stack", return_value=None),
+                patch.object(pc, "ledger", return_value=None),
+                patch.object(pc, "sh", return_value=SimpleNamespace(returncode=0, stdout="http://127.0.0.1:1\n", stderr="")),
+                patch.object(pc, "run_agent", side_effect=run_agent),
+            ]
+            with ExitStack() as stack:
+                for item in patches:
+                    stack.enter_context(item)
+                result = pc.ui_review(7, 1, "h0", SimpleNamespace(ui_model="fixture", no_post=True))
+        self.assertEqual(result[0], "FAIL")
 
     def test_a_path_that_the_reviewer_shortened_is_recognized(self):
         full = "ENOENT: no such file or directory, mkdir .../web/frontend/dist"
