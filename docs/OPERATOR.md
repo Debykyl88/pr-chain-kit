@@ -529,7 +529,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
   while the first still works on a PR, for example while it waits on a fixer. A pass that only looks through parked PRs
-  counts as no thread, and a second one starts beside it only after half an hour, because then it hangs. If the free slot is on a cooldown
+  counts as no thread and never starts a second pass. If the first pass still works on a PR, a second can start after the
+  existing 180-second minimum between starts. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds. The loop also starts `pr-chain batch-step` on its own 180-second cadence, even while both resume
   children are busy. The batch turn closes and plans batches under the `batch-step` lock, then leaves any long fixer
