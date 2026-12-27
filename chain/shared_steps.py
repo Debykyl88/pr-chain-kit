@@ -1611,6 +1611,22 @@ def remote_resume_candidates(ctx):
         if snapshot is None or _claim_lifecycle(snapshot) != "waiting":
             continue
         if why := ctx.pc.exclusion(number, pr.get("headRefName") or ""):
+            branch = pr.get("headRefName") or ""
+            try:
+                numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+            except (AttributeError, OSError, UnicodeError):
+                numbered, prefixes = {}, {}
+            if (number in numbered or any(branch.startswith(prefix) for prefix in prefixes)):
+                import shared_capacity
+
+                try:
+                    released = shared_capacity.release_held_ci_wait(authority, snapshot)
+                except Exception as exc:  # noqa: BLE001 -- a failed cleanup must not block other resume candidates
+                    ctx.pc.log(f"#{number} held CI place cleanup failed: {str(exc)[:140]}")
+                else:
+                    if released:
+                        place_log.note(ctx.pc, "pr", number, place_log.GAVE_BACK,
+                                       "it is on the hold list and only waits for CI checks", echo=False)
             place_log.note(ctx.pc, "pr", number, place_log.NOT_TRIED, why, echo=False)
             continue
         try:

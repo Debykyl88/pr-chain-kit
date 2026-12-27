@@ -16,6 +16,47 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
+def release_held_ci_wait(authority, snapshot):
+    """Atomically release one held CI-waiting PR's place without changing its saved state."""
+    owner = snapshot.record
+    if owner.resource.kind != ResourceKind.PR:
+        return False
+    for _ in range(12):
+        before = authority.store.read_ref(REF)
+        if before is None:
+            return False
+        registry = authority.store.read_json(before, FILE)
+        if registry.get("repository") != owner.resource.repository or not isinstance(registry.get("slots"), list):
+            raise ValueError("invalid repository capacity registry")
+        current = authority.read(owner.resource)
+        if current is None or current.record.generation != owner.generation:
+            return False
+        record = current.record
+        if (record.lifecycle != ClaimLifecycle.WAITING or record.wake_condition != "status:WAITING-CI"
+                or record.pending_effect is not None):
+            return False
+        slots = []
+        found = False
+        for entry in registry["slots"]:
+            resource = ResourceIdentity.from_dict(entry["resource"])
+            if resource.repository != owner.resource.repository:
+                raise ValueError("foreign repository capacity reservation")
+            if resource == owner.resource and entry["generation"] == owner.generation:
+                found = True
+                continue
+            slots.append(entry)
+        if not found:
+            return False
+        registry["slots"] = slots
+        changed = authority.store.write_json(registry, FILE, parent_oid=before,
+                                             message="Release held CI-waiting PR capacity")
+        revision = authority.store.write_record(replace(record, operation_id="release-held:" + uuid4().hex),
+                                                current.oid)
+        if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
+            return True
+    raise ClaimConflict("repository capacity changed repeatedly while releasing a held CI-waiting PR")
+
+
 def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, held=None, report=None):
     """Atomically place the verified owner in the finite-capacity set.
 
