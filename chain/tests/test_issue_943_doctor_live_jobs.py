@@ -119,6 +119,20 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
             self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
         self.assertEqual(self.folder.exists() + second.exists(), 1)
 
+    def test_a_job_that_begins_after_the_last_worktree_check_keeps_its_ui_output(self):
+        bundle = self.work / "prs" / str(PR) / "r2-ui" / "stack" / "dist" / "bundle.js"
+        remove = pc.drop_wt
+
+        def remove_and_begin(*args, **options):
+            remove(*args, **options)
+            self.job()
+            bundle.parent.mkdir(parents=True)
+            bundle.write_text("in use")
+
+        with patch.object(pc, "drop_wt", side_effect=remove_and_begin):
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+        self.assertTrue(bundle.exists(), "cleanup removed a live UI job's build output")
+
     def test_a_job_tidies_up_after_itself(self):
         self.job(pid=os.getpid())
         self.assertEqual(pc.cleanup_pr(PR), 1)
