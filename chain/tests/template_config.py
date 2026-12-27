@@ -1,4 +1,5 @@
 """The shared configuration template with the kit's own prompts beside it, so no second copy of a prompt is tracked."""
+import errno
 import os
 import shutil
 import sys
@@ -14,7 +15,11 @@ def _copy_file(source, destination):
     shutil._copyxattr(source, destination)
     source_stat = os.stat(source)
     if hasattr(os, "chflags") and hasattr(source_stat, "st_flags"):
-        os.chflags(destination, source_stat.st_flags)
+        try:
+            os.chflags(destination, source_stat.st_flags)
+        except OSError as error:
+            if error.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
+                raise
     return copied
 
 

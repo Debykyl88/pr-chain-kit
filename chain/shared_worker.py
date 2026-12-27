@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -129,7 +130,11 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
             shutil._copyxattr(child, target, follow_symlinks=False)
             os.utime(target, ns=(time.time_ns(), source_stat.st_mtime_ns))
             if hasattr(os, "chflags") and hasattr(source_stat, "st_flags"):
-                os.chflags(target, source_stat.st_flags)
+                try:
+                    os.chflags(target, source_stat.st_flags)
+                except OSError as error:
+                    if error.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
+                        raise
         else:
             raise WorkerIsolationError(f"unsupported special file in worker input: {child}")
 
