@@ -2033,6 +2033,7 @@ def model_limit_probe(model, role, _cwd, pr):
     """Ask the command for one word in a disposable Git workspace; only a clean exit releases its pause."""
     probe_dir = None
     home = None
+    check_passed = False
     try:
         probe_root = WORK / "model-limit-checks"
         probe_root.mkdir(parents=True, exist_ok=True)
@@ -2051,15 +2052,19 @@ def model_limit_probe(model, role, _cwd, pr):
         profile = config.profile_for_stage(role)
         home = config.make_stage_home(profile=profile) if profile else config.make_stage_home()
         result = _run_agent(role, model, check_brief, workspace, outdir, pr, home, profile)
-        return isinstance(result, dict) and result.get("rc") == 0
+        check_passed = isinstance(result, dict) and result.get("rc") == 0
     except Exception as exc:  # noqa: BLE001 -- every failed health check keeps the command paused
         log(f"#{pr} {role} model check failed: {type(exc).__name__}")
-        return False
     finally:
         if home is not None:
-            config.remove_stage_home(home)
+            try:
+                config.remove_stage_home(home)
+            except Exception as exc:  # noqa: BLE001 -- failed cleanup cannot release a model pause
+                log(f"#{pr} {role} model check HOME cleanup failed: {type(exc).__name__}")
+                check_passed = False
         if probe_dir is not None:
             shutil.rmtree(probe_dir, ignore_errors=True)
+    return check_passed
 
 
 def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True):
@@ -2163,7 +2168,12 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
             return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
         finally:
-            config.remove_stage_home(home)
+            try:
+                config.remove_stage_home(home)
+            except Exception as exc:  # noqa: BLE001 -- preserve quota output for the model-limit gate below
+                if not _limit_message(outdir):
+                    raise
+                log(f"#{pr} {role} stage HOME cleanup failed after quota output: {type(exc).__name__}")
 
     last_model = model
 
