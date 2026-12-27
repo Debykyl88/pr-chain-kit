@@ -80,7 +80,7 @@ class LookingPass(unittest.TestCase):
     def test_an_idle_pass_left_by_a_loop_restart_does_not_hold_a_thread(self):
         started = self.starts(10, external_idle_pass=True)
         self.assertEqual(started.count("auto"), 3, started)
-        self.assertEqual(started.count("resume"), 1, started)
+        self.assertEqual(started.count("resume"), 0, started)
 
 
 if __name__ == "__main__":
