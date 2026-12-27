@@ -99,10 +99,11 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         sibling = Path(f"{worker.root}-other")
         state = self.fake_docker_state()
         state["containers"] = {
-            "own": {"mounts": [{"Source": str(worker.root / "workspace")}]},
-            "live": {"mounts": [{"Source": str(live_root / "workspace")}]},
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+            "live": {"mounts": [{"Type": "bind", "Source": str(live_root / "workspace")}]},
             "unmounted": {"mounts": []},
-            "prefix-only": {"mounts": [{"Source": str(sibling / "workspace")}]},
+            "prefix-only": {"mounts": [{"Type": "bind", "Source": str(sibling / "workspace")}]},
+            "volume": {"mounts": [{"Type": "volume", "Source": str(worker.root / "workspace")}]},
         }
         self.write_fake_docker_state(state)
 
@@ -111,7 +112,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             worker.close()
 
         remaining = self.fake_docker_state()["containers"]
-        self.assertEqual(set(remaining), {"live", "unmounted", "prefix-only"})
+        self.assertEqual(set(remaining), {"live", "unmounted", "prefix-only", "volume"})
         self.assertFalse(worker.root.exists())
         self.assertEqual(len(log.getvalue().splitlines()), 1)
         self.assertIn("own", log.getvalue())
@@ -123,8 +124,8 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         live_lock = _hold_folder(live_root)
         self.addCleanup(live_lock.close)
         self.install_fake_docker({
-            "stale": {"mounts": [{"Source": str(stale_root / "workspace")}]},
-            "live": {"mounts": [{"Source": str(live_root / "workspace")}]},
+            "stale": {"mounts": [{"Type": "bind", "Source": str(stale_root / "workspace")}]},
+            "live": {"mounts": [{"Type": "bind", "Source": str(live_root / "workspace")}]},
             "unmounted": {"mounts": []},
         })
 
@@ -137,7 +138,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
     def test_inspect_skips_mounts_with_oversized_json_integer(self):
         self.install_fake_docker({
             "oversized": {"mounts": [], "mounts_json": "[" + "9" * 5000 + "]"},
-            "valid": {"mounts": [{"Source": "/safe"}]},
+            "valid": {"mounts": [{"Type": "bind", "Source": "/safe"}]},
         })
 
         result = _worker_container_mounts()
