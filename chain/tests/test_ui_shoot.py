@@ -14,12 +14,13 @@ class Page:
     def __init__(self):
         self.shots = []
         self.reloads = 0
+        self.waits = []
 
     def goto(self, *_args, **_kwargs):
         pass
 
-    def wait_for_timeout(self, *_args):
-        pass
+    def wait_for_timeout(self, milliseconds):
+        self.waits.append(milliseconds)
 
     def reload(self, **_kwargs):
         self.reloads += 1
@@ -92,13 +93,15 @@ sys.modules["screenshot_quality"] = quality
 with tempfile.TemporaryDirectory() as tmp:
     sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", tmp]
     viewport_setting = "desktop=640x480,tablet=700x900,phone=320x640"
-    with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+    wait_setting = "load=1200,theme=250"
+    with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting, "PR_CHAIN_UI_WAITS": wait_setting}):
         runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     shots = json.loads((Path(tmp) / "overflow.json").read_text())
     assert len(shots) == 6, f"expected six viewport/theme screenshots, got {len(shots)}"
     expected_viewports = [{"width": 640, "height": 480}, {"width": 700, "height": 900},
                           {"width": 320, "height": 640}]
     assert fake_browser.viewports == [viewport for viewport in expected_viewports for _ in range(2)], fake_browser.viewports
+    assert all(page.waits == [1200, 250, 1200, 250] for page in fake_browser.pages), [page.waits for page in fake_browser.pages]
     captured = [shot for page in fake_browser.pages for shot in page.shots]
     assert len(captured) == 12, f"expected one re-shoot per viewport/theme, got {len(captured)}"
     assert all(page.reloads == 1 for page in fake_browser.pages), "blank shots must reload once before re-shooting"
@@ -110,7 +113,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_browser.viewports.clear()
     quality.screenshot_color_count = lambda _path: 1
     try:
-        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting, "PR_CHAIN_UI_WAITS": wait_setting}):
             runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     except SystemExit as error:
         assert "blank screenshots after one retry" in str(error), error
@@ -124,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fake_browser.viewports.clear()
     quality.screenshot_color_count = lambda _path: None  # a PNG this reader cannot decode is re-shot once, like a blank one
     try:
-        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting}):
+        with patch.dict(os.environ, {"PR_CHAIN_UI_VIEWPORTS": viewport_setting, "PR_CHAIN_UI_WAITS": wait_setting}):
             runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
     except SystemExit as error:
         assert "format not checkable" in str(error), error

@@ -86,20 +86,22 @@ DEFAULTS = {
     "ui_screenshot_desktop_width_pixels": 1440, "ui_screenshot_desktop_height_pixels": 900,
     "ui_screenshot_tablet_width_pixels": 820, "ui_screenshot_tablet_height_pixels": 1180,
     "ui_screenshot_phone_width_pixels": 390, "ui_screenshot_phone_height_pixels": 844,
+    "ui_screenshot_load_wait_milliseconds": 1500, "ui_screenshot_theme_wait_milliseconds": 300,
 }
 
 SCANNED = ("chain/*.py", "bin/*")
 NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
-                  r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale)",
+                  r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale|timer|after|later)",
                   re.IGNORECASE)
 RETURN_NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
-                         r"slots|idle|strikes|reds|first|block|water|commits|sizes|interval|bytes|depth|pages|delay|grace|stale)",
+                         r"slots|idle|strikes|reds|first|block|water|commits|sizes|interval|bytes|depth|pages|delay|grace|stale|timer|after|later)",
                          re.IGNORECASE)
 RETURN_NAMES = {"agent_run_count", "agent_tokens", "codex_usage"}
 TUNING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|tries|retry|retries|seconds|secs|minutes|days|hours|"
-                            r"slots|idle|strikes|reds|interval|delay|stale)", re.IGNORECASE)
+                            r"slots|idle|strikes|reds|interval|delay|stale|timer|after|later)", re.IGNORECASE)
 MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|count|counts|tries|retry|retries|seconds|secs|minutes|days|hours|"
-                              r"slots|idle|strikes|reds|interval|delay|stale)", re.IGNORECASE)
+                              r"slots|idle|strikes|reds|interval|delay|stale|timer|after|later)", re.IGNORECASE)
+POSITIONAL_TIME_CALL = re.compile(r"(?:^|_)(?:timeout|timer|wait_for|call_later|delay|after|later)(?:_|$)", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
 
 
@@ -285,6 +287,10 @@ def scan(source):
                 elif not text_join:
                     for value in number_parts(node.args[0], coerced_strings=True):
                         hit(node, fn, value)
+            elif POSITIONAL_TIME_CALL.search(fn):
+                for arg in node.args:
+                    for value in number_parts(arg, include_zero=True, coerced_strings=True):
+                        hit(node, fn, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
                           else fallback_parts(node.args[-1], include_zero=True, scan_get_defaults=True))
@@ -432,6 +438,8 @@ fixed("chain/shared_worker.py", STOP, "timeout=3")
 fixed("chain/shared_worker.py", POLL, "max=0.1", "timeout=0.1")
 fixed("chain/spend_simulate.py", RULE, "MIN_SAMPLES=3", "compare=20")
 fixed("chain/ui_shoot.py", "blank screenshot rule; the script runs alone under uv", "compare=5")
+fixed("chain/runners.py", "zero is the lower bound for a computed timer delay", "_timer addend=0.0", "Timer=0.0")
+fixed("bin/pr-chain", SENTINEL, "agent_timeout=-1")
 fixed("bin/pr-chain", ALL_PAGES, "max_pages=1000")
 fixed("bin/pr-chain", PAGES, "max=10", "max=30")
 fixed("bin/pr-chain", "GitHub REST page numbers start at one", "page=1")
@@ -705,6 +713,13 @@ class ChangedValuesReachTheCode(unittest.TestCase):
         }
         with patch.dict(config.CFG.tuning, sizes):
             self.assertEqual(pc.ui_viewports(), "desktop=1000x700,tablet=900x1100,phone=360x780")
+
+    def test_changed_ui_wait_settings_reach_the_prompt(self):
+        with patch.dict(config.CFG.tuning, {
+            "ui_screenshot_load_wait_milliseconds": 1200,
+            "ui_screenshot_theme_wait_milliseconds": 250,
+        }):
+            self.assertEqual(pc.ui_waits(), "load=1200,theme=250")
 
     def test_environment_registry_settings_reach_normal_registration(self):
         shared = pc.chain_engine.shared_steps
