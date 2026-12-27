@@ -208,6 +208,24 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
                 self.assertEqual(len(self.logs), 1, self.logs)
                 self.assertRegex(self.logs.pop(), r"^#81 passed over: its saved work could not be read: ")
 
+    def test_a_local_save_with_non_object_json_is_passed_over(self):
+        selected = {"kind": "pr", "number": 81}
+        parked = self.claim("status:WAITING-CI")
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder) / "STATE.json"
+            save.write_text("[]")
+            self.ctx.pc.state_path = lambda _number: save
+            with mock.patch.multiple(
+                shared_steps,
+                _limit_park=lambda *_args: False,
+                _read_remote_checkpoint=lambda *_args: None,
+                claim_status_mismatch=lambda *_args: None,
+                _clear_checkpoint_mismatch_reason=lambda *_args: None,
+                _machine_park_wakes=lambda *_args: None,
+            ):
+                self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, parked), (True, False))
+        self.assert_one_reason("non-object saved state")
+
 
 if __name__ == "__main__":
     unittest.main()
