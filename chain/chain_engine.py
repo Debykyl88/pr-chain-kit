@@ -205,6 +205,13 @@ def load_flow():
         if key not in flow.get("limits", {}):
             raise ValueError(f"configured limit {key!r} is absent from shared workflow")
         flow["limits"][key]["value"] = value
+    # An upgrade never rewrites a saved workflow, so a result a release adds to a step would end the run there with ERROR (#759).
+    release = Path(__file__).resolve().parents[1] / "docs/specs/github-coordination/proposed/workflow.json"
+    targets = {*flow["nodes"], *flow["end_states"]}
+    for name, node in json.loads(release.read_text(encoding="utf-8"))["nodes"].items():
+        saved = flow["nodes"].get(name, {})
+        if saved.get("do") == node["do"]:
+            saved["next"] = {**{result: target for result, target in node["next"].items() if target in targets}, **saved["next"]}
     for name in ("agent_timeout_minutes", "daily_token_cap"):
         if name in flow.get("limits", {}):
             config.agent_limit(flow["limits"][name]["value"], name)
@@ -268,6 +275,8 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             ctx.counts[c] += 1
             if node.get("limit") and ctx.counts[c] > limit_of(ctx, node["limit"]):
                 ctx.why = node.get("why", f"{c} reached its limit").format(count=ctx.counts[c], limit=limit_of(ctx, node["limit"]))
+                # Every saved workflow carries this claim as fixed text; it holds only when the last fixer pushed (#824).
+                ctx.why = ctx.why.replace(chain_steps.FIX_PUSHED, ctx.last_fix)
                 at = node["on_limit"]
                 continue
         if node.get("kind") == "agent" and pc.STOPFILE.exists():

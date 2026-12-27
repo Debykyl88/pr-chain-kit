@@ -83,7 +83,7 @@ import procs  # noqa: E402  process working folders (/proc or lsof)
 import runners  # noqa: E402
 from atomic import write_json_atomic  # noqa: E402  state JSON is written whole or not at all
 from config import CFG, kit_env_defaults  # noqa: E402  one pr-chain.toml holds every project value
-from ruff_gate import install_hook
+from ruff_gate import attribution, install_hook
 _hosted = config.CONFIGURED                        # a host plugin configured CFG before loading this file
 try:
     config.ensure_standalone()                     # run on its own: read the file and KIT_*/PR_CHAIN_* variables; under a host, change nothing
@@ -108,6 +108,7 @@ import kit  # noqa: E402
 kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
+import place_log  # noqa: E402  one line per change of a chain place (#728)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -299,6 +300,7 @@ _NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared 
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
+SHARED_BATCH_QUEUED = frozenset()  # numbers the current batch scan left alone: a resume pass takes them from the fix queue
 SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
 SHARED_OPERATION_CONTEXT = threading.local()
 SHARED_ACTIVE_WORKTREE = None
@@ -777,9 +779,14 @@ def _shared_git_push(argv, *, env=None, cwd=None, timeout=300):
             if ff.returncode:
                 return failed("shared branch updates must be fast-forward")
         op = "branch:" + hashlib.sha256(f"{owner.generation}:{current_shared_operation_scope()}:{target}:{old_oid}:{new_oid}".encode()).hexdigest()
-        result = owner.authority.guarded_update_refs(
-            owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
-        )
+        from shared_visibility import reconcile_pending
+        with owner.authority.serialize_operation(owner.snapshot):
+            claim = owner.authority.read(owner.resource)
+            if claim is not None:  # a status comment without an answer must not cost the finished commit (#906)
+                reconcile_pending(owner.authority, claim, config.SHARED_CONFIG["github"], own_run=owner.run_id)
+            result = owner.authority.guarded_update_refs(
+                owner.resource, owner.generation, owner.run_id, {target: (old_oid, new_oid)}, operation_id=op,
+            )
         if result is False:
             return failed("remote branch changed before the guarded update")
         if hasattr(result, "record"):
@@ -1481,7 +1488,7 @@ def owner_reason(p, ps_text):
             return "approved; waits for a merge-flow batch" if CFG.land_mode == "batch" else "approved; resume lands it"
         if st.get("status") == "AWAIT-HUMAN":  # at any head: `pr-chain resume` owns it and reruns the chain itself when the PR's own code moved
             return "waiting for the human gate (approve with the human-approved label, or comment)"
-        if st.get("status") == "WAITING-CI" and not st.get("ci_settled"):  # settled: resume handed it to the next free thread
+        if st.get("status") == "WAITING-CI" and st.get("ci_settled") != p["headRefOid"]:  # settled: resume left this head to a free thread
             if st.get("ci_wait") == "review" and st.get("ci_wait_long"):
                 return "long CI wait; inspect checks while resume keeps watching"
             return ("waiting for CI before its review; resume starts the chain when the checks finish" if st.get("ci_wait") == "review"
@@ -1556,9 +1563,9 @@ def linked_issues(p, *, require_repository=False):
         if repository and str(repository).casefold() != REPO.casefold():
             continue
         found.add(number)
-    found |= {int(x) for x in re.findall(r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)", p.get("body") or "", re.I)}
-    found |= {int(x) for x in re.findall(r"\(#(\d+)\)", p.get("title") or "")}
-    found |= {int(x) for x in re.findall(r"issue-(\d+)", p.get("headRefName") or "")}
+    found |= {int(x) for x in re.findall(r"(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d{1,18})(?!\d)", p.get("body") or "", re.I)}
+    found |= {int(x) for x in re.findall(r"\(#(\d{1,18})(?!\d)\)", p.get("title") or "")}
+    found |= {int(x) for x in re.findall(r"issue-(\d{1,18})(?!\d)", p.get("headRefName") or "")}
     return found
 
 
@@ -2272,8 +2279,15 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
     try:
         if sandbox.workspace_git_root and sandbox.workspace_mount.writable:
             sandbox.sync_git_workspace()
-        changed = sandbox.changed_outputs(outdir, scratch_dirs=("probes",))
-        normal_outputs, image_outputs = _shared_output_allowlist(role, changed, report_only=(role == "ui" and source_git_root is None))
+        report_only = role == "ui" and source_git_root is None
+        changed, links = sandbox.changed_outputs(outdir)
+        if links:  # an agent's copy of the project or a virtual environment holds links; only a result may not be one (#882)
+            reports, shots = _shared_output_allowlist(role, links, report_only=report_only)
+            refused = [name for name in links if name == "shots" or name in shots or name in reports and name.split("/")[0] != "probes"]
+            if refused:
+                raise WorkerIsolationError(f"worker wrote a symlink in output: {refused[0]}")
+            log(f"#{pr} {role}: {len(links)} link(s) in the agent's folder left out, first {links[0][:120]}")
+        normal_outputs, image_outputs = _shared_output_allowlist(role, changed, report_only=report_only)
         if normal_outputs:
             sandbox.sync_back(writable_paths={outdir: normal_outputs}, overwrite=True)
         if image_outputs:
@@ -2718,7 +2732,8 @@ def render(tpl, **kv):
             raise RuntimeError(f"unfilled placeholders in {tpl}: {guide_left}")
         guide = re.sub(slot, lambda m: str(values[m[1]]), guide_template)
         if configured_guide:
-            guide += "\n\n" + configured_guide
+            # a template too, so fill the words we know; any other word in double braces is the guide's own text (#761)
+            guide += "\n\n" + re.sub(slot, lambda m: str(values.get(m[1], m[0])), configured_guide)
         values["GUIDE"] = guide
     left = {name for name in re.findall(slot, text) if name not in values}
     if left:
@@ -2864,11 +2879,14 @@ def record_fold_flakes(pr, output):
             log(f"#{pr} could not record fold flake issue: {exc}")
 
 
-def fold(pr, info):
+def fold(pr, info, *, force=False):
     """Merge main into the PR branch with fold.py when it must take main (needs_main). Returns the new head or None on conflict."""
     main = fetch(info)
     head = branch_head(info)
-    if not needs_main(head, main):
+    if force:
+        if contains_main(head, main):
+            return head
+    elif not needs_main(head, main):
         return head
     if info["isCrossRepository"]:  # a fork branch: GitHub's own ordinary merge of main, allowed when maintainers can edit
         old = info["headRefOid"]
@@ -2919,9 +2937,10 @@ def fold(pr, info):
     raise RuntimeError(f"fold.py failed rc={p.returncode}: {(p.stdout + p.stderr)[-300:]}")
 
 
-def fold_or_red(pr):
+def fold_or_red(pr, *, force=False, fresh=False):
     try:
-        return fold(pr, pr_info(pr))
+        info = pr_info(pr, fresh=True) if fresh else pr_info(pr)
+        return fold(pr, info, force=True) if force else fold(pr, info)
     except FoldRed as e:
         return FoldResource(str(e)) if fold_resource_error(str(e)) else e
     except OSError as e:
@@ -2978,7 +2997,7 @@ def _normalize_finding_text(text):
 
 def finding_key(text):
     """Same blocking findings two rounds running means the fix did not land (or the finding is wrong).
-    Ignores Follow-up items (review.md rule 5) and optional P3 notes when P0-P2 findings exist."""
+    Ignores Follow-up items (the Follow-up rule in review.md) and optional P3 notes when P0-P2 findings exist."""
     body = text.split("Findings:", 1)[-1].split("Follow-up:", 1)[0]
     blocking, minor = [], []
     for line in body.splitlines():
@@ -3356,6 +3375,23 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         return None, "fork PR: only the author can push"
     if branch_head(info) != head:
         return None, "branch moved since the review"
+    retained_ref = f"refs/pr-chain/retained-fixes/{pr}/{head}"
+    retained = sh("git", "-C", str(CHECKOUT), "rev-parse", "--verify", f"{retained_ref}^{{commit}}")
+    retained_head = retained.stdout.strip()
+    if retained.returncode == 0 and retained_head not in ("", head):
+        ancestor = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, retained_head)
+        if ancestor.returncode == 0:
+            p = sh("git", "-C", str(CHECKOUT), "push", "origin",
+                   f"{retained_ref}:refs/heads/{info['headRefName']}", timeout=300)
+            if p.returncode:
+                return None, "push refused: " + p.stderr[-200:]
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref)
+            ledger(pr=pr, stage="push", round=rnd, head=retained_head, redfirst_flags=[])
+            return retained_head, "pushed retained fixer commit"
+        if ancestor.returncode == 1:
+            sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref, check=True)
+        else:
+            return None, "could not verify the retained fixer commit"
     worker_merge_head = None
     if done_in:  # review-fix: the reviewer already fixed it in its own worktree; only the checks and the push run here
         d, wt, res = done_in, wt_for(done_in), {}
@@ -3381,8 +3417,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         (d / "issues.md").write_text(issues_text(info))
         base_ref = base_remote_ref()
         state = f"{CFG.branch} is already merged in; nothing to resolve."
-        # a batch-red seed must reproduce the combined batch; otherwise a clean, recent head stays as reviewed (batch mode)
-        take = not contains_main(head, main) and (needs_main(head, main) or verdict_path.name.startswith("batch-red-"))
+        # a red batch or a red merge check exists only with main merged in (#956); otherwise a clean, recent head stays as
+        # reviewed (batch mode)
+        red_with_main = verdict_path.name.startswith("batch-red-") or verdict_path.name.endswith("-fold-red.md")
+        take = not contains_main(head, main) and (needs_main(head, main) or red_with_main)
         if not take and not contains_main(head, main):
             state = f"{base_ref} was not merged in: the branch merges cleanly with it. Do not merge it."
         if take:
@@ -3419,7 +3457,7 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
     rep = d / "fix-report.md"
     status = (rep.read_text().strip().splitlines()[-1] if rep.exists() and rep.read_text().strip() else "NO-REPORT")
     new = sh("git", "-C", str(wt), "rev-parse", "HEAD").stdout.strip()
-    dirty = sh("git", "-C", str(wt), "status", "--porcelain", "--untracked-files=no").stdout.strip()
+    dirty = sh("git", "-C", str(wt), "status", "--porcelain").stdout.strip()
     ledger(pr=pr, stage="fix", round=rnd, status=status, new_head=new, dirty=bool(dirty), model=model, **res)
     nb = d / "new-pr-body.md"
     if nb.exists():
@@ -3428,8 +3466,11 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
     try:
         if res.get("sandbox_error"):
             return None, "fixer did not run: shared worker setup failed"
+        blocked = ""
         if status.startswith("BLOCKED") or status == "NO-REPORT":
-            return None, f"fixer said {status}"
+            if dirty or status == "NO-REPORT" or status.startswith("BLOCKED POLICY") or not own_commits(wt, head, new):
+                return None, f"fixer said {status}"
+            blocked = f"fixer said {status}; its commits were not pushed: "  # what it did finish goes through the same checks (#824)
         if status == "DISPUTE":
             if re.search(r"(?m)^- P[0-9] human-feedback:0\b", verdict_path.read_text()) and (
                     new != head or branch_head(pr_info(pr)) != head):
@@ -3442,28 +3483,41 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
                 return head, "body-only fix posted"
             return None, "fixer made no commit"
         if worker_merge_head is not None and not contains_main(new, worker_merge_head):
-            return None, "fixer did not merge the pinned base revision"
+            return None, blocked + "fixer did not merge the pinned base revision"
         changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
         # A merge of main drags main's own files into head..new; a release commit there edits CHANGELOG.md.
         # Blame the fixer only for a changelog file that is also in the PR's own delta (merge-base(main)..new).
         if any(c in CFG.changelog_forbidden for c in own_delta(wt, new, changed)):
-            return None, "fixer edited a CHANGELOG file"
+            return None, blocked + "fixer edited a CHANGELOG file"
+        if attributed := attributed_commits(wt, head, new):
+            return None, blocked + "attribution footer in commit " + ", ".join(attributed)
         bad = ruff_added(wt, head, new, changed)
         if bad:
             new, bad = autofix_ruff(wt, head, new, changed, pr)
             if bad:
-                return None, "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
+                return None, blocked + "ruff failed on lines the fix added after auto-fix: " + "; ".join(bad)[:200]
             changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{head}..{new}").stdout.split()
         flagged = redfirst_flags(wt, head, new)
         if branch_head(pr_info(pr)) != head:
-            return None, "branch moved while the fixer worked"
+            return None, blocked + "branch moved while the fixer worked"
         p = sh("git", "-C", str(wt), "push", "origin", f"HEAD:refs/heads/{info['headRefName']}", timeout=300)
         if p.returncode:
-            return None, "push refused: " + p.stderr[-200:]
+            sh("git", "-C", str(CHECKOUT), "update-ref", retained_ref, new, check=True)
+            return None, blocked + "push refused: " + p.stderr[-200:]
         ledger(pr=pr, stage="push", round=rnd, head=new, redfirst_flags=flagged)
-        return new, ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
+        note = ("red-first warning: " + ", ".join(flagged)) if flagged else "pushed"
+        if blocked:  # the review of this head may start in a later run, so the reason is saved with it
+            set_state(pr, fix_blocked={"head": new, "evidence": rep.read_text()[-3000:]})
+            note += f"; fixer said {status}"
+        return new, note
     finally:
         drop_wt(wt)
+
+
+def own_commits(wt, head, new):
+    """True when the fixer committed something itself: a merge, and what a merge brought in from the base branch, do not count."""
+    return bool(sh("git", "-C", str(wt), "rev-list", "--no-merges", "--max-count=1", f"{head}..{new}",
+                   f"^{base_remote_ref()}").stdout.strip())
 
 
 def has_ready_review_fix(fixed_in):
@@ -3578,6 +3632,16 @@ def redfirst_flags(wt, old, new):
     return sorted(set(flagged))
 
 
+def attributed_commits(wt, old, new):
+    """The stage's commits whose message has an attribution footer, including commits brought in by merges."""
+    rev_list = ["git", "-C", str(wt), "rev-list", "--reverse", f"{old}..{new}"]
+    base_ref = base_remote_ref()
+    if sh("git", "-C", str(wt), "rev-parse", "--verify", "-q", base_ref).returncode == 0:
+        rev_list.append(f"^{base_ref}")
+    commits = sh(*rev_list).stdout.split()
+    return [c[:8] for c in commits if attribution(sh("git", "-C", str(wt), "log", "-1", "--format=%B", c).stdout)]
+
+
 def ci_red(pr, head):
     """One look, no waiting: the failed checks at this head when a required one is red, else []. Pending counts as not red."""
     if DRY:
@@ -3642,6 +3706,92 @@ def foreign_platform_ci_failures(bad):
     return list(dict.fromkeys(f"{name} ({platform})" for name, platform in jobs_found))
 
 
+def lost_runner_ci_failures(bad):
+    """Names of failed jobs only when every underlying failed job has GitHub's lost-runner annotation."""
+    if DRY or not bad:
+        return []
+    runs = {}
+    failures = []
+    real_failures = ("failure", "timed_out", "cancelled", "action_required", "startup_failure")
+    marker = "self-hosted runner lost communication with the server"
+    for check in bad:
+        match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+        if not match:
+            return []
+        run_id, job_id = match.groups()
+        if run_id not in runs:
+            jobs, page, total = [], 1, None
+            while True:
+                suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+                try:
+                    payload = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}/jobs{suffix}")
+                except (RuntimeError, OSError, ValueError, TypeError):
+                    return []
+                if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+                    return []
+                page_jobs = payload["jobs"]
+                jobs.extend(page_jobs)
+                if type(payload.get("total_count")) is int:
+                    total = payload["total_count"]
+                if not page_jobs or len(page_jobs) < 100:
+                    break
+                page += 1
+            if total is not None and len(jobs) < total:
+                return []
+            runs[run_id] = jobs
+        jobs = runs[run_id]
+        if job_id:
+            selected = [job for job in jobs if str(job.get("id", job.get("databaseId"))) == job_id]
+            if len(selected) != 1:
+                return []
+        else:
+            selected = []
+            for job in jobs:
+                conclusion = str(job.get("conclusion") or "").casefold()
+                if conclusion not in real_failures:
+                    continue
+                failed_steps = [str(step.get("name") or "").strip().casefold() for step in job.get("steps") or []
+                                if str(step.get("conclusion") or "").casefold() == "failure"]
+                aggregate = (str(job.get("name") or "").casefold() == "ci/tests" and bool(failed_steps)
+                             and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                                     for step in failed_steps))
+                if not aggregate:
+                    selected.append(job)
+        if not selected:
+            return []
+        for job in selected:
+            if str(job.get("conclusion") or "").casefold() not in real_failures:
+                return []
+            check_run = re.search(r"/check-runs/(\d+)(?:/|$)", job.get("check_run_url") or "")
+            if not check_run:
+                return []
+            annotated = False
+            page = 1
+            while True:
+                suffix = "?per_page=100" if page == 1 else f"?per_page=100&page={page}"
+                try:
+                    annotations = gh_json(
+                        "api", f"repos/{REPO}/check-runs/{check_run.group(1)}/annotations{suffix}"
+                    )
+                except (RuntimeError, OSError, ValueError, TypeError):
+                    return []
+                if not isinstance(annotations, list):
+                    return []
+                annotated = any(
+                    marker in " ".join(str(annotation.get(key) or "") for key in ("title", "message")).casefold()
+                    for annotation in annotations if isinstance(annotation, dict)
+                )
+                if annotated or not annotations or len(annotations) < 100:
+                    break
+                page += 1
+            if not annotated:
+                return []
+            name = str(job.get("name") or check.get("name") or "CI job")
+            platform = _runner_platform(job)
+            failures.append(f"{name} ({platform})" if platform else name)
+    return list(dict.fromkeys(failures))
+
+
 def foreign_ci_hold(pr, head, bad, foreign):
     """Hold unreadable foreign failures or failures still red after a foreign CI fix."""
     state = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
@@ -3663,8 +3813,7 @@ def foreign_ci_hold(pr, head, bad, foreign):
 
 
 def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
-    """The fixer said a red check is flaky (does not reproduce, not in the PR's diff): rerun the failed jobs once per head and
-    wait for the result. False when this head was already rerun or nothing could be rerun, so the chain ends NEEDS-HUMAN."""
+    """Rerun failed jobs once per head and wait for the result. False when this head was already rerun or nothing could be rerun."""
     cur = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     done = cur.get("ci_reruns") or {}
     if DRY or done.get(head):
@@ -3672,7 +3821,7 @@ def ci_rerun(pr, head, bad, why="fixer called the red CI flaky"):
     runs = sorted({m.group(1) for c in bad if (m := re.search(r"/runs/(\d+)/", c.get("detailsUrl") or ""))})
     ok = [r for r in runs if sh("gh", "run", "rerun", r, "-R", REPO, "--failed").returncode == 0]
     set_state(pr, ci_reruns={**done, head: len(ok)})
-    ledger(pr=pr, stage="ci-rerun", head=head, runs=ok)
+    ledger(pr=pr, stage="ci-rerun", head=head, runs=ok, why=why)
     if not ok:
         return False
     log(f"#{pr} {why}; reran failed jobs of run(s) {', '.join(ok)}; waiting")
@@ -3765,9 +3914,11 @@ def brief_findings(path, folder):
     return f"{text[:int(limit)]}\n\n(cut: the first {int(limit)} of {len(text)} characters are above; read the rest in {whole})"
 
 
-def ci_findings(pr, rnd, head, bad, foreign=None):
+def ci_findings(pr, rnd, head, bad, foreign=None, main=None):
     """Red CI becomes a findings file for the fixer, so no reviewer or vision model runs on a head whose tests fail."""
     out, whole_logs = ["FAIL", f"head {head}", "Findings:"], []
+    if isinstance(main, str) and re.fullmatch(r"[0-9a-f]{40}", main):
+        out.insert(2, f"main {main}")
     for c in bad:
         name, m = c.get("name") or c.get("context"), re.search(r"/runs/(\d+)/job/(\d+)", c.get("detailsUrl") or "")
         lines = []
@@ -3811,7 +3962,7 @@ def ci_findings(pr, rnd, head, bad, foreign=None):
     return vp
 
 
-GATE_LATER = ("threads_resolved", "base_current")  # the land step owns these: folds and review threads come later
+GATE_LATER = ("threads_resolved", "base_current", "draft_state")  # the land step owns these: folds, review threads, marking it ready
 REVIEW_LATER = (
     "regression_test: independent current-head approval required for finding id(s):",
     "WARNING regression_test: red-first execution is not verified by this gate for finding id(s):",
@@ -4568,7 +4719,7 @@ def pick_issue(a=None):
         if ref.startswith(("pr-chain-state/", "pr-chain-staging/", "pr-chain-checkpoints/",
                            "pr-chain-evidence/", "pr-chain-discovery/", "pr-chain-environments/")):
             continue
-        m = re.search(r"(?:^|/)issue-(\d+)", ref)
+        m = re.search(r"(?:^|/)issue-(\d{1,18})(?!\d)", ref)
         if not m:
             continue
         x = m.group(1)
@@ -4665,6 +4816,13 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
 
+def worktree_untouched(path, base):
+    """Whether this folder still is exactly `base`: no commit on it, no changed or new file. False when it is no worktree."""
+    return (path / ".git").exists() and (
+        sh("git", "-C", str(path), "rev-parse", "HEAD", check=True).stdout.strip() == base
+        and not sh("git", "-C", str(path), "status", "--porcelain", "--ignored", check=True).stdout.strip())
+
+
 def build_issue(n, a, *, restore_worktree=None, restore_state=None):
     """One fresh builder turns an issue into commits in its own worktree; this script checks, pushes and opens the DRAFT PR."""
     portable = restore_state if isinstance(restore_state, dict) else {}
@@ -4701,6 +4859,15 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         "git", "-C", str(CHECKOUT), "cat-file", "-e", f"{main}^{{commit}}"
     ).returncode:
         main = remote_main
+    owned_ref = str(getattr(owner.snapshot.record, "owned_branch_ref", None) or "")
+    remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin",
+                       owned_ref.removeprefix("refs/heads/")).stdout.strip() if owned_ref else ""
+    if main != remote_main and not remote_branch and (restored_path is None or worktree_untouched(restored_path, main)):
+        # Nothing was built on the saved base, so nothing ties the build to it. Kept, it made every later try fail (#840).
+        if restored_path is not None:
+            drop_wt(restored_path)
+            restored_path = None
+        main = remote_main
     sp = d / "STATE.json"
     previous = json.loads(sp.read_text()) if sp.exists() else {}
     fingerprint = issue_fingerprint(info)
@@ -4729,7 +4896,6 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         run_agent("build", a.build_model, d / "brief.md", d, d, f"i{n}")
         release(f"i{n}")
         return "DRY"
-    remote_branch = sh("git", "-C", str(CHECKOUT), "ls-remote", "--heads", "origin", branch).stdout.strip()
     if remote_branch and not (restored_path is not None or portable_issue.get("branch")):
         return issue_end(n, "BUILD-FAILED", f"branch {branch} already exists on origin")
     if infra_reason:
@@ -4774,18 +4940,15 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         issue_set(n, budget=selected)
         if not state_existed and not ledger_existed:
             ledger(stage="budget-plan", pr=f"i{n}")
-    restored_work = restored_path is not None and (
-        sh("git", "-C", str(wt), "rev-parse", "HEAD", check=True).stdout.strip() != main
-        or bool(sh("git", "-C", str(wt), "status", "--porcelain", check=True).stdout.strip())
-    )
+    restored_work = restored_path is not None and not worktree_untouched(wt, main)
     preflight_settings = (config.SHARED_CONFIG.get("workflow", {}).get("nodes", {})
                           .get("shared_build", {}).get("settings", {}).get("preflight", {}))
     if not restored_work and preflight_settings.get("enabled", True):
         try:
             if preflight_settings:
-                outcome = preflight_issue(n, a, d, main, model_role=preflight_settings.get("model_role", "review"))
+                outcome = preflight_issue(n, a, d, remote_main, model_role=preflight_settings.get("model_role", "review"))
             else:
-                outcome = preflight_issue(n, a, d, main)
+                outcome = preflight_issue(n, a, d, remote_main)
         except Exception as exc:  # noqa: BLE001 -- review failures must remain retryable
             drop_wt(wt)
             return issue_end(n, "BUILD-ERROR", f"pre-build review failed: {str(exc)[:160]}",
@@ -4849,6 +5012,8 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
         changed = sh("git", "-C", str(wt), "diff", "--name-only", f"{main}..{head}").stdout.split()
         if any(c in CFG.changelog_forbidden for c in changed):
             return issue_end(n, "BUILD-FAILED", "builder edited a CHANGELOG file")
+        if attributed := attributed_commits(wt, main, head):
+            return issue_end(n, "BUILD-FAILED", "attribution footer in commit " + ", ".join(attributed))
         if CFG.fragment_dir:
             frag = [c for c in changed if re.fullmatch(rf"{re.escape(CFG.fragment_dir)}/{n}\.[\w-]+\.md", c)]
             if not any(re.search(rf"^- .*\(#{n}\)\.?\s*$", (wt / c).read_text(), re.M) for c in frag):
@@ -5409,22 +5574,11 @@ def human_gate(pr, head, ui_vp, a):
     # A label that still approves this head (added after the last gate, head unchanged or moved only by merging main) is a
     # live approval: a same-head retry can reach this gate (review of kit #22). Posting a new gate would reset gate_at and
     # the label would stop counting, so nothing is posted and resume lands it. A read failure raises before any post.
-    # The approval is of the screens: a push since the approved head that changes no UI file keeps it too (11-26).
-    # This run already reviewed, audited and shot the new head; the gate moves to it with gate_at kept, so the label counts.
     stale = HUMAN_LABEL in {lb["name"] for lb in gh_json("pr", "view", str(pr), "-R", REPO, "--json", "labels")["labels"]}
     prev = json.loads(state_path(pr).read_text()) if state_path(pr).exists() else {}
     old = prev.get("gate_head")
     same = stale and bool(prev.get("gate_at") and old) and (head == old or main_only_move(old, head))
-    # an audit PASS must cover the new head: a --no-gate run reaches this gate with none (review of kit #23)
-    ui_same = stale and bool(prev.get("gate_at") and old) and not same and ui_unchanged(old, head) \
-        and carried_pass(pr, head) == head  # this exact head: an older head's audit misses a main merge no addendum judged
-    if (same or ui_same) and human_signal(pr, prev)[0] == "approved":
-        if ui_same:
-            sh("gh", "pr", "comment", str(pr), "-R", REPO, "--body",
-               f"{MARK}approval-stands old={old} head={head} -->\nThe `{HUMAN_LABEL}` label of {old[:12]} still approves "
-               f"{head[:12]}: no UI file changed between them, and the new head passed review, audit and UI review.", check=True)
-            set_state(pr, gate_head=head)
-            ledger(pr=pr, stage="approval-stands", old=old, head=head, why="no UI file changed")
+    if same and human_signal(pr, prev)[0] == "approved":
         return die(pr, "AWAIT-HUMAN", f"the {HUMAN_LABEL} label of {old[:8]} still approves {head[:8]}; resume lands it")
     if old == head and prev.get("gate_comment"):
         cid = prev["gate_comment"]
@@ -5793,6 +5947,10 @@ def _local_needs_person_why(number):
     return (cur.get("why") or "") if isinstance(cur, dict) and cur.get("status") == "NEEDS-PERSON" else None
 
 
+def note_not_tried(number, why):
+    place_log.note(chain_engine.Live(globals()), "pr", number, place_log.NOT_TRIED, why)
+
+
 def drop_shared_owner():
     """Forget this thread's claim owner after an error, and stop its supervisor: else it keeps heartbeating the claim."""
     owner = current_shared_owner()
@@ -5803,6 +5961,41 @@ def drop_shared_owner():
         set_shared_owner(None)
 
 
+def leave_settled_to_a_thread(number, state):
+    """A PR parked before its review: one look at its checks. Once none is pending, mark this head, so the next free thread
+    takes it. Returns resume's outcome, or None when this host's save says something else and the shared run decides (#772)."""
+    try:
+        path = state_path(number)
+        local = json.loads(path.read_text()) if path.exists() else None  # a host that never saw the PR keeps the shared save
+        if local is not None and (local.get("status"), local.get("ci_wait")) != ("WAITING-CI", "review"):
+            return None
+        head = branch_head(pr_info(number))
+        settled = (local if local is not None else state).get("ci_settled")
+        if ci_pending(number, head):
+            if settled == head:
+                set_state(number, **{**(state if local is None else {}), "ci_settled": False})
+            return "IDLE"
+        if settled != head:
+            set_state(number, **{**(state if local is None else {}), "ci_settled": head})
+            log(f"#{number} checks finished before the review; the next free thread runs it")
+        return "checks finished: free for the next thread"
+    except Exception as exc:  # noqa: BLE001 -- an unreadable status is no evidence: it stays parked for the next pass
+        log(f"#{number} stays parked, its checks could not be read: {str(exc)[:160]}")
+        return "IDLE"
+
+
+def upgrade_waits():
+    """True while a managed upgrade waits for this repository's runs: a pass that sees it ends between two PRs (#363)."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.append(str(ROOT))
+        from pr_chain_kit import updates
+        return updates.upgrade_waits(ROOT / "pr_chain_kit", repo_slug=CFG.slug)
+    except Exception as exc:  # noqa: BLE001 -- unreadable update state: the pass goes on as without an upgrade
+        log(f"could not read the upgrade state: {str(exc)[:160]}")
+        return False
+
+
 def shared_resume_all(a, workers=None):
     """Resume local saves and remote-only parked PRs through the shared graph, `workers` at a time (default: the thread
     limit). The slots every resume process shares keep the whole thread limit, so one stuck process never blocks another."""
@@ -5810,6 +6003,7 @@ def shared_resume_all(a, workers=None):
     if count is not None:
         count = max(0, int(count))
         if count == 0:
+            note_not_tried(None, "this retry pass was started with --count 0 and looked at none")
             return []
     batch_work = {}
     if CFG.land_mode == "batch":
@@ -5854,12 +6048,14 @@ def shared_resume_all(a, workers=None):
         if state != "OPEN":
             del by_number[number]
             ended = "MERGED" if state == "MERGED" else "CLOSED"
+            place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
     claimed_ready = set()  # BATCH-READY in the shared claim scan: a save found only on this host carries no approval
     dry_stale = set()  # a dry run writes nothing, so a stale local BATCH-READY it cannot replace is not resumed
+    confirmed_resume_numbers = set()
     try:
         from types import SimpleNamespace
 
@@ -5871,6 +6067,7 @@ def shared_resume_all(a, workers=None):
         )
         shared_steps.init(probe)
         for number, state in shared_steps.remote_resume_candidates(probe):
+            confirmed_resume_numbers.add(number)
             if state.get("status") == "BATCH-READY":
                 claimed_ready.add(number)
             else:
@@ -5924,17 +6121,26 @@ def shared_resume_all(a, workers=None):
             by_number[number] = state
     a.land = True
     worker_limit = resume_worker_limit()
+    if count is None and worker_limit > 1 and not DRY:  # with one thread, or by hand with --count, the review runs here
+        for number, state in sorted(by_number.items()):
+            if (state.get("status"), state.get("ci_wait")) != ("WAITING-CI", "review") or STOPFILE.exists():
+                continue
+            if (outcome := leave_settled_to_a_thread(number, state)) is not None:
+                results.append((number, outcome))
+                del by_number[number]
 
     def resume_candidate(candidate):
         number, state = candidate
         if STOPFILE.exists():
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, "the STOP file is present")
             return None
         slot = None
         try:
             slot = acquire_resume_worker_slot(worker_limit)
-            if slot is None:
-                return None
-            if STOPFILE.exists():
+            if slot is None or STOPFILE.exists():
+                if number in confirmed_resume_numbers:
+                    note_not_tried(number, "the STOP file is present" if STOPFILE.exists() else "all resume workers are busy")
                 return None
             resume_context = {"resume_candidates": [(number, state)]}
             if number in dry_stale:
@@ -5986,6 +6192,9 @@ def shared_resume_all(a, workers=None):
 
     candidates = sorted(by_number.items())
     if count is not None:
+        for number, _state in candidates[count:]:
+            if number in confirmed_resume_numbers:
+                note_not_tried(number, f"this retry pass takes only {count}, lowest numbers first")
         candidates = candidates[:count]
     if DRY:
         candidates = candidates[:1]
@@ -5993,6 +6202,9 @@ def shared_resume_all(a, workers=None):
     step, batch_at = workers or len(candidates) or 1, time.monotonic()
     with ThreadPoolExecutor(max_workers=min(workers or worker_limit, len(candidates) or 1)) as pool:
         for at in range(0, len(candidates), step):
+            if at and upgrade_waits():
+                log(f"an upgrade waits: this pass ends here, the next one takes the other {len(candidates) - at} PR(s)")
+                break
             if at and batch and not STOPFILE.exists() and time.monotonic() - batch_at >= 180:
                 try:
                     results.extend(batch_step(a, run_chains=False))  # approved PRs land between long resumes, not only after the last one (#719)
@@ -6107,12 +6319,15 @@ def _shared_batch_discover_open(authority):
     return windows[0] if windows else None
 
 
-def _shared_batch_open_members(authority, batch):
-    """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest."""
-    global SHARED_BATCH_VERIFIED
+def _shared_batch_open_members(authority, batch, leave_queued=False):
+    """Find all BATCH-READY claims from GitHub plus the recoverable batch manifest. `leave_queued`: without those that wait in
+    the fix queue at their current head. This lap has nothing to do for them, and a claim it took would send away the resume
+    pass that comes for one (#831)."""
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
     from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
-    SHARED_BATCH_VERIFIED = set()
+    SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = set(), set()
+    queued = {int(f["pr"]): f["head"] for f in batch.get("fix") or []} if leave_queued else {}
     local_ready = batch_ready()
     # Open PRs only: every row costs a remote claim read, and stored batch members are read below either way (#526).
     open_rows = gh_client().prs(state="open", max_pages=10, max_age=0, limit=500)
@@ -6182,6 +6397,9 @@ def _shared_batch_open_members(authority, batch):
             waiting_ready = (snapshot.record.lifecycle == ClaimLifecycle.WAITING
                              and snapshot.record.wake_condition == "status:BATCH-READY")
             active_recovery = snapshot.record.lifecycle in (ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING)
+            if waiting_ready and not batch_member and number in queued and queued[number] == row.get("headRefOid"):
+                SHARED_BATCH_QUEUED.add(number)
+                continue
             if not waiting_ready and not (batch_member and active_recovery):
                 if number in local_ready:
                     local_path = state_path(number)
@@ -6373,7 +6591,7 @@ def _shared_batch_step(a, run_chains=True):
         if discovered:
             b = discovered
             batch_opened(b)  # local cache rebuilt from the remote PR's validated marker
-    members = _shared_batch_open_members(authority, b)
+    members = _shared_batch_open_members(authority, b, leave_queued=not run_chains)
     if not members:
         return _batch_step_body(a, run_chains=run_chains)
     _shared_batch_activate(authority, members)
@@ -6609,7 +6827,8 @@ def batch_runner_diagnosis(bad, rollup, *, require_complete=False):
         failed_steps = [str(step.get("name") or "").strip().casefold() for step in steps
                         if str(step.get("conclusion") or "").casefold() == "failure"]
         aggregate = (name.casefold() == "ci/tests" and conclusion in real_failures and bool(failed_steps)
-                     and all(step == "fail unless every required test job passed" for step in failed_steps))
+                     and all(step in {"fail unless every required test job passed", "require ci jobs to pass"}
+                             for step in failed_steps))
         if aggregate:
             aggregate_failed = True
             continue
@@ -7107,9 +7326,9 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a, run_chains=True):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. A normal resume may run queued chains after this
     step; the loop's dedicated batch turn leaves them queued so its lock never covers a long chain."""
-    global SHARED_BATCH_VERIFIED
-    verified = SHARED_BATCH_VERIFIED
-    SHARED_BATCH_VERIFIED = None
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    verified, left_queued = SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = None, frozenset()
 
     def ready_batch_members():
         ready = batch_ready()
@@ -7194,6 +7413,9 @@ def _batch_step_body(a, run_chains=True):
         for f in fixes:  # kept in batch.json until its chain starts, so no lap loses it
             n = f["pr"]
             if batch_fix_done(n, f):
+                continue
+            if n in left_queued:
+                keep_fixes.append(f)
                 continue
             if n in waiting and n not in skip and live.get(n) == f["head"] == waiting[n].get("gate_head"):
                 if run_chains:
@@ -7443,11 +7665,33 @@ def claim_status_mismatch_lines():
 def cmd_status(_a):
     for line in github_lines() + loop_slot_lines() + stranded_checkpoint_lines() + claim_status_mismatch_lines():
         print(line)
-    for p in pr_state_files():
+    pr_files = pr_state_files()
+    pending_notes = {}
+    if config.SHARED_CONFIG is not None:
+        try:
+            from shared_authority import ResourceIdentity, ResourceKind
+
+            authority = _shared_batch_authority()
+        except Exception:  # noqa: BLE001 -- status must show when authoritative claim state is unavailable
+            authority = None
+            pending_notes = {int(path.parent.name): "shared claim status unavailable" for path in pr_files}
+        if authority is not None:
+            for path in pr_files:
+                number = int(path.parent.name)
+                try:
+                    snapshot = authority.read(ResourceIdentity(REPO, ResourceKind.PR, number))
+                except Exception:  # noqa: BLE001 -- do not hide an unreadable claim behind its local status
+                    pending_notes[number] = "shared claim status unavailable"
+                    continue
+                pending = snapshot.record.pending_effect if snapshot else None
+                if (pending and pending.get("kind") == "github-timeline"
+                        and (pending.get("details") or {}).get("repository") == REPO):
+                    pending_notes[number] = "waiting on an unconfirmed GitHub post"
+    for p in pr_files:
         s = json.loads(p.read_text())
         # status null = requeued by hand; `pick` treats it as free, so print it that way instead of crashing
         print(f"#{p.parent.name:>4} {s.get('status') or 'free':14} round {s.get('round') or '-'} head {str(s.get('head') or '')[:8]} "
-              f"{s.get('last_verdict') or ''} {(s.get('why') or '')[:70]}")
+              f"{s.get('last_verdict') or ''} {pending_notes.get(int(p.parent.name)) or (s.get('why') or '')[:70]}")
 
 
 def cmd_clean(a):
