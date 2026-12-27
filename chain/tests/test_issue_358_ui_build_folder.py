@@ -113,7 +113,7 @@ class BuildFolder(unittest.TestCase):
         workspace_alias.symlink_to(self.work, target_is_directory=True)
         with patch.object(self.pc, "CFG", SimpleNamespace(ui_build_dirs=("web/dist/deep",), ui_frontend_dir="")):
             folders = self.pc.ui_build_folders("ui", workspace_alias)
-        self.assertEqual(folders, [workspace_alias / "web/dist/deep"])
+        self.assertEqual(folders, [(workspace_alias / "web/dist/deep").resolve()])
         self.assertTrue((self.work / "web/dist/deep").is_dir())
 
     def test_a_link_out_of_the_folder_stays_read_only(self):
