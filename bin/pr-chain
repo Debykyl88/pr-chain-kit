@@ -1954,8 +1954,10 @@ def model_limits():
                 raise _model_limit_state_error()
             next_check = row.get("next_check", row.get("until"))
             since = row.get("since")
+            revision = row.get("revision", 0)
             if (type(next_check) not in (int, float) or not math.isfinite(next_check) or next_check <= 0
-                    or since is not None and (type(since) not in (int, float) or not math.isfinite(since) or since <= 0)):
+                    or since is not None and (type(since) not in (int, float) or not math.isfinite(since) or since <= 0)
+                    or type(revision) is not int or revision < 0):
                 raise _model_limit_state_error()
             time.localtime(next_check)
             if since is not None:
@@ -2066,23 +2068,32 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
     name, now = model_key(model), limit_now()
     import fcntl
     limit_lock = WORK / "locks" / "model-limits"
-    limit_lock.parent.mkdir(parents=True, exist_ok=True)
     if outdir is not None:
         message = _limit_message(outdir)
         if not message:
             return
         until = now + LIM["model_limit_pause_minutes"] * 60
-        MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
-        with open(limit_lock, "a") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-            rows = model_limits()
-            previous = rows.get(name)
-            previous_check = previous.get("next_check", previous.get("until")) if isinstance(previous, dict) else None
-            since = previous.get("since") if isinstance(previous, dict) else None
-            if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
-                since = now
-            rows[name] = {"until": until, "next_check": until, "since": since}
-            write_model_limits(rows)
+        try:
+            MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
+            limit_lock.parent.mkdir(parents=True, exist_ok=True)
+            with open(limit_lock, "a") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                rows = model_limits()
+                previous = rows.get(name)
+                previous_check = previous.get("next_check", previous.get("until")) if isinstance(previous, dict) else None
+                since = previous.get("since") if isinstance(previous, dict) else None
+                revision = previous.get("revision", 0) if isinstance(previous, dict) else 0
+                if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
+                    since = now
+                rows[name] = {"until": until, "next_check": until, "since": since, "revision": revision + 1}
+                write_model_limits(rows)
+        except OSError as exc:
+            try:
+                STOPFILE.touch(exist_ok=True)
+            except OSError as stop_exc:
+                log(f"model limit lock failed and STOP could not be written: {type(stop_exc).__name__}")
+            else:
+                log(f"model limit lock failed; STOP file blocks new agent stages ({type(exc).__name__})")
         log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
     else:
         rows = model_limits()
@@ -2093,41 +2104,46 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
         if next_check > now:
             until = next_check
             log(f"#{pr} {role} not started: model command {name} is out of usage until its check at {limit_clock(until)}")
-        elif model_limit_probe(model, role, cwd, pr):
-            with open(limit_lock, "a") as lk:
-                fcntl.flock(lk, fcntl.LOCK_EX)
-                rows = model_limits()
-                row = rows.get(name)
-                current_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
-                if current_check == next_check:
-                    rows.pop(name, None)
-                    write_model_limits(rows)
-                    log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
-                    return
-                if type(current_check) in (int, float) and current_check > 0:
-                    until = current_check
-                else:
-                    return
         else:
+            revision = row.get("revision", 0)
+            check_passed = model_limit_probe(model, role, cwd, pr)
             until = now + LIM["model_limit_pause_minutes"] * 60
-            with open(limit_lock, "a") as lk:
-                fcntl.flock(lk, fcntl.LOCK_EX)
-                rows = model_limits()
-                row = rows.get(name)
-                if isinstance(row, dict):
+            try:
+                limit_lock.parent.mkdir(parents=True, exist_ok=True)
+                with open(limit_lock, "a") as lk:
+                    fcntl.flock(lk, fcntl.LOCK_EX)
+                    rows = model_limits()
+                    row = rows.get(name)
+                    if not isinstance(row, dict):
+                        return  # another successful check cleared this pause while the probe was in flight
+                    current_revision = row.get("revision", 0)
                     current_check = row.get("next_check", row.get("until"))
+                    if check_passed and current_revision == revision:
+                        rows.pop(name, None)
+                        write_model_limits(rows)
+                        log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
+                        return
                     if type(current_check) in (int, float) and current_check > now:
                         until = current_check
                     else:
                         row.update(until=until, next_check=until, since=row.get("since", now))
                         write_model_limits(rows)
+            except OSError as exc:
+                try:
+                    STOPFILE.touch(exist_ok=True)
+                except OSError as stop_exc:
+                    log(f"model limit lock failed and STOP could not be written: {type(stop_exc).__name__}")
                 else:
-                    return  # another check cleared this pause while the failed check was in flight
-            log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
+                    log(f"model limit lock failed; STOP file blocks new agent stages ({type(exc).__name__})")
+            if not check_passed:
+                log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
     if not raise_stop:
         return
     if str(pr).isdigit():
-        set_state(pr, limit_model=name)
+        try:
+            set_state(pr, limit_model=name)
+        except Exception as exc:  # noqa: BLE001 -- the shared model pause is already saved
+            log(f"#{pr} could not save the local model name for its pause ({type(exc).__name__})")
     stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
     stop.until = until
     raise stop
