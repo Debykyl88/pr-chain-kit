@@ -130,6 +130,44 @@ class ModelLimitWake(unittest.TestCase):
         self.assertEqual(checkpoint["stage_context"]["vp"], {"path": "r1-review/verdict.md"})
         self.assertEqual(checkpoint["stage_context"]["verdict"], "FAIL")
 
+    def test_resume_dispatch_uses_shared_park_when_local_status_was_not_saved(self):
+        work = self.root / "work"
+        review_dir = work / "prs" / str(retry.PR) / "r1-review"
+        review_dir.mkdir(parents=True)
+        (review_dir / "verdict.md").write_text("FAIL\n")
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(retry.json.dumps({"status": "running", "head": retry.OLD_HEAD}),
+                                   encoding="utf-8")
+        self.pc.WORK = work
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pc.UI_RE = re.compile("\\.tsx$")
+        self.pc.classify_dependency_pr = lambda _info: None
+        self.ctx.info = dict(self.info)
+        self.ctx.a = SimpleNamespace(vision_ok=False)
+        self.ctx.counts = {}
+        self.ctx.external_entry = "resume"
+        self.ctx.shared.verified = True
+        self.ctx.shared.owner = SimpleNamespace(
+            kind="pr", number=retry.PR,
+            snapshot=retry.make_parked_snapshot(
+                "status:MODEL-LIMIT", reason="model command solo is out of usage",
+            ),
+        )
+        self.ctx.shared.restored_stage = "fix"
+        self.ctx.shared.restored_state = {
+            "node": "fix", "head": retry.OLD_HEAD,
+            "counts": {"rounds": 1},
+            "saved_state": {"status": "running", "head": retry.OLD_HEAD},
+            "stage_context": {
+                "verdict": "FAIL", "vp": {"path": "r1-review/verdict.md"}, "src": "review",
+            },
+        }
+
+        route = retry.shared_steps.shared_resume_dispatch(self.ctx, {})
+
+        self.assertEqual(route, "model_limit_resume_fix")
+        self.assertEqual(self.ctx.vp, review_dir / "verdict.md")
+
 
 if __name__ == "__main__":
     unittest.main()
