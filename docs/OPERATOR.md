@@ -531,8 +531,9 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds. The loop also starts `pr-chain batch-step` on its own 180-second cadence, even while both resume
-  children are busy. The batch turn closes and plans batches under the `batch-step` lock, then leaves any long fixer
-  or refresh chain for a normal resume pass. A GitHub rate limit prevents the turn from starting. Output goes to
+  children are busy. The batch turn handles an open batch under the `batch-step` lock; after it closes, the next turn
+  refreshes ready claims before planning another batch. It leaves any long fixer or refresh chain for a normal resume
+  pass. A GitHub rate limit prevents the turn from starting. Output goes to
   `<work>/logs/resume.log`, `<work>/logs/resume2.log`, and `<work>/logs/batch-step.log`.
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.

@@ -7404,6 +7404,9 @@ def _batch_step_body(a, run_chains=True):
                 after = json.loads(BATCH.read_text()) if BATCH.exists() else {}
                 if not after.get("pr") and not after.get("pending"):
                     b, plan_now = after, True
+            if not b.get("pr") and not b.get("pending"):
+                # The claim scan predates the time spent checking or landing this batch; the next lap refreshes it.
+                plan_now = False
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}
