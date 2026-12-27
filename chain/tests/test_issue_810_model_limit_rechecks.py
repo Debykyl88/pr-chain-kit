@@ -369,9 +369,32 @@ def test_lock_open_failure_still_stops_quota_limited_agent(monkeypatch, tmp_path
 
     monkeypatch.setattr(builtins, "open", deny_lock)
     monkeypatch.setattr(pc, "_run_agent", quota)
+    for pr in (811, 812):  # nothing is saved, so the next stage asks the command again and ends the same way
+        with pytest.raises(pc.ModelLimit):
+            pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / f"run-{pr}", pr)
+    assert not (work / "STOP").exists(), "only a person removes STOP, but the account comes back by itself"
+
+
+def test_a_pause_that_cannot_be_saved_leaves_no_stop_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(pc, "MODEL_LIMITS", tmp_path / "model-limits.json")
+    monkeypatch.setattr(pc, "STOPFILE", tmp_path / "STOP")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+
+    def quota(_role, _model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        return {"rc": 1}
+
+    def full(path, *_args, **_kwargs):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr(pc, "_run_agent", quota)
+    monkeypatch.setattr(pc, "write_json_atomic", full)
+    monkeypatch.setattr(pc, "write_text_atomic", full)
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: None)
     with pytest.raises(pc.ModelLimit):
-        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / "run", 811)
-    assert (work / "STOP").exists(), "lock failure must leave a shared stop that prevents new stages"
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "run", 811)
+    assert not (tmp_path / "STOP").exists(), "only a person removes STOP, but the account comes back by itself"
 
 
 def test_local_state_write_error_does_not_replace_model_limit(monkeypatch, tmp_path):
