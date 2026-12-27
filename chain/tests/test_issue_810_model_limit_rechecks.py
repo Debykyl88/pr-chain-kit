@@ -391,7 +391,8 @@ def test_stale_successful_check_cannot_clear_a_new_quota_pause(monkeypatch, tmp_
         with pytest.raises(pc.ModelLimit):
             pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "quota", outdir)
         release_stale.set()
-        stale.result(timeout=3)
+        with pytest.raises(pc.ModelLimit):
+            stale.result(timeout=3)
 
     assert "solo" in pc.model_limits(), "a stale successful check cleared a new quota pause"
 
