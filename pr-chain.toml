@@ -66,6 +66,7 @@ fragment_dir = "changes"
 #                                # BATCH-READY (approved, branch left alone) and `resume` lands ready PRs through one
 #                                # batch PR built on current main. Roll back with "pr".
 # max_base_age_hours = 48        # batch mode: a PR whose base (merge-base with main) is older than this takes main once
+# merge_bot_wait_seconds = 0     # seconds a merge bot of the repository gets to merge an approved PR before pr-chain does
 # batch_branch_prefix = "merge-flow/batch"   # the batch PR's branch is <prefix>-<UTC yyyymmdd-HHMMSS>
 
 # [board]
