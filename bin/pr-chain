@@ -5441,7 +5441,7 @@ def retried_shots(shots):
     return {name for name in retried if isinstance(name, str)}
 
 
-def shot_blocked_by_sandbox(text):
+def shot_blocked_by_sandbox(text, worktree=None):
     """True when a UI verdict's only finding is THE shot, lost because a write to a folder the chain provides was refused
     (#358): a build folder or the installed packages. A proof that writes anywhere else is the pull request's to fix."""
     findings = re.split(r"(?m)^(?:Earlier findings|Follow-up):", text.split("Findings:", 1)[-1])[0]
@@ -5454,11 +5454,20 @@ def shot_blocked_by_sandbox(text):
         provided_paths.append((Path(frontend_dir) / "node_modules").as_posix())
     if not provided_paths:
         return False
-    provided = [rf"(?<![\w.-]){re.escape(name)}" for name in provided_paths]
+    provided = []
+    for name in provided_paths:
+        escaped = re.escape(name)
+        provided.append(rf"(?<![\w./-])(?:\./)?{escaped}(?![\w.-])")
+        provided.append(rf"(?<![\w./-])(?:\.\.\.|\u2026)/{escaped}(?![\w.-])")
+        if worktree is not None:
+            roots = {Path(worktree), Path(worktree).resolve()}
+            for root in roots:
+                absolute = re.escape((root / name).as_posix())
+                provided.append(rf"(?<![\w.-]){absolute}(?![\w.-])")
     # Reviewers shorten a path to `.../frontend/dist`. After the dots, two or more last parts of a provided folder are enough.
-    provided += [rf"(?:\.\.\.|\u2026)/{re.escape('/'.join(parts[i:]))}" for parts in (Path(name).parts for name in provided_paths)
-                 for i in range(1, len(parts) - 1)]
-    return re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*?(?:{'|'.join(provided)})(?![\w.-])", findings[0]) is not None
+    provided += [rf"(?<![\w./-])(?:\.\.\.|\u2026)/{re.escape('/'.join(parts[i:]))}(?![\w.-])"
+                 for parts in (Path(name).parts for name in provided_paths) for i in range(1, len(parts) - 1)]
+    return re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*?(?:{'|'.join(provided)})", findings[0]) is not None
 
 
 def ui_review(pr, rnd, head, a, extra=None):
@@ -5594,7 +5603,7 @@ def ui_review(pr, rnd, head, a, extra=None):
     verdict = parse_verdict(vp)
     text = vp.read_text() if vp.exists() else ""
     if (verdict is None and text.lstrip("`*# \n").upper().startswith("STACK-BROKEN")
-            or verdict == "FAIL" and shot_blocked_by_sandbox(text)):
+            or verdict == "FAIL" and shot_blocked_by_sandbox(text, wt)):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
         return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
     if dirty_after_agent and verdict is None:
