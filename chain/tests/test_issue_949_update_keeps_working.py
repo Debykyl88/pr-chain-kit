@@ -29,17 +29,21 @@ loader.exec_module(loop)
 """
 OLD = LOAD + """
 root, log = map(pathlib.Path, sys.argv[1:])
-job = "import time; time.sleep(1); print('RESULT: IDLE'); raise SystemExit(3)"
-child = subprocess.Popen([sys.executable, "-c", job], stdout=open(log, "a"))
+job = "import pathlib, sys, time; marker = pathlib.Path(sys.argv[1]);\\nwhile not marker.exists(): time.sleep(0.01)\\nprint('RESULT: IDLE'); raise SystemExit(3)"
+child = subprocess.Popen([sys.executable, "-c", job, str(log.with_suffix(".go"))], stdout=open(log, "a"))
 loop.UPDATE_ROOT, loop.UPDATE_RELEASE = root, root / "releases" / "v0.1.0"
 loop.UPDATE_MODULE = types.SimpleNamespace(loop_restart_target=lambda *_: root / "releases" / "v0.2.0", unregister_loop=lambda *_: None)
-loop._reexec_if_selected(running={"auto1": [child, log, 7]})
+try:
+    loop._reexec_if_selected(running={"auto1": [child, log, 7]})
+finally:
+    log.with_suffix(".go").touch()
 print("no restart")
 """
 NEW = LOAD + """
 running = loop.jobs_from_before()
 (job, log, pos), = running.values()
 first = job.poll()
+log.with_suffix(".go").touch()
 while job.poll() is None:
     time.sleep(0.05)
 import os
