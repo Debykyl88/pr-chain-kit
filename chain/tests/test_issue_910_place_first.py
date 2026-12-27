@@ -131,7 +131,8 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
             remote = SimpleNamespace(claim_snapshot=claim, manifest={"workflow_state": {"saved_state": state}})
             with mock.patch.multiple(shared_steps, _limit_park=lambda *_args: False, claim_status_mismatch=lambda *_args: None,
                                      _clear_checkpoint_mismatch_reason=lambda *_args: None,
-                                     _machine_park_wakes=lambda *_args: None, _read_remote_checkpoint=lambda *_args: remote):
+                                     _machine_park_wakes=lambda *_args: None,
+                                     _read_remote_checkpoint=lambda *_args, _remote=remote: _remote):
                 self.assertEqual(shared_steps._wake_satisfied(self.ctx, {"kind": "pr", "number": 81}, claim), (True, False))
             self.assert_one_reason(status)
 
