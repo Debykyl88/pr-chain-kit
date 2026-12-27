@@ -1,4 +1,5 @@
 """A quota pause checks the command regularly and resumes every stage when it works (#810)."""
+import builtins
 import atexit
 import importlib.machinery
 import importlib.util
@@ -305,6 +306,91 @@ def test_failed_overlapping_check_does_not_restore_a_cleared_pause(monkeypatch, 
         pending.result(timeout=3)
     assert proceeded == ["released"], "the successful overlapping check must release the waiting stage"
     assert "solo" not in pc.model_limits(), "a failed overlapping check restored the cleared pause"
+
+
+def test_later_success_clears_pause_after_overlapping_failure(monkeypatch, tmp_path):
+    limits_path = tmp_path / "model-limits.json"
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: clock[0])
+    write_pause(clock[0] - 600, clock[0])
+    failed_entered, passed_entered = Event(), Event()
+    release_failed, release_passed = Event(), Event()
+
+    def check(_model, _role, _cwd, pr):
+        if pr == "failed":
+            failed_entered.set()
+            assert release_failed.wait(timeout=3)
+            return False
+        passed_entered.set()
+        assert release_passed.wait(timeout=3)
+        return True
+
+    monkeypatch.setattr(pc, "model_limit_probe", check)
+
+    def run(pr):
+        try:
+            pc.model_limit_stop(SimpleNamespace(name="solo"), "review", pr)
+        except pc.ModelLimit:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        failed = pool.submit(run, "failed")
+        passed = pool.submit(run, "passed")
+        assert failed_entered.wait(timeout=3) and passed_entered.wait(timeout=3)
+        release_failed.set()
+        assert failed.result(timeout=3) is False
+        release_passed.set()
+        assert passed.result(timeout=3) is True, "the successful check must release the waiting stage"
+    assert "solo" not in pc.model_limits()
+
+
+def test_lock_open_failure_still_stops_quota_limited_agent(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    limits_path = work / "model-limits.json"
+    lock_path = work / "locks" / "model-limits"
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "STOPFILE", work / "STOP")
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    real_open = builtins.open
+
+    def deny_lock(path, *args, **kwargs):
+        if pathlib.Path(path) == lock_path:
+            raise PermissionError("model pause lock cannot be opened")
+        return real_open(path, *args, **kwargs)
+
+    def quota(_role, _model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        return {"rc": 1}
+
+    monkeypatch.setattr(builtins, "open", deny_lock)
+    monkeypatch.setattr(pc, "_run_agent", quota)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / "run", 811)
+    assert (work / "STOP").exists(), "lock failure must leave a shared stop that prevents new stages"
+
+
+def test_local_state_write_error_does_not_replace_model_limit(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+
+    def quota(_role, _model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        return {"rc": 1}
+
+    monkeypatch.setattr(pc, "_run_agent", quota)
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("state read-only")))
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / "run", 811)
+    assert "solo" in pc.model_limits()
 
 
 def test_issue_build_preflight_uses_model_pause_retry_time(monkeypatch, tmp_path):
