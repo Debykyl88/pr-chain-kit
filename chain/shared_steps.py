@@ -2110,7 +2110,14 @@ def _machine_park_wakes(ctx, selected, snapshot, state):
         return _park_released(ctx, selected["number"], snapshot)
     if parked == "MODEL-LIMIT":  # the account, not the PR: free when the pause ends, on a new head or a start by number (#810)
         paused_until = getattr(ctx.pc, "model_limit_until", None)
-        if selected.get("requested") is True or not callable(paused_until) or not paused_until(state.get("limit_model") or ""):
+        if selected.get("requested") is True or not callable(paused_until):
+            return True
+        limit_model = state.get("limit_model")
+        if not isinstance(limit_model, str) or not limit_model:
+            reason = str(_record_value(snapshot, "park_reason") or "")
+            match = re.search(r"model command (.+?) is out of usage", reason)
+            limit_model = match.group(1) if match else ""
+        if not paused_until(limit_model):
             return True
         try:
             current_head = ctx.pc.branch_head(ctx.pc.pr_info(selected["number"], fresh=True))
@@ -4051,13 +4058,21 @@ def finish(ctx, status, end):
         # Existing local state and ledger remain useful on this host. The shared claim itself is the durable lifecycle
         # record; a publisher projection is a separate operation and must not be guessed on ambiguous responses.
         if owner.kind == "pr":
-            ctx.pc.set_state(
-                owner.number,
-                status=status,
-                why=why,
-                shared_generation=owner.generation,
-                **state_fields,
-            )
+            try:
+                ctx.pc.set_state(
+                    owner.number,
+                    status=status,
+                    why=why,
+                    shared_generation=owner.generation,
+                    **state_fields,
+                )
+            except Exception as exc:  # noqa: BLE001 -- a saved global model pause still ends this run safely
+                if status != "MODEL-LIMIT":
+                    raise
+                ctx.pc.log(
+                    f"#{owner.number} could not save its local MODEL-LIMIT status ({type(exc).__name__}); "
+                    "keeping the shared run parked"
+                )
         elif owner.kind == "issue":
             ctx.pc.issue_set(
                 owner.number, status=status, why=why, shared_generation=owner.generation
