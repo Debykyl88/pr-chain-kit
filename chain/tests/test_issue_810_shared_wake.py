@@ -132,6 +132,14 @@ class ModelLimitWake(unittest.TestCase):
         self.assertEqual(checkpoint["stage_context"]["vp"], {"path": "r1-review/verdict.md"})
         self.assertEqual(checkpoint["stage_context"]["verdict"], "FAIL")
 
+    def test_model_limit_finish_marks_checkpoint_status(self):
+        ctx = SimpleNamespace(shared=SimpleNamespace(owner=None), why=None)
+
+        status = retry.shared_steps.finish(ctx, "MODEL-LIMIT", {"means": "quota"})
+
+        self.assertEqual(status, "MODEL-LIMIT")
+        self.assertEqual(ctx.end_status, "MODEL-LIMIT")
+
     def test_resume_dispatch_uses_shared_park_when_local_status_was_not_saved(self):
         work = self.root / "work"
         review_dir = work / "prs" / str(retry.PR) / "r1-review"
