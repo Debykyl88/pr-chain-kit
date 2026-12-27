@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,6 @@ sys.dont_write_bytecode = True
 loader = importlib.machinery.SourceFileLoader("issue943_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_activity  # noqa: E402
 
 PR = 7
 
@@ -43,9 +43,9 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.stage.mkdir(parents=True)
         self.folder = wt_root / f"pr-{PR}-r1-review"
         git(checkout, "worktree", "add", "-q", "--detach", str(self.folder), "HEAD")
-        for name, value in dict(WORK=self.work, WT_ROOT=wt_root, CHECKOUT=checkout, CLAIMS=self.work / "claims",
-                                LEDGER=self.work / "ledger.jsonl", DOCTOR=self.work / "doctor.json",
-                                CODE_INDEX=root / "index", DRY=False).items():
+        for name, value in {"WORK": self.work, "WT_ROOT": wt_root, "CHECKOUT": checkout, "CLAIMS": self.work / "claims",
+                            "LEDGER": self.work / "ledger.jsonl", "DOCTOR": self.work / "doctor.json",
+                            "CODE_INDEX": root / "index", "DRY": False}.items():
             self.enterContext(patch.object(pc, name, value))
         self.enterContext(patch.object(pc, "gh_client", side_effect=OSError("offline")))
         self.enterContext(patch.object(pc, "loop_alive", return_value=True))
@@ -69,8 +69,8 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         entry = self.work / "active-runs" / f"{kind}-{number}.json"
         entry.parent.mkdir(exist_ok=True)
         entry.write_text(json.dumps({"kind": kind, "number": number, "generation": "g", "started": time.time(), "node": "review",
-                                     "host": shared_activity.host_session(), "pid": pid,
-                                     "process_start": shared_activity.process_start(pid)}))
+                                     "host": pc.shared_activity.host_session(), "pid": pid,
+                                     "process_start": pc.shared_activity.process_start(pid)}))
         return entry
 
     def test_doctor_keeps_the_state_and_the_folder_of_a_running_job(self):
@@ -132,6 +132,61 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         with patch.object(pc, "drop_wt", side_effect=remove_and_begin):
             self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
         self.assertTrue(bundle.exists(), "cleanup removed a live UI job's build output")
+
+    def test_live_job_registration_cannot_race_folder_removal(self):
+        remove = pc.drop_wt
+        child = None
+        registered_before_remove = []
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(ROOT / "chain") + os.pathsep + env.get("PYTHONPATH", "")
+        code = """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import shared_activity
+
+work = Path(sys.argv[1])
+activity = shared_activity.Activity(work)
+write_json = shared_activity.write_json_atomic
+def announce_write(path, record):
+    print("writing", flush=True)
+    write_json(path, record)
+shared_activity.write_json_atomic = announce_write
+print("ready", flush=True)
+activity.update(SimpleNamespace(kind="pr", number=7, generation="g"), "review")
+print("registered", flush=True)
+sys.stdin.read()
+activity.clear()
+"""
+
+        def register_then_remove(*args, **options):
+            nonlocal child
+            child = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.work)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, text=True, env=env)
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            ready, _, _ = select.select([child.stdout], [], [], 5)
+            if ready:
+                self.assertEqual(child.stdout.readline().strip(), "writing")
+                self.assertEqual(child.stdout.readline().strip(), "registered")
+                registered_before_remove.append(True)
+            else:
+                registered_before_remove.append(False)
+            remove(*args, **options)
+
+        try:
+            with patch.object(pc, "drop_wt", side_effect=register_then_remove):
+                self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+            if not registered_before_remove[0]:
+                self.assertEqual(child.stdout.readline().strip(), "writing")
+                self.assertEqual(child.stdout.readline().strip(), "registered")
+            self.assertTrue(pc.job_elsewhere(PR))
+            self.assertTrue(self.folder.exists() or not registered_before_remove[0],
+                            "cleanup removed the folder after another process registered its live run")
+        finally:
+            if child is not None:
+                child.stdin.close()
+                child.wait(timeout=10)
+                child.stdout.close()
 
     def test_a_job_tidies_up_after_itself(self):
         self.job(pid=os.getpid())

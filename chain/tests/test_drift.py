@@ -217,12 +217,11 @@ other = mkwt("pr-90-r1-review")  # PR 90 is not PR 9
 cl = getattr(pc, "cleanup_pr", None)
 check("pr_leftovers sees the worktree, orphan, stack output and indexes", len(getattr(pc, "pr_leftovers", lambda n: [])(9)), 5)
 pc.set_state(9, status="running", head="H")
-import shared_activity  # noqa: E402 - on the path since pr-chain was loaded
 live9 = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)  # a job of another process (#943)
 run9 = pc.WORK / "active-runs" / "9.json"
 run9.parent.mkdir(parents=True, exist_ok=True)
 run9.write_text(_json.dumps({"kind": "pr", "number": 9, "generation": "g", "started": _t.time(), "node": "review", "pid": live9.pid,
-                            "host": shared_activity.host_session(), "process_start": shared_activity.process_start(live9.pid)}))
+                            "host": pc.shared_activity.host_session(), "process_start": pc.shared_activity.process_start(live9.pid)}))
 check("cleanup_pr: a live chain on the PR means nothing is touched", (cl(9, force=True) if cl else None, wt9.exists()), (0, True))
 live9.stdin.close()
 live9.wait()
