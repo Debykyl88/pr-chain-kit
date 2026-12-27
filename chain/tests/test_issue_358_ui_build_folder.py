@@ -159,7 +159,8 @@ class BlockedShot(unittest.TestCase):
         with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
                                                        ui_frontend_dir="web/frontend")):
             return pc.shot_blocked_by_sandbox("FAIL\nhead abc\nFindings:\n" + findings +
-                                              "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n")
+                                              "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n",
+                                              Path("/work"))
 
     def test_a_refused_write_is_recognized(self):
         self.assertTrue(self.blocked(self.REFUSED))
