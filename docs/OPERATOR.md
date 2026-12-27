@@ -137,8 +137,8 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
    the PR, and the merger account must have write access. If GitHub CLI refuses the final merge because
    the head is behind the base, the run treats that as main moving and folds the base in before retrying.
-   After the merge bot's four-minute turn, a temporary `UNKNOWN` merge state is retried every five seconds
-   for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
+   After the turn of a merge bot (`[land] merge_bot_wait_seconds`), a temporary `UNKNOWN` merge state is
+   retried every five seconds for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
    continue landing. If it remains `UNKNOWN` for two minutes, landing stops with the existing not-ready
    message. A changed head, closed PR or completed merge ends the wait immediately.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
@@ -472,7 +472,7 @@ is missing from this page or the README.
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
 | | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
-| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative |
+| `[land]` | `mode`, `max_base_age_hours`, `merge_bot_wait_seconds`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative; `merge_bot_wait_seconds` is 0 to 900 and only for a repository whose own bot merges approved PRs |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
