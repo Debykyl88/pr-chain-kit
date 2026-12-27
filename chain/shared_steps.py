@@ -4066,7 +4066,7 @@ def finish(ctx, status, end):
                     shared_generation=owner.generation,
                     **state_fields,
                 )
-            except Exception as exc:  # noqa: BLE001 -- a saved global model pause still ends this run safely
+            except Exception as exc:  # a saved global model pause still ends this run safely
                 if status != "MODEL-LIMIT":
                     raise
                 ctx.pc.log(

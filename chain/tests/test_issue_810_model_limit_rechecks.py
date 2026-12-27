@@ -1,6 +1,6 @@
 """A quota pause checks the command regularly and resumes every stage when it works (#810)."""
-import builtins
 import atexit
+import builtins
 import importlib.machinery
 import importlib.util
 import json
