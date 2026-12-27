@@ -427,7 +427,8 @@ def _worker_container_mounts():
         if not isinstance(mounts, list):
             continue
         sources = [mount["Source"] for mount in mounts
-                   if isinstance(mount, dict) and isinstance(mount.get("Source"), str)]
+                   if isinstance(mount, dict) and mount.get("Type") == "bind"
+                   and isinstance(mount.get("Source"), str)]
         containers.append((container_id, sources))
     return runtime, env, containers
 
