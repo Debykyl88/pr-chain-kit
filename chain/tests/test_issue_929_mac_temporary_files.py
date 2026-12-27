@@ -4,6 +4,7 @@ A copy that keeps the dates of its source looks that old from its first minute o
 """
 import fixture_config  # noqa: I001
 
+import errno
 import importlib
 import os
 import shutil
@@ -13,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import template_config
@@ -90,6 +92,21 @@ class FreshCopies(unittest.TestCase):
         _copy_tree(self.source, copied)
         self.assertEqual(os.getxattr(copied / "old.txt", attribute), b"preserve-me")
 
+    def test_an_agent_copy_ignores_unsupported_file_flags(self):
+        source_file = self.source / "old.txt"
+        real_stat = Path.stat
+        source_stat = real_stat(source_file)
+        fake_stat = SimpleNamespace(st_mode=source_stat.st_mode, st_mtime_ns=source_stat.st_mtime_ns, st_flags=0)
+
+        def path_stat(path, *args, **kwargs):
+            return fake_stat if path == source_file else real_stat(path, *args, **kwargs)
+
+        copied = self.base / "copy"
+        with patch.object(Path, "stat", path_stat), \
+             patch.object(os, "chflags", side_effect=OSError(errno.ENOTSUP, "unsupported"), create=True):
+            _copy_tree(self.source, copied)
+        self.assertEqual((copied / "old.txt").read_text(), "ten days old")
+
     def test_the_settings_a_test_copies_count_as_read_now(self):
         with patch.object(template_config, "TEMPLATE", self.source):
             template_config.copy_template(self.base / "config")
@@ -103,6 +120,22 @@ class FreshCopies(unittest.TestCase):
         with patch.object(template_config, "TEMPLATE", self.source):
             template_config.copy_template(self.base / "config")
         self.assertEqual(os.getxattr(self.base / "config" / "old.txt", attribute), b"preserve-me")
+
+    def test_a_template_copy_ignores_unsupported_file_flags(self):
+        source_file = self.source / "old.txt"
+        real_stat = os.stat
+        source_stat = real_stat(source_file)
+        fake_stat = SimpleNamespace(st_mode=source_stat.st_mode, st_atime_ns=source_stat.st_atime_ns,
+                                    st_mtime_ns=source_stat.st_mtime_ns, st_flags=0,
+                                    st_ino=source_stat.st_ino, st_dev=source_stat.st_dev)
+
+        def os_stat(path, *args, **kwargs):
+            return fake_stat if os.fspath(path) == os.fspath(source_file) else real_stat(path, *args, **kwargs)
+
+        with patch.object(os, "stat", os_stat), \
+             patch.object(os, "chflags", side_effect=OSError(errno.ENOTSUP, "unsupported"), create=True):
+            template_config._copy_file(source_file, self.base / "copy")
+        self.assertEqual((self.base / "copy").read_text(), "ten days old")
 
     def test_a_missing_file_of_commands_is_named_as_missing(self):
         script = ("import importlib.machinery, importlib.util, sys\n"
