@@ -165,6 +165,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 | `[paths] models_file` | Which model runs each stage (`commands.json` and `profiles.json` sit beside it). The board edits the same file. `init` points it at `~/.config/pr-chain/`. |
 | `[agent] require_sandbox` | Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. With `false` they can run without a sandbox, and a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
+| `[ui] load_per_core_limit` | UI screenshot checks wait and release their PR slot while the one-minute host load per core is above this positive finite limit (default `3`). |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
