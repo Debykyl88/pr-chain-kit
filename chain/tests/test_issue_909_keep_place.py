@@ -61,6 +61,10 @@ class KeepPlace(unittest.TestCase):
         self.now += 900_000  # exactly one heartbeat interval without a sign of life
         self.assertTrue(self.reserve(self.newcomer))
 
+    def test_a_future_heartbeat_does_not_hold_a_place_past_expiry(self):
+        self.now -= 900_001  # a reserving host clock behind the stored heartbeat
+        self.assertTrue(self.reserve(self.newcomer))
+
 
 if __name__ == "__main__":
     unittest.main()
