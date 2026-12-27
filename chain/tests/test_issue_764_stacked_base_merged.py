@@ -152,6 +152,51 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertEqual(started[0][1]["entry"], "resume")
         self.assertEqual(started[0][1]["context"], {"resume_candidates": [(8, saved)]})
 
+    def test_member_of_landed_batch_wakes_its_stacked_dependent(self):
+        owner_head, dependent_head = "c" * 40, "d" * 40
+        owner_saved = {"status": "BATCH-READY", "head": owner_head, "gate_head": owner_head}
+        dependent_saved = {"status": "BATCH-READY", "head": dependent_head, "gate_head": dependent_head}
+        owner = row(7, "main", state="MERGED", headRefOid=owner_head)
+        dependent = row(8, "feature-batched", headRefOid=dependent_head)
+        started = []
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "BATCH", Path(scratch) / "batch.json"),
+            patch.object(self.pc, "STOPFILE", Path(scratch) / "STOP"),
+            patch.object(self.pc, "SHARED_BATCH_VERIFIED", None),
+            patch.object(self.pc, "batch_ready", return_value={7: owner_saved, 8: dependent_saved}),
+            patch.object(self.pc, "pr_info", side_effect=lambda number: owner if number == 7 else dependent),
+            patch.object(self.pc, "branch_head", side_effect=lambda info: info["headRefOid"]),
+            patch.object(self.pc, "base_branch_prs", return_value=[{"number": 7, "state": "MERGED", "baseRefName": "main"}]),
+            patch.object(self.pc, "pr_state", return_value="MERGED"),
+            patch.object(self.pc, "gh_json", return_value={"state": "MERGED"}),
+            patch.object(self.pc, "batch_landed") as batch_landed,
+            patch.object(self.pc, "_shared_batch_finish_claims"),
+            patch.object(self.pc, "drop_shared_owner"),
+            patch.object(
+                self.pc,
+                "run_chain",
+                side_effect=lambda number, _args, **kwargs: started.append((number, kwargs)) or "CHAINED",
+            ),
+        ):
+            batch = {
+                "pr": 9,
+                "heads": {"7": owner_head},
+                "branch": "merge-flow/fixture",
+                "base": "e" * 40,
+                "commit": "f" * 40,
+                "queue": [],
+                "held": [],
+            }
+            self.pc.batch_save(batch)
+            self.pc._batch_step_body(SimpleNamespace())
+
+        batch_landed.assert_called_once()
+        self.assertEqual(batch_landed.call_args.args[0]["heads"], {"7": owner_head})
+        self.assertEqual([number for number, _kwargs in started], [8])
+        self.assertEqual(started[0][1]["entry"], "resume")
+
     def test_a_waiting_base_is_not_moved(self):
         retarget = getattr(shared_steps, "_retarget_stacked", None)
         self.assertTrue(callable(retarget), "stacked base retargeting is missing")
