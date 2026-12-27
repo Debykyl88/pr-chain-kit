@@ -469,12 +469,13 @@ def main():
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
             # A resume child that works on a PR uses up the limit too, but one thread always stays for new work: a pass over
             # every parked PR can last for hours (#719). One that only looks holds no thread (#953).
-            looking = len(looking_passes(running))
-            resuming = sum(str(name).startswith("resume") for name in running) - looking
-            while (
-                (n_out := max(len(running) - int("batch-step" in running), chains_out()) - looking) - resuming
-                < max(limit - resuming, 1) and time.time() >= next_auto
-            ):
+            while time.time() >= next_auto:
+                # A resume can start working between auto launches; recount it before filling another slot.
+                looking = len(looking_passes(running))
+                resuming = sum(str(name).startswith("resume") for name in running) - looking
+                n_out = max(len(running) - int("batch-step" in running), chains_out()) - looking
+                if n_out - resuming >= max(limit - resuming, 1):
+                    break
                 if last_batch_step and time.time() - last_batch_step >= 170:
                     break  # leave one loop nap to reach the 180 s batch deadline on time
                 slot = auto_slot(running)
