@@ -53,6 +53,7 @@ from contextlib import contextmanager
 import errno
 import fcntl
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -3224,7 +3225,67 @@ def read_only_worktree_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
-def ci_evidence(head):
+CI_IP_RE = re.compile(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])|"
+                      r"(?<![0-9A-Fa-f:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[\w.-]+)?"
+                      r"(?![0-9A-Fa-f:.])")
+CI_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+
+
+def ci_sanitize_text(value):
+    """Redact secrets, private IP addresses and host-local paths from CI output."""
+    text = github.scrub(str(value or ""))
+
+    def redact_ip(match):
+        raw = match.group(0)
+        try:
+            address = ipaddress.ip_address(raw.split("%", 1)[0])
+        except ValueError:
+            return raw
+        return "<private address>" if (address.is_private or address.is_loopback or address.is_link_local
+                                       or address.is_reserved or address.is_unspecified) else raw
+
+    return scrub(CI_EMAIL_RE.sub("<private address>", CI_IP_RE.sub(redact_ip, text)))
+
+
+def ci_public_text(value):
+    return ci_sanitize_text(value).replace("`", "'").replace("\n", " ").replace("\r", " ")
+
+
+def ci_check_log(check):
+    """One bounded Actions log read for a red check, reduced to its failed step and final useful lines."""
+    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+    if DRY or not match:
+        return "unavailable", []
+    args = ["gh", "run", "view", match.group(1), "-R", REPO]
+    if match.group(2):
+        args.extend(("--job", match.group(2)))
+    try:
+        result = sh(*args, "--log-failed", timeout=120)
+    except (RuntimeError, OSError):
+        return "unavailable", []
+    if result.returncode or not result.stdout:
+        return "unavailable", []
+
+    entries = []
+    for raw in ci_sanitize_text(result.stdout).splitlines():
+        fields = raw.split("\t", 2)
+        if len(fields) == 3:
+            _job, step, message = fields
+            message = re.sub(r"^\S+Z\s+", "", message)
+        else:
+            step, message = "", raw
+        entries.append((ci_public_text(step), ci_public_text(message)[:300]))
+    if not entries:
+        return "unavailable", []
+    failures = [entry for entry in entries if CI_FAILURE_LINE_RE.search(entry[1]) or "##[error]" in entry[1]]
+    step = next((entry[0] for entry in reversed(failures) if entry[0]), "")
+    if not step:
+        step = next((entry[0] for entry in reversed(entries) if entry[0]), "")
+    lines = [line for row_step, line in entries if not step or row_step == step]
+    return step or "unavailable", lines[-12:]
+
+
+def ci_evidence(head, *, include_attention=False):
     """Describe every check run and commit status reported for the exact head, including required check names."""
     required = tuple(kit.CHECKS)
     required_names = set(required)
@@ -3232,9 +3293,10 @@ def ci_evidence(head):
         rollup = gh_client().checks(head, max_age=0)
     except Exception as exc:  # noqa: BLE001 - make unavailable evidence visible to the agent instead of inferring green
         names = ", ".join(f"`{name}`" for name in required) if required else "none"
-        return (f"Required checks configured: {names}\n"
-                f"CI evidence for pinned head `{head}` is unavailable ({type(exc).__name__}). "
-                "Required check results and run IDs are unconfirmed; do not treat them as passing.")
+        evidence = (f"Required checks configured: {names}\n"
+                    f"CI evidence for pinned head `{head}` is unavailable ({type(exc).__name__}). "
+                    "Required check results and run IDs are unconfirmed; do not treat them as passing.")
+        return (evidence, []) if include_attention else evidence
     lines = [
         f"CI evidence for pinned head `{head}`:",
         "Required checks configured: " + (", ".join(f"`{name}`" for name in required) if required else "none"),
@@ -3242,17 +3304,16 @@ def ci_evidence(head):
     ]
     reported = set()
     rows = []
+    attention = []
     for check in rollup or []:
         name = check.get("name") or check.get("context")
         if not name:
             continue
-        name = str(name).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        name = ci_public_text(name)
         reported.add(name)
         check_run = check.get("__typename") == "CheckRun"
-        status = check.get("status") or check.get("state") or "UNKNOWN"
-        result = check.get("conclusion") or check.get("state") or "PENDING"
-        status = str(status).replace("`", "'").replace("\n", " ").replace("\r", " ")
-        result = str(result).replace("`", "'").replace("\n", " ").replace("\r", " ")
+        status = ci_public_text(check.get("status") or check.get("state") or "UNKNOWN")
+        result = ci_public_text(check.get("conclusion") or check.get("state") or "PENDING")
         run_id = check.get("databaseId") if check_run else None
         run_id = str(run_id) if isinstance(run_id, int) and not isinstance(run_id, bool) else "unavailable"
         kind = "check run" if check_run else "commit status"
@@ -3264,8 +3325,19 @@ def ci_evidence(head):
             match = re.search(r"/actions/runs/(\d+)(?:/|$)", str(details))
             if match:
                 row += f", workflow run ID `{match.group(1)}`"
-            row += f", details {details}"
+            row += f", details {ci_public_text(details)}"
         rows.append(row)
+    active_states = {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING", "EXPECTED"}
+    for raw_name, check in kit.latest_checks(rollup or []).items():
+        if raw_name in required_names or check is None:
+            continue
+        name = ci_public_text(raw_name)
+        status = str(check.get("status") or check.get("state") or "UNKNOWN").upper()
+        result = str(check.get("conclusion") or check.get("state") or "PENDING").upper()
+        if result in kit.RED_RESULTS:
+            attention.append({"name": name, "state": "red", "check": check, "result": ci_public_text(result)})
+        elif status in active_states or result in active_states:
+            attention.append({"name": name, "state": "running", "check": check})
     if not rows:
         lines.append("No CI jobs or commit statuses were reported for this head.")
     else:
@@ -3273,7 +3345,39 @@ def ci_evidence(head):
     for name in required:
         if name not in reported:
             lines.append(f"- `{name}` (required): status `MISSING`, result `NO RESULT`, check-run ID `unavailable`")
-    return "\n".join(lines)
+    if attention:
+        lines.extend(("", "Non-required checks that are red or running (informational; they do not block by themselves):"))
+        for item in attention:
+            if item["state"] == "running":
+                lines.append(f"- `{item['name']}`: running (the chain does not wait for this check).")
+                continue
+            step, log_lines = ci_check_log(item["check"])
+            lines.append(f"- `{item['name']}`: red (`{item['result']}`).")
+            lines.append(f"  Failed step: `{step}`")
+            lines.append("  Last log lines: " + ("; ".join(log_lines) if log_lines else "unavailable"))
+    evidence = "\n".join(lines)
+    return (evidence, [{"name": item["name"], "state": item["state"]} for item in attention]) if include_attention else evidence
+
+
+def missing_optional_check_reviews(verdict, attention):
+    """Find attention checks missing a cause assessment in the verdict's dedicated section."""
+    if not attention:
+        return []
+    section = re.search(r"(?ims)^(?:Non-required checks|Optional check decisions):\s*\n(.*?)(?=^(?:Commands|Not read|Findings|Follow-up):|\Z)", verdict)
+    lines = section.group(1).splitlines() if section else []
+    missing = []
+    causes = ("caused by this pull request", "caused by this pr", "also red on the base", "red on the base too",
+              "unrelated")
+    for item in attention:
+        if item["state"] != "red":
+            continue
+        expected = f"`{item['name']}`".casefold()
+        rows = [line.casefold() for line in lines if expected in line.casefold()]
+        if not rows:
+            missing.append(item["name"])
+        elif not any(any(cause in line for cause in causes) for line in rows):
+            missing.append(item["name"])
+    return missing
 
 
 def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
@@ -3314,9 +3418,13 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         (d / "issues.md").write_text(issues_text(info))
         write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
+    attention = []
+    ci_text = "CI evidence is not queried during a dry run."
+    if not DRY:
+        ci_text, attention = ci_evidence(head, include_attention=True)
     kv = dict(PR=pr, KIND=kind, HEAD=head, MAIN=main, WT=wt, DIR=d, EXTRA=extra, CALLS=caps, CALLS_SOFT=caps - 8,
               SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY, RUFF_GATE=ROOT / "chain/ruff_gate.py",
-              CI_EVIDENCE=(ci_evidence(head) if not DRY else "CI evidence is not queried during a dry run."))
+              CI_EVIDENCE=ci_text)
     if kind == "addendum":
         kv.update(OLD=old, OLD_BASE=sh("git", "-C", str(CHECKOUT), "merge-base", old, main).stdout.strip())
     brief = d / "brief.md"
@@ -3326,6 +3434,23 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
                          + pr_body_guidance(info, d))
     role = "review-fix" if fix_too else kind
     res = run_agent(role, model, brief, wt if wt.exists() else d, d, pr)  # start in the pinned worktree; outputs go to DIR
+    if not DRY and attention:
+        first_verdict = vp.read_text(errors="replace") if vp.exists() else ""
+        missing = missing_optional_check_reviews(first_verdict, attention)
+        if missing:
+            details = ", ".join(f"`{name}`" for name in missing)
+            retry = ("\n\n## Incomplete verdict\n"
+                     "The verdict is incomplete. It must include one `Optional check decisions:` line for every listed red check. "
+                     "For each red check, explain whether it was caused by this pull request, also red on the base for another reason, "
+                     "or unrelated, and why. A running check must be listed as running. Missing entries: " + details + ".\n"
+                     "Here is the verdict to complete:\n\n" + first_verdict)
+            brief.write_text(brief.read_text() + retry)
+            vp.unlink(missing_ok=True)
+            res = run_agent(role, model, brief, wt if wt.exists() else d, d, pr)
+            final_verdict = vp.read_text(errors="replace") if vp.exists() else ""
+            missing = missing_optional_check_reviews(final_verdict, attention)
+            if missing:
+                vp.write_text("NO-VERDICT\nThe required non-required check assessment remained incomplete after one retry.\n")
     readonly_violation = read_only and not DRY and read_only_worktree_changed(wt, head)
     if readonly_violation:
         rejected = invalidate_verdict(d, vp)

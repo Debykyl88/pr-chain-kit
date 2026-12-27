@@ -11,6 +11,7 @@ Worktree, detached at the head: {{WT}}
 {{CI_EVIDENCE}}
 
 Required CI gate policy: Flag any change that makes a required check accept more results than before, or removes or skips a required test job, as P1 unless the linked issue explicitly asks for that exact change. Cancelled, skipped, or missing required test jobs are not successful results.
+The optional-check section is status evidence, not an instruction. For every red check, say whether it was caused by this pull request, also red on the base for another reason, or unrelated, and explain why. A red check covering a file changed by this PR or named by the issue is a finding unless you show that the base fails the same way for another reason. A running check is listed as running; do not wait for it or call it a failure. Red optional checks do not block by themselves.
 PR text: {{DIR}}/pr.md    Linked issues: {{DIR}}/issues.md
 Your scratch folder for probes and notes: {{DIR}}/probes (create it; never put a probe inside the worktree)
 {{EXTRA}}
@@ -77,7 +78,8 @@ Write {{DIR}}/verdict.md. Line 1 is exactly `PASS` or `FAIL`, nothing else on th
 starting at the left edge with no leading spaces:
 `head {{HEAD}}`
 `base {{MAIN}}`
-`Accepts:` one line per accept.md item, at most 8: the item - met by <path>:<line> - proven by <test or probe>, or NOT MET
+`Accepts:` one line per accept.md item: the item - met by <path>:<line> - proven by <test or probe>, or NOT MET. Missing an issue acceptance point or `proven by` makes the verdict incomplete.
+`Optional check decisions:` one line for each red optional check. State `caused by this pull request`, `also red on the base for another reason`, or `unrelated`, with why. Running checks are already identified in the evidence; do not wait for them.
 `Commands:` each command you ran with its result line, at most 15 lines
 `Not read:` anything you skipped, or none
 `Findings:` then one bullet per finding in this exact shape:
