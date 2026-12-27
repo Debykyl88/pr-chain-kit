@@ -1983,19 +1983,16 @@ def limit_clock(until):
 
 
 def write_model_limits(rows):
-    """Persist a command pause atomically, failing closed if both writers fail."""
+    """Persist a command pause atomically. Without it the next stage asks the command again and gets the same answer within
+    seconds, so a failed write never leaves a STOP file: only a person removes that, and the account comes back by itself."""
     try:
         write_json_atomic(MODEL_LIMITS, rows, indent=1)
     except OSError as exc:
         try:
             write_text_atomic(MODEL_LIMITS, json.dumps(rows, indent=1) + "\n")
         except OSError as fallback_exc:
-            try:
-                STOPFILE.touch(exist_ok=True)
-            except OSError as stop_exc:
-                log(f"model pause registry and STOP file could not be written: {type(stop_exc).__name__}")
-            stop = _model_limit_state_error()
-            raise stop from fallback_exc
+            log(f"model pause could not be saved ({type(fallback_exc).__name__}); the next stage asks the command again")
+            raise _model_limit_state_error() from fallback_exc
         log(f"model pause registry JSON write failed; atomic text fallback succeeded ({type(exc).__name__})")
 
 
@@ -2088,12 +2085,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                 rows[name] = {"until": until, "next_check": until, "since": since, "revision": revision + 1}
                 write_model_limits(rows)
         except OSError as exc:
-            try:
-                STOPFILE.touch(exist_ok=True)
-            except OSError as stop_exc:
-                log(f"model limit lock failed and STOP could not be written: {type(stop_exc).__name__}")
-            else:
-                log(f"model limit lock failed; STOP file blocks new agent stages ({type(exc).__name__})")
+            log(f"model pause could not be saved ({type(exc).__name__}); the next stage asks the command again")
         log(f"#{pr} {role}: model command {name} is out of usage; next check at {limit_clock(until)}")
     else:
         rows = model_limits()
@@ -2129,12 +2121,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                         row.update(until=until, next_check=until, since=row.get("since", now))
                         write_model_limits(rows)
             except OSError as exc:
-                try:
-                    STOPFILE.touch(exist_ok=True)
-                except OSError as stop_exc:
-                    log(f"model limit lock failed and STOP could not be written: {type(stop_exc).__name__}")
-                else:
-                    log(f"model limit lock failed; STOP file blocks new agent stages ({type(exc).__name__})")
+                log(f"model pause could not be saved ({type(exc).__name__}); the next stage asks the command again")
             if not check_passed:
                 log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
     if not raise_stop:
