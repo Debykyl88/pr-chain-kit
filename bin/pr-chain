@@ -1837,9 +1837,9 @@ def ui_build_folders(role, workspace):
     private_dependencies = (Path(WORK).resolve() / "frontend-deps" / "worker-copies").resolve()
     for name in dict.fromkeys(names):
         folder = root / name
-        if not folder.parent.is_dir() or (folder.exists() and not folder.is_dir()):
-            continue
         cache_path = Path(name).parts[-2:] in (("node_modules", ".vite-temp"), ("node_modules", ".vite"))
+        if (cache_path and not folder.parent.is_dir()) or (folder.exists() and not folder.is_dir()):
+            continue
         resolved = folder.resolve()
         guard_name = name
         if resolved != folder:
@@ -1852,7 +1852,7 @@ def ui_build_folders(role, workspace):
         tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", guard_name], capture_output=True)
         if ignored.returncode or tracked.returncode or tracked.stdout:
             continue
-        folder.mkdir(exist_ok=True)  # a mount needs its folder, and nobody can make it later under the read-only parent
+        folder.mkdir(parents=True, exist_ok=True)  # create the mount target before the reviewer gets its read-only parent
         folders.append(folder)
     return folders
 
