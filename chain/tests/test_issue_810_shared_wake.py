@@ -28,6 +28,16 @@ class ModelLimitWake(unittest.TestCase):
     def test_stays_parked_while_the_command_is_paused(self):
         self.assertEqual(self._wake(), (False, False))
 
+    def test_remote_park_reason_recovers_command_when_local_state_was_not_saved(self):
+        self.ctx.shared.owner = SimpleNamespace(kind="pr")
+        snapshot = retry.make_parked_snapshot(
+            "status:MODEL-LIMIT", reason="model command solo is out of usage; check later"
+        )
+        selected = {"kind": "pr", "number": retry.PR, "requested": False}
+        state = {"status": "MODEL-LIMIT", "head": retry.OLD_HEAD}
+
+        self.assertFalse(retry.shared_steps._machine_park_wakes(self.ctx, selected, snapshot, state))
+
     def test_shared_checkpoint_keeps_model_name_while_paused(self):
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(retry.json.dumps({
