@@ -2081,10 +2081,9 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                 previous = rows.get(name)
                 previous_check = previous.get("next_check", previous.get("until")) if isinstance(previous, dict) else None
                 since = previous.get("since") if isinstance(previous, dict) else None
-                revision = previous.get("revision", 0) if isinstance(previous, dict) else 0
                 if type(previous_check) not in (int, float) or previous_check <= now or type(since) not in (int, float):
                     since = now
-                rows[name] = {"until": until, "next_check": until, "since": since, "revision": revision + 1}
+                rows[name] = {"until": until, "next_check": until, "since": since, "revision": uuid.uuid4().int}
                 write_model_limits(rows)
         except OSError as exc:
             log(f"model pause could not be saved ({type(exc).__name__}); the next stage asks the command again")
