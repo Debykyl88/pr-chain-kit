@@ -3,6 +3,7 @@
 While the model command is paused the claim stays parked at the same head. The end of the pause, a new head or a
 start by number each wake it. No person and no label is involved."""
 import importlib
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -59,6 +60,45 @@ class ModelLimitWake(unittest.TestCase):
     def test_a_new_head_wakes_it_during_the_pause(self):
         self.info["headRefOid"] = retry.NEW_HEAD
         self.assertEqual(self._wake(), (True, True))
+
+    def test_resume_dispatch_restores_the_checkpointed_stage(self):
+        work = self.root / "work"
+        review_dir = work / "prs" / str(retry.PR) / "r1-review"
+        review_dir.mkdir(parents=True)
+        verdict_path = review_dir / "verdict.md"
+        verdict_path.write_text("FAIL\n")
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(retry.json.dumps({
+            "status": "MODEL-LIMIT", "head": retry.OLD_HEAD, "limit_model": "solo",
+        }), encoding="utf-8")
+        self.pc.WORK = work
+        self.pc.STOPFILE = self.root / "STOP"
+        self.pc.UI_RE = re.compile("\\.tsx$")
+        self.pc.classify_dependency_pr = lambda _info: None
+        self.ctx.info = dict(self.info)
+        self.ctx.a = SimpleNamespace(vision_ok=False)
+        self.ctx.counts = {}
+        self.ctx.external_entry = "resume"
+        self.ctx.shared.verified = True
+        self.ctx.shared.owner = SimpleNamespace(kind="pr", number=retry.PR)
+        self.ctx.shared.restored_stage = "fix"
+        self.ctx.shared.restored_state = {
+            "node": "fix",
+            "head": retry.OLD_HEAD,
+            "counts": {"rounds": 1},
+            "saved_state": {"status": "MODEL-LIMIT", "head": retry.OLD_HEAD, "limit_model": "solo"},
+            "stage_context": {
+                "verdict": "FAIL",
+                "vp": {"path": "r1-review/verdict.md"},
+                "src": "review",
+            },
+        }
+
+        route = retry.shared_steps.shared_resume_dispatch(self.ctx, {})
+
+        self.assertEqual(route, "model_limit_resume_fix")
+        self.assertEqual(self.ctx.vp, verdict_path)
+        self.assertEqual(self.ctx.counts["rounds"], 1)
 
 
 if __name__ == "__main__":
