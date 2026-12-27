@@ -17,7 +17,7 @@ os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("issue899_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 WAITING = {"status": "AWAIT-HUMAN", "head": "h0", "gate_head": "h0", "gate_at": "2026-01-01T00:00:00Z", "gate_kind": "ui"}
 FIRST = ("2026-01-01T00:01:00Z", "Move the button to the left.")
