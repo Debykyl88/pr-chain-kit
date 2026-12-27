@@ -269,10 +269,27 @@ def backoff_until(slot):
 RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
 
 
-def looking_passes(running):
-    """The resume children that work on no PR right now: they only ask each parked one whether it can go on (#953)."""
+def resume_activity(running, scan_external=False):
+    """PIDs of resume passes that only look, and passes with a live run, including children of an earlier loop (#953)."""
+    pids = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
+    if scan_external:
+        try:
+            processes = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False).stdout
+        except (OSError, subprocess.SubprocessError, ValueError):
+            processes = ""
+        for line in processes.splitlines():
+            fields = line.strip().split(None, 1)
+            if (len(fields) != 2 or not fields[0].isdigit() or not ours(fields[1])
+                    or not re.search(r"bin/pr-chain resume\b", fields[1])):
+                continue
+            pid = int(fields[0])
+            if "--repo" not in fields[1]:
+                repo = process_repo(pid)
+                if repo is not None and repo.lower() != CONF.slug.lower():
+                    continue
+            pids.add(pid)
     working = {run["pid"] for run in shared_activity.live_runs(WORK)}
-    return [name for name, (p, *_rest) in running.items() if str(name).startswith("resume") and p.pid not in working]
+    return pids - working, pids & working
 
 
 def resume_slot(running, last_resume, now, backoff_of, looking=()):
@@ -444,7 +461,10 @@ def main():
             # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
             # Two passes overlap, so a waiting upgrade starts new ones only for its first minutes: then the last one can end (#363).
             waited = time.time() - (draining.get("requested_at") or time.time()) if draining is not None else 0
-            free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking_passes(running))
+            local_chains = len(running) - int("batch-step" in running)
+            chain_count = chains_out()
+            looking, _working = resume_activity(running, chain_count > local_chains)
+            free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking)
             if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
@@ -471,9 +491,11 @@ def main():
             # every parked PR can last for hours (#719). One that only looks holds no thread (#953).
             while time.time() >= next_auto:
                 # A resume can start working between auto launches; recount it before filling another slot.
-                looking = len(looking_passes(running))
-                resuming = sum(str(name).startswith("resume") for name in running) - looking
-                n_out = max(len(running) - int("batch-step" in running), chains_out()) - looking
+                local_chains = len(running) - int("batch-step" in running)
+                chain_count = chains_out()
+                looking, working = resume_activity(running, chain_count > local_chains)
+                resuming = len(working)
+                n_out = max(local_chains, chain_count) - len(looking)
                 if n_out - resuming >= max(limit - resuming, 1):
                     break
                 if last_batch_step and time.time() - last_batch_step >= 170:
