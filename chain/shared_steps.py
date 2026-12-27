@@ -1975,6 +1975,21 @@ def preview_prs(pc):
     return prs
 
 
+def _open_pr_places_full(ctx, prs):
+    """Whether max_open_prs leaves no place for a new issue; says so in the log."""
+    import shared_capacity
+
+    limits = getattr(ctx, "limits", None) or {}
+    limit = limits.get("max_open_prs", getattr(ctx.pc, "LIM", {}).get("max_open_prs", float("inf")))
+    ours = {row["number"] for row in prs
+            if type(row.get("number")) is int and ctx.pc.is_our_author((row.get("author") or {}).get("login"))}
+    taken = shared_capacity.open_pr_places_taken(
+        _authority(ctx), ctx.pc.REPO, max_open_prs=limit, open_prs=ours)
+    if taken is not None:
+        ctx.pc.log(f"no new issue is chosen: {taken} of {limit:g} open chain PR places are taken (max_open_prs)")
+    return taken is not None
+
+
 def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
@@ -2046,6 +2061,8 @@ def _choose(ctx):
             urgent = set(policy.get("urgent_issue_priorities", ["priority/p0", "priority/p1"]))
             candidates = [issue for issue in candidates if policy.get("urgent_issue_preempts_lower_priority_pr", True)
                           and _label_names(issue) & urgent and _priority(issue, order) < selected_pr["prio"]]
+        if candidates and _open_pr_places_full(ctx, all_prs):
+            candidates = []
         selected_issue = _first_available(ctx, "issue", candidates)
     if selected_issue:
         return {
