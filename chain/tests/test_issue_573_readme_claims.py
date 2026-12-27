@@ -1,4 +1,4 @@
-"""#573: five things README.md says are compared with the code. Everything else in it is for the reviewer to read."""
+"""#573: README.md claims compared with the code and workflow."""
 import fixture_config  # noqa: F401,I001
 
 import inspect
@@ -25,6 +25,47 @@ class ReadmeClaims(unittest.TestCase):
         self.assertEqual([path for path in paths if not (ROOT / path).exists()], [])
         files = subprocess.run(["git", "ls-files"], cwd=ROOT, text=True, capture_output=True, check=True).stdout.splitlines()
         self.assertEqual({file.split("/")[0] for file in files if "/" in file} - {path.split("/")[0] for path in paths}, set())
+
+    def test_pr_chain_kit_inventory_matches_its_cli(self):
+        layout = re.search(r"^## Layout\n+```\n(.*?)^```", README, re.M | re.S).group(1)
+        line = re.search(r"^pr_chain_kit/.*(?:\n +.*)*", layout, re.M).group(0)
+        documented = re.search(r"`pr-chain` command \(([^)]+)\)", line).group(1)
+        documented = set(re.findall(r"[a-z][a-z0-9-]*", documented.split(";", 1)[0]))
+        cli = (ROOT / "pr_chain_kit/cli.py").read_text(encoding="utf-8")
+        usage = re.search(r'^USAGE = """(.*?)"""', cli, re.M | re.S).group(1)
+        available = set(re.findall(r"^  ([a-z][a-z0-9-]*)\b", usage, re.M))
+        self.assertIn("the rest goes to bin/pr-chain", line)
+        self.assertEqual(documented, available - {"pick", "run"})
+
+    def test_readme_names_the_issue_entry_points(self):
+        issues = re.search(r"^## Issues\n(.*?)(?=^## )", README, re.M | re.S).group(1)
+        entry_points = set(re.findall(r"`pr-chain (auto|issue|scout)\b", issues))
+        self.assertEqual(entry_points, {"auto", "issue", "scout"})
+
+    def test_readme_test_inventory_covers_ci_targets(self):
+        tests = re.search(r"^## Tests\n(.*?)(?=^## )", README, re.M | re.S).group(1)
+        for claim in ("chain/tests/test_*.py", "chain/check_test_discovery.py", "starter-pack/tests"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, tests)
+        self.assertIn("pytest-only modules", tests)
+
+    def test_require_sandbox_comments_match_the_host_only_guard(self):
+        template = (ROOT / "pr-chain.toml").read_text(encoding="utf-8")
+        self.assertIn("# With the host runner,", template)
+        self.assertIn("# Container reviewers use Docker isolation", template)
+
+        config = (ROOT / "chain/config.py").read_text(encoding="utf-8")
+        assignment = next(line for line in config.splitlines() if "self.require_sandbox = require_sandbox" in line)
+        self.assertIn("host-runner only", assignment)
+        self.assertIn("container reviewers use Docker isolation", assignment)
+
+        script = (ROOT / "bin/pr-chain").read_text(encoding="utf-8")
+        dispatch = re.search(r"^def _run_shared_agent\b.*?(?=^def |\Z)", script, re.M | re.S).group(0)
+        call = dispatch.index("readonly_agent_command(")
+        self.assertEqual(dispatch.count("readonly_agent_command("), 1)
+        self.assertIn("if host_runner:", dispatch[:call])
+        self.assertIn("# Host-runner reviewers:", script)
+        self.assertIn("# Container reviewers use Docker isolation", script)
 
     def test_every_stage_and_the_command_it_runs_is_named(self):
         models = json.loads((ROOT / "chain/models.json").read_text(encoding="utf-8"))
