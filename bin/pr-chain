@@ -7310,17 +7310,35 @@ def held_label(info):
     return "label " + ", ".join(sorted(names)) if names else None
 
 
+def comment_after_approval(pr, info, st):
+    """True when a trusted comment since the gate asks for changes (#922). The three comment reads are repeated only after
+    the pull request changed: the last quiet `updatedAt` is kept beside its STATE. A read failure raises."""
+    seen = state_path(pr).with_name("comments.quiet")
+    mark = f"{st['gate_at']} {info.get('updatedAt')}"
+    if info.get("updatedAt") and seen.is_file() and seen.read_text() == mark:
+        return False
+    if human_signal(pr, st)[0] == "feedback":
+        return True
+    if not DRY and seen.parent.is_dir():
+        seen.write_text(mark)
+    return False
+
+
 def approval_withdrawn(info, st=None):
     """Why a BATCH-READY PR's approval no longer stands on GitHub, or None: a draft, a hold or blocking label, the human
-    label gone from a PR that passed the human gate (STATE gate_at), changes requested, or an approval dismissed (review
-    required again). An empty reviewDecision (no review required) withdraws nothing."""
+    label gone from a PR that passed the human gate (STATE gate_at), changes requested, an approval dismissed (review
+    required again), or a later comment on such a PR that asks for changes. An empty reviewDecision (no review required) withdraws nothing."""
     if info.get("isDraft"):
         return "draft"
     if held_label(info):
         return held_label(info)
     if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
         return f"the {HUMAN_LABEL} label was removed"
-    return {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or "")
+    if why := {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or ""):
+        return why
+    if (st or {}).get("gate_at") and comment_after_approval(info["number"], info, st):
+        return "a comment after the approval asks for changes"
+    return None
 
 
 def _batch_step_body(a, run_chains=True):

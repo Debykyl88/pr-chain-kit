@@ -84,6 +84,7 @@ class CommentAfterApproval(unittest.TestCase):
         for status in ("WAITING-CI", "LAND-STOPPED"):
             with self.subTest(status=status):
                 saved = {**STATE, "status": status}
+                (self.work / "prs" / str(PR) / "STATE.json").write_text(json.dumps(saved))
                 ctx = types.SimpleNamespace(
                     pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
                     external_context={}, shared=types.SimpleNamespace(

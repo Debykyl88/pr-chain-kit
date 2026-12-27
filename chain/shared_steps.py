@@ -3896,7 +3896,8 @@ def shared_resume_dispatch(ctx, args):
     if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
         try:
             if waited:  # it was approved once; the label may be gone since, as approval_withdrawn checks for a batch
-                unapproved = ctx.pc.HUMAN_LABEL not in _label_names(info)
+                unapproved = (ctx.pc.HUMAN_LABEL not in _label_names(info)
+                              or ctx.pc.human_signal(ctx.pr, state)[0] == "feedback")  # #922
             else:
                 unapproved = _needs_a_person(ctx, info) and not (
                     state.get("gate_at") and ctx.pc.human_signal(ctx.pr, state)[0] == "approved")
