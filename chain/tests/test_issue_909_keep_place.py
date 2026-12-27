@@ -57,6 +57,10 @@ class KeepPlace(unittest.TestCase):
         self.now += 900_001  # one heartbeat interval without a sign of life
         self.assertTrue(self.reserve(self.newcomer))
 
+    def test_a_job_at_one_full_heartbeat_interval_holds_no_place(self):
+        self.now += 900_000  # exactly one heartbeat interval without a sign of life
+        self.assertTrue(self.reserve(self.newcomer))
+
 
 if __name__ == "__main__":
     unittest.main()
