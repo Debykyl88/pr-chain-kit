@@ -722,5 +722,52 @@ def test_unreadable_quota_result_blocks_the_command(monkeypatch, tmp_path):
     assert "solo" in pc.model_limits()
 
 
+def test_stage_home_cleanup_error_does_not_mask_quota_result(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: home)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: (_ for _ in ()).throw(
+        PermissionError("stage home cleanup denied")))
+
+    def quota_attempt(_role, _model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+        return {"rc": 1, "secs": 1}
+
+    monkeypatch.setattr(pc, "_run_agent", quota_attempt)
+    with pytest.raises(pc.ModelLimit):
+        pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / "run", 811)
+    assert "solo" in pc.model_limits()
+
+
+def test_health_check_home_cleanup_error_keeps_pause(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    now = clock[0]
+    monkeypatch.setattr(pc, "limit_now", lambda: now)
+    pc.MODEL_LIMITS.write_text(json.dumps({
+        "solo": {"since": now - 600, "next_check": now, "until": now, "revision": 1},
+    }))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: home)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: (_ for _ in ()).throw(
+        PermissionError("health check HOME cleanup denied")))
+    monkeypatch.setattr(pc, "_run_agent", lambda *_args, **_kwargs: {"rc": 0})
+
+    with pytest.raises(pc.ModelLimit):
+        pc.model_limit_stop(pc.resolve_cmd("cmd:solo"), "review", 811, cwd=tmp_path)
+    assert pc.model_limits()["solo"]["next_check"] == now + 10 * 60
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
