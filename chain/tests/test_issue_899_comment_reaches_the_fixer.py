@@ -63,6 +63,10 @@ class CommentReachesTheFixerTest(unittest.TestCase):
                 self.assertEqual(self.dispatch({**WAITING, "status": status}, head="h1", only_main=True), "resume_seed_check")
                 self.assertIn("head h1", self.ctx.seed.read_text())
 
+    def test_a_non_main_head_move_does_not_lose_the_comment(self):
+        self.assertEqual(self.dispatch(WAITING, head="h1", only_main=False), "resume_seed_check")
+        self.assertIn(FIRST[1], self.ctx.seed.read_text())
+
     def test_a_comment_sent_with_a_withdrawn_approval_reaches_the_fixer(self):
         for status in ("LAND-STOPPED", "WAITING-CI"):
             with self.subTest(status=status):
