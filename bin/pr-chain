@@ -2031,13 +2031,14 @@ def _limit_message(outdir):
 
 def model_limit_probe(model, role, _cwd, pr):
     """Ask the command for one word in a disposable Git workspace; only a clean exit releases its pause."""
-    probe_root = WORK / "model-limit-checks"
-    probe_root.mkdir(parents=True, exist_ok=True)
-    probe_dir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
-    outdir = probe_dir / "output"
-    workspace = probe_dir / "workspace"
+    probe_dir = None
     home = None
     try:
+        probe_root = WORK / "model-limit-checks"
+        probe_root.mkdir(parents=True, exist_ok=True)
+        probe_dir = Path(tempfile.mkdtemp(prefix="check-", dir=probe_root))
+        outdir = probe_dir / "output"
+        workspace = probe_dir / "workspace"
         outdir.mkdir()
         workspace.mkdir()
         subprocess.run(["git", "-C", str(workspace), "init", "--quiet"], check=True, capture_output=True)
@@ -2057,7 +2058,8 @@ def model_limit_probe(model, role, _cwd, pr):
     finally:
         if home is not None:
             config.remove_stage_home(home)
-        shutil.rmtree(probe_dir, ignore_errors=True)
+        if probe_dir is not None:
+            shutil.rmtree(probe_dir, ignore_errors=True)
 
 
 def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True):
