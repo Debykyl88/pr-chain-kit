@@ -7099,6 +7099,28 @@ def batch_red(b, bad, rollup, live, rows):
         batch_settle_red(b, rows)
 
 
+def batch_overdue(b, rollup):
+    """(minutes the batch is past, "") when its unfinished checks are over time, else (None, note for the log).
+    A batch is slow only when no job has run for ci_wait_max_minutes; a running job holds it up to batch_ci_max_minutes."""
+    def epoch(stamp):
+        try:
+            return calendar.timegm(time.strptime(stamp or "", "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, OverflowError):
+            return 0
+
+    limit, most = LIM["ci_wait_max_minutes"], LIM["batch_ci_max_minutes"]
+    now, opened = time.time(), epoch(b["opened"])
+    if now - opened <= limit * 60:
+        return None, ""
+    if now - opened > most * 60:
+        return most, ""
+    running = sum(str(c.get("status") or "").upper() == "IN_PROGRESS" for c in rollup)
+    last = max([opened] + [epoch(c.get("completedAt")) for c in rollup])
+    if not running and now - last > limit * 60:
+        return limit, ""
+    return None, f"; past {limit} min, kept open because {running} job(s) run or one finished recently (at most {most} min)"
+
+
 def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     """Look at the open batch PR. Returns the state left behind and whether this lap may plan a new batch."""
     num = b["pr"]
@@ -7159,12 +7181,12 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
         return b, False
     unfinished = [c for c in kit.CHECKS if res.get(c) not in BATCH_PASS]
     if unfinished:
-        limit = LIM["ci_wait_max_minutes"]
-        if time.time() - calendar.timegm(time.strptime(b["opened"], "%Y-%m-%dT%H:%M:%SZ")) > limit * 60:
+        limit, most = batch_overdue(b, rollup)
+        if limit:
             why = f"checks did not finish in {limit} min ({', '.join(unfinished)})"
             after = batch_end(b, f"Closed: {why}; planning again.", rows, batch_strikes(b, why, skip))
             return (b if after is None else after), False
-        log(f"{'[dry] ' if DRY else ''}batch #{num}: waiting for its checks")
+        log(f"{'[dry] ' if DRY else ''}batch #{num}: waiting for its checks{most}")
         return b, False
     heads = {int(n): sha for n, sha in b["heads"].items()}
     sh("git", "-C", str(CHECKOUT), "fetch", "-q", "origin", b["branch"])

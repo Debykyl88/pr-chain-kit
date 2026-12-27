@@ -74,7 +74,11 @@
   },
   "ci_wait_max_minutes": {
    "value": 60,
-   "what": "minutes before a pre-review CI wait asks an operator to inspect it; batch waits use this as a timeout"
+   "what": "minutes before a pre-review CI wait asks an operator to inspect it; a batch is closed as slow when no job of its checks has run for this long"
+  },
+  "batch_ci_max_minutes": {
+   "value": 360,
+   "what": "minutes after a batch PR opens when it is closed as slow even while a job still runs"
   },
   "max_steps": {
    "value": 400,
