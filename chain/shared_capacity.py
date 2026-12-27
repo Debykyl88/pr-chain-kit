@@ -66,7 +66,8 @@ def reserve(authority, snapshot, *, max_focus, max_open_prs, open_pr_count, over
             rec = existing.record
             if rec.generation != entry["generation"] and not (
                     rec.lifecycle in ACTIVE
-                    and authority._utc_ms_clock() - rec.heartbeat_at_utc_ms < authority.heartbeat_interval_seconds * 1000):
+                    and 0 <= authority._utc_ms_clock() - rec.heartbeat_at_utc_ms
+                    < authority.heartbeat_interval_seconds * 1000):
                 continue  # taken up again, it keeps its place until its own check, at most one heartbeat interval long (#909)
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
