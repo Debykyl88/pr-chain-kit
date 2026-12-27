@@ -53,6 +53,10 @@ class Browser:
         pass
 
 
+class PlaywrightTimeout(Exception):
+    pass
+
+
 fake_browser = Browser()
 
 
@@ -69,9 +73,13 @@ class Playwright:
 
 sync_api = types.ModuleType("playwright.sync_api")
 sync_api.sync_playwright = Playwright
+sync_api.TimeoutError = PlaywrightTimeout
 playwright = types.ModuleType("playwright")
 playwright.sync_api = sync_api
 sys.modules.update({"playwright": playwright, "playwright.sync_api": sync_api})
+load_average = types.ModuleType("system_load")
+load_average.one_minute_load_per_core = lambda: 4.25
+sys.modules["system_load"] = load_average
 quality = types.ModuleType("screenshot_quality")
 quality_calls = {}
 
@@ -121,3 +129,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(captured) == 12, f"uncheckable screenshot was not re-shot once: {len(captured)} shots"
     retries = json.loads((Path(tmp) / "screenshot-retries.json").read_text())
     assert len(retries["unchecked"]) == 6 and not retries["blank"], retries
+
+original_goto = Page.goto
+
+
+def timed_out_goto(*_args, **_kwargs):
+    raise PlaywrightTimeout("page.goto timed out")
+
+
+Page.goto = timed_out_goto
+with tempfile.TemporaryDirectory() as timeout_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", timeout_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out navigation must still fail the screenshot command")
+    reports = list(Path(timeout_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the screenshot timeout was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "goto", attempt
+    assert attempt["load_per_core"] == 4.25, attempt
+Page.goto = original_goto
