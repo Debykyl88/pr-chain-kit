@@ -3366,8 +3366,16 @@ def missing_optional_check_reviews(verdict, attention):
     section = re.search(r"(?ims)^(?:Non-required checks|Optional check decisions):\s*\n(.*?)(?=^(?:Commands|Not read|Findings|Follow-up):|\Z)", verdict)
     lines = section.group(1).splitlines() if section else []
     missing = []
-    causes = ("caused by this pull request", "caused by this pr", "also red on the base", "red on the base too",
+    causes = ("caused by this pull request", "caused by this pr", "also red on the base for another reason",
               "unrelated")
+
+    def explained(line):
+        for cause in causes:
+            tail = line.partition(cause)[2]
+            if tail:
+                return len(tail.strip(" :—-").split()) >= 3
+        return False
+
     for item in attention:
         if item["state"] != "red":
             continue
@@ -3375,7 +3383,7 @@ def missing_optional_check_reviews(verdict, attention):
         rows = [line.casefold() for line in lines if expected in line.casefold()]
         if not rows:
             missing.append(item["name"])
-        elif not any(any(cause in line for cause in causes) for line in rows):
+        elif not any(explained(line) for line in rows):
             missing.append(item["name"])
     return missing
 
