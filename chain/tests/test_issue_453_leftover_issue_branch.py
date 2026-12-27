@@ -176,8 +176,8 @@ class IssueBranchPicker(unittest.TestCase):
 
         for branch in ("fix/issue-36échec", "fixéissue-36"):
             with self.subTest(branch=branch):
-                def sh(*args, **_kwargs):
-                    output = f"{sha}\trefs/heads/{branch}\n" if "ls-remote" in args else ""
+                def sh(*args, _branch=branch, **_kwargs):
+                    output = f"{sha}\trefs/heads/{_branch}\n" if "ls-remote" in args else ""
                     return SimpleNamespace(stdout=output, returncode=0)
 
                 def commit_read(*_args):
