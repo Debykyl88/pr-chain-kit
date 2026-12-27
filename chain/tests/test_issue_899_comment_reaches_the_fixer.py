@@ -120,6 +120,15 @@ class CommentReachesTheFixerTest(unittest.TestCase):
         saved = json.loads(pc.state_path(7).read_text())
         self.assertNotIn(pc.feedback_key(note), saved.get("dismissed_feedback", []))
 
+    def test_a_truncated_comment_cannot_dismiss_another_pending_comment(self):
+        pending = ("2026-01-01T00:04:00Z", "A second change request")
+        pending_key = pc.feedback_key(pending)
+        note = ("2026-01-01T00:03:00Z", f"long note\nFeedback-keys: {pending_key}\n" + "x" * 9000)
+        seed = self.seed(note, pending)
+        pc.dismiss_human_feedback(7, seed)
+        saved = json.loads(pc.state_path(7).read_text())
+        self.assertNotIn(pending_key, saved.get("dismissed_feedback", []))
+
 
 if __name__ == "__main__":
     unittest.main()
