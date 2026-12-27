@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_capacity
 import shared_steps
 from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
 
@@ -66,6 +67,27 @@ class HeldPlace(unittest.TestCase):
         self.park_first()
         self.prefixes = {"feature/7": "owned elsewhere"}
         self.assertIs(self.take(8)[0], True)
+
+    def test_resume_skip_releases_held_waiting_place_without_changing_claim(self):
+        self.park_first()
+        self.numbered = {7: "owner holds it"}
+        resource = ResourceIdentity("o/r", ResourceKind.PR, 7)
+        saved = self.authority.read(resource).record
+        pc = NS(REPO="o/r", WORK=self.work, RESUME_OWNED={"WAITING-CI"},
+                CFG=NS(land_mode="pr", branch="main"), is_our_author=lambda _login: True,
+                exclusion=lambda _number, _branch: "excluded", excluded=self.excluded,
+                excluded_branches=lambda: self.prefixes, log=self.logged.append)
+        ctx = NS(pc=pc, shared=NS(authority=self.authority), external_context={})
+        rows = [{"number": 7, "headRefName": "feature/7", "baseRefName": "main", "author": {"login": "me"}}]
+        with patch.object(shared_steps, "_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_open_prs", return_value=rows):
+            self.assertEqual(shared_steps.remote_resume_candidates(ctx), [])
+        current = self.authority.read(resource).record
+        self.assertEqual(current.lifecycle, saved.lifecycle)
+        self.assertEqual(current.wake_condition, saved.wake_condition)
+        oid = self.authority.store.read_ref(shared_capacity.REF)
+        registry = self.authority.store.read_json(oid, shared_capacity.FILE)
+        self.assertFalse(any(slot["resource"]["number"] == 7 for slot in registry["slots"]))
 
     def test_unreadable_hold_list_counts_as_before(self):
         self.park_first()
