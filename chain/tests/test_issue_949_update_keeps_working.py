@@ -78,7 +78,7 @@ class UpdateKeepsWorking(unittest.TestCase):
         (root / "job.log").write_text("before\n")
         env = {**os.environ, "KIT_WORK": str(root / "work"), "PR_CHAIN_WT_ROOT": str(root / "wt"), "KIT_REPO": "org/app"}
         run = subprocess.run([sys.executable, "-B", str(root / "old.py"), str(root), str(root / "job.log")],
-                             capture_output=True, text=True, env=env, timeout=60)
+                             capture_output=True, text=True, env=env, timeout=60, check=False)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(json.loads(run.stdout.splitlines()[-1]), [["auto1"], None, 3, 7, "IDLE", False])
 
