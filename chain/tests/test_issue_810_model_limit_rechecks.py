@@ -127,6 +127,21 @@ def test_unavailable_command_schedules_another_check_without_starting_the_stage(
     assert pc.model_limits()["solo"]["next_check"] == clock[0] + 10 * 60
 
 
+def test_probe_directory_creation_error_keeps_stage_in_model_limit(monkeypatch):
+    agent_calls.clear()
+    pc.MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
+    write_pause(clock[0] - 600, clock[0])
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("cannot create disposable health-check directory")
+
+    monkeypatch.setattr(pc.tempfile, "mkdtemp", denied)
+    with pytest.raises(pc.ModelLimit):
+        start()
+    assert not agent_calls
+    assert pc.model_limits()["solo"]["next_check"] == clock[0] + 10 * 60
+
+
 def test_expired_pause_does_not_launch_health_check_after_daily_token_cap(monkeypatch):
     pc.MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
     write_pause(clock[0] - 600, clock[0])
