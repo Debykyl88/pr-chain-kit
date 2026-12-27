@@ -107,6 +107,13 @@ class BuildFolder(unittest.TestCase):
     def test_a_folder_that_git_does_not_ignore_stays_read_only(self):
         self.assertEqual(self.stage("ui", build_dirs=("web/src",))[1:3], ["source refused", "new source refused"])
 
+    def test_a_nested_build_folder_is_created_when_its_parent_is_missing(self):
+        git(self.work, "check-ignore", "-q", "--", "web/dist/deep/")
+        with patch.object(self.pc, "CFG", SimpleNamespace(ui_build_dirs=("web/dist/deep",), ui_frontend_dir="")):
+            folders = self.pc.ui_build_folders("ui", self.work)
+        self.assertEqual(folders, [self.work / "web/dist/deep"])
+        self.assertTrue((self.work / "web/dist/deep").is_dir())
+
     def test_a_link_out_of_the_folder_stays_read_only(self):
         outside = self.helper.root / "outside"
         outside.mkdir()
