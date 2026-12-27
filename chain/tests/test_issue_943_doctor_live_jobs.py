@@ -18,6 +18,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "chain"))
+import shared_activity  # noqa: E402  the repo module is not on pytest's import path
+
 loader = importlib.machinery.SourceFileLoader("issue943_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
@@ -69,8 +72,8 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         entry = self.work / "active-runs" / f"{kind}-{number}.json"
         entry.parent.mkdir(exist_ok=True)
         entry.write_text(json.dumps({"kind": kind, "number": number, "generation": "g", "started": time.time(), "node": "review",
-                                     "host": pc.shared_activity.host_session(), "pid": pid,
-                                     "process_start": pc.shared_activity.process_start(pid)}))
+                                     "host": shared_activity.host_session(), "pid": pid,
+                                     "process_start": shared_activity.process_start(pid)}))
         return entry
 
     def test_doctor_keeps_the_state_and_the_folder_of_a_running_job(self):
@@ -179,7 +182,7 @@ activity.clear()
             if not registered_before_remove[0]:
                 self.assertEqual(child.stdout.readline().strip(), "writing")
                 self.assertEqual(child.stdout.readline().strip(), "registered")
-            self.assertTrue(pc.job_elsewhere(PR))
+            self.assertTrue(any(run["kind"] == "pr" and run["number"] == PR for run in shared_activity.live_runs(self.work)))
             self.assertTrue(self.folder.exists() or not registered_before_remove[0],
                             "cleanup removed the folder after another process registered its live run")
         finally:
