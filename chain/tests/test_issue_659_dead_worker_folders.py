@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import signal
@@ -18,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from chain.shared_worker import (  # noqa: E402
+    _hold_folder,
     isolated_command,
 )
 
@@ -37,6 +39,120 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
     def worker(self):
         return isolated_command(["true"], self.workspace, backend="host")
+
+    def install_fake_docker(self, containers, *, hang=False):
+        home = self.base / "docker-home"
+        home.mkdir()
+        state_path = home / "containers.json"
+        state_path.write_text(json.dumps({"containers": containers, "hang": hang}), encoding="utf-8")
+        fake_bin = self.base / "fake-bin"
+        fake_bin.mkdir()
+        docker = fake_bin / "docker"
+        docker.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys, time\n"
+            "from pathlib import Path\n"
+            "state_path = Path.home() / 'containers.json'\n"
+            "state = json.loads(state_path.read_text(encoding='utf-8'))\n"
+            "args = sys.argv[1:]\n"
+            "if state.get('hang') and args == ['ps', '-aq']:\n"
+            "    time.sleep(30)\n"
+            "elif args == ['ps', '-aq']:\n"
+            "    print('\\n'.join(state['containers']))\n"
+            "elif len(args) == 4 and args[0] == 'inspect' and args[1] == '--format':\n"
+            "    print(json.dumps(state['containers'][args[3]]['mounts']))\n"
+            "elif len(args) == 3 and args[:2] == ['rm', '-f']:\n"
+            "    container = state['containers'].pop(args[2], None)\n"
+            "    if container is None:\n"
+            "        raise SystemExit(1)\n"
+            "    state_path.write_text(json.dumps(state), encoding='utf-8')\n"
+            "    print(args[2])\n"
+            "else:\n"
+            "    raise SystemExit(2)\n",
+            encoding="utf-8",
+        )
+        docker.chmod(0o755)
+        self.docker_state_path = state_path
+        patcher = patch.dict(os.environ, {
+            "HOME": str(home),
+            "PATH": os.pathsep.join((str(fake_bin), os.environ.get("PATH", ""))),
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_docker_state(self):
+        return json.loads(self.docker_state_path.read_text(encoding="utf-8"))
+
+    def write_fake_docker_state(self, state):
+        self.docker_state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_close_removes_only_containers_mounted_under_its_worker_root(self):
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        live_root = self.tmp / "pr-chain-worker-live"
+        live_root.mkdir()
+        live_lock = _hold_folder(live_root)
+        self.addCleanup(live_lock.close)
+        sibling = Path(f"{worker.root}-other")
+        state = self.fake_docker_state()
+        state["containers"] = {
+            "own": {"mounts": [{"Source": str(worker.root / "workspace")}]},
+            "live": {"mounts": [{"Source": str(live_root / "workspace")}]},
+            "unmounted": {"mounts": []},
+            "prefix-only": {"mounts": [{"Source": str(sibling / "workspace")}]},
+        }
+        self.write_fake_docker_state(state)
+
+        log = io.StringIO()
+        with patch("chain.shared_worker.sys.stderr", log):
+            worker.close()
+
+        remaining = self.fake_docker_state()["containers"]
+        self.assertEqual(set(remaining), {"live", "unmounted", "prefix-only"})
+        self.assertFalse(worker.root.exists())
+        self.assertEqual(len(log.getvalue().splitlines()), 1)
+        self.assertIn("own", log.getvalue())
+
+    def test_startup_sweep_removes_mounts_from_missing_roots_only(self):
+        stale_root = self.tmp / "pr-chain-worker-already-gone"
+        live_root = self.tmp / "pr-chain-worker-still-running"
+        live_root.mkdir()
+        live_lock = _hold_folder(live_root)
+        self.addCleanup(live_lock.close)
+        self.install_fake_docker({
+            "stale": {"mounts": [{"Source": str(stale_root / "workspace")}]},
+            "live": {"mounts": [{"Source": str(live_root / "workspace")}]},
+            "unmounted": {"mounts": []},
+        })
+
+        worker = self.worker()
+        self.addCleanup(worker.close)
+
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"live", "unmounted"})
+        self.assertTrue(live_root.is_dir())
+
+    def test_hung_docker_does_not_hold_worker_close_open(self):
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        state = self.fake_docker_state()
+        state["hang"] = True
+        self.write_fake_docker_state(state)
+        real_run = subprocess.run
+        calls = []
+
+        def run_with_short_timeout(*args, **kwargs):
+            calls.append(args[0])
+            self.assertIsNotNone(kwargs.get("timeout"))
+            kwargs["timeout"] = 0.05
+            return real_run(*args, **kwargs)
+
+        with patch("chain.shared_worker.subprocess.run", side_effect=run_with_short_timeout):
+            worker.close()
+
+        self.assertTrue(calls)
+        self.assertFalse(worker.root.exists())
 
     def test_00_killed_controller_root_is_removed(self):
         code = ("import sys; from chain.shared_worker import isolated_command; "
