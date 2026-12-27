@@ -5668,13 +5668,16 @@ def prepare_shared_human_seed(pr, st, notes):
         if sum(map(len, verdict([*chosen, note]))) > room:
             break
         chosen = [*chosen, note]
-    if len(chosen) < len(notes):
-        log(f"#{pr} {len(notes) - len(chosen)} more comments did not fit into this round")
     head, text = verdict(chosen)
     if len(text) > room - len(head):
+        chosen = []  # the first comment is only partially sent, so it cannot be marked answered
+        head, _ = verdict(chosen)
+        log(f"#{pr} {len(notes)} comments did not fit in full into this round")
         log(f"#{pr} the comment is too long for the fixer and was cut at the end")
         note = "\n\n(This comment was longer and is cut at the end.)"
         text = text[:room - len(head) - len(note)] + note
+    elif len(chosen) < len(notes):
+        log(f"#{pr} {len(notes) - len(chosen)} more comments did not fit into this round")
     seed = state_path(pr).parent / f"human-{int(time.time())}.md"
     seed.write_text(head + text + "\n")
     return seed
