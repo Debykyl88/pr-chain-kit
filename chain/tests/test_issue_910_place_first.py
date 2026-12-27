@@ -224,7 +224,11 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
                 _machine_park_wakes=lambda *_args: None,
             ):
                 self.assertEqual(shared_steps._wake_satisfied(self.ctx, selected, parked), (True, False))
-        self.assert_one_reason("non-object saved state")
+        self.assertEqual(len(self.logs), 1, self.logs)
+        self.assertEqual(
+            self.logs.pop(),
+            "#81 passed over: its saved work could not be read: saved state is not an object",
+        )
 
 
 if __name__ == "__main__":
