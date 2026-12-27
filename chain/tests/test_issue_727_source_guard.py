@@ -104,6 +104,16 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
 
+    def test_positional_timing_call_literals_are_reported(self):
+        cases = (
+            ("asyncio.wait_for(fetch(), 30)\n", (1, "wait_for=30")),
+            ("threading.Timer(45, callback)\n", (1, "Timer=45")),
+            ("asyncio.timeout(60)\n", (1, "timeout=60")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
     def test_container_controller_grace_uses_worker_stop_setting(self):
         tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
         assignment = next(node for node in ast.walk(tree)
