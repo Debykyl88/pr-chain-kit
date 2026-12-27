@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock
 from types import SimpleNamespace
@@ -29,6 +30,8 @@ loader = importlib.machinery.SourceFileLoader("prchain810rechecks", str(ROOT / "
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 REAL_MODEL_LIMIT_PROBE = pc.model_limit_probe
+chain_engine = importlib.import_module("chain_engine")
+chain_steps = importlib.import_module("chain_steps")
 shared_steps = importlib.import_module("shared_steps")
 
 board_loader = importlib.machinery.SourceFileLoader("board810rechecks", str(ROOT / "bin/pr-chain-board"))
@@ -414,6 +417,38 @@ def test_local_state_write_error_does_not_replace_model_limit(monkeypatch, tmp_p
     with pytest.raises(pc.ModelLimit):
         pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, work / "run", 811)
     assert "solo" in pc.model_limits()
+
+
+def test_shared_finish_keeps_model_limit_when_local_state_write_fails(monkeypatch):
+    class Authority:
+        def verify(self, *_args):
+            return True
+
+        def observe_staleness(self, *_args):
+            return None
+
+    owner = SimpleNamespace(kind="pr", number=921, generation="g", run_id="r", resource=object(),
+                            authority=Authority(), supervisor=None)
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("read-only")))
+    monkeypatch.setattr(pc, "log", lambda *_args: None)
+    monkeypatch.setattr(pc, "DRY", False)
+    monkeypatch.setattr(pc, "STOPFILE", pathlib.Path("/missing-model-limit-STOP"))
+    monkeypatch.setattr(pc, "cap_stop", lambda _pr: None)
+    monkeypatch.setattr(shared_steps, "before_node", lambda *_args: True)
+    monkeypatch.setattr(shared_steps, "_visibility", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(shared_steps, "_deactivate", lambda *_args: None)
+    monkeypatch.setitem(chain_steps.STEPS, "test_model_limit_finish", lambda *_args: (_ for _ in ()).throw(
+        pc.ModelLimit("model command is out of usage")))
+    ctx = SimpleNamespace(pc=pc, pr=921, a=None, limits={}, counts=defaultdict(int), why="", ended=None, node=None,
+                          shared=SimpleNamespace(owner=owner, issue_number=None), external_context={})
+    nodes = {"review": {"do": "test_model_limit_finish", "kind": "agent", "count": "rounds",
+                        "next": {"pass": "DONE"}}}
+    activity = SimpleNamespace(clear=lambda: None, update=lambda *_args: None)
+
+    result = chain_engine._run_nodes(ctx, None, "review", nodes, {"DONE": {"group": "done"}}, activity)
+
+    assert result == "MODEL-LIMIT", f"local state write failure changed the quota end state to {result}"
+    assert ctx.counts["rounds"] == 0
 
 
 def test_issue_build_preflight_uses_model_pause_retry_time(monkeypatch, tmp_path):
