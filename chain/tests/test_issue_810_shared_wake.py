@@ -100,6 +100,36 @@ class ModelLimitWake(unittest.TestCase):
         self.assertEqual(self.ctx.vp, verdict_path)
         self.assertEqual(self.ctx.counts["rounds"], 1)
 
+    def test_model_limit_checkpoint_keeps_stage_context(self):
+        work = self.root / "work"
+        pr_dir = work / "prs" / str(retry.PR)
+        review_dir = pr_dir / "r1-review"
+        review_dir.mkdir(parents=True)
+        verdict_path = review_dir / "verdict.md"
+        verdict_path.write_text("FAIL\n")
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(retry.json.dumps({
+            "status": "MODEL-LIMIT", "head": retry.OLD_HEAD, "limit_model": "solo",
+        }), encoding="utf-8")
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(WORK=work, state_path=lambda _number: self.state_path),
+            pr=retry.PR,
+            node="fix",
+            counts={"rounds": 1},
+            head=retry.OLD_HEAD,
+            first_head=retry.OLD_HEAD,
+            vp=verdict_path,
+            verdict="FAIL",
+            src="review",
+            shared=SimpleNamespace(owner=SimpleNamespace(kind="pr", number=retry.PR), issue_number=None),
+        )
+
+        checkpoint = retry.shared_steps._checkpoint_workflow_state(ctx)
+
+        self.assertEqual(checkpoint["node"], "fix")
+        self.assertEqual(checkpoint["stage_context"]["vp"], {"path": "r1-review/verdict.md"})
+        self.assertEqual(checkpoint["stage_context"]["verdict"], "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()
