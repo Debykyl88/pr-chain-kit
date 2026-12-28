@@ -3241,6 +3241,7 @@ CI_IP_RE = re.compile(r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])|"
                       r"(?<![0-9A-Fa-f:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[\w.-]+)?"
                       r"(?![0-9A-Fa-f:.])")
 CI_EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+CI_TEMP_PATH_RE = re.compile(r"(?<![\w:/.-])(?:/tmp|/var/tmp)/[^\s`'\"<>|;&,]+")
 
 
 def ci_sanitize_text(value):
@@ -3256,7 +3257,9 @@ def ci_sanitize_text(value):
         return "<private address>" if (address.is_private or address.is_loopback or address.is_link_local
                                        or address.is_reserved or address.is_unspecified) else raw
 
-    return scrub(CI_EMAIL_RE.sub("<private address>", CI_IP_RE.sub(redact_ip, text)))
+    text = CI_IP_RE.sub(redact_ip, text)
+    text = CI_EMAIL_RE.sub("<private address>", text)
+    return scrub(CI_TEMP_PATH_RE.sub("<local path>", text))
 
 
 def ci_public_text(value):
