@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -121,6 +122,60 @@ class ReleasedTexts(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "full disk"):
                 board.apply_config({"save_prompt": {"name": "fix.md", "text": text}})
         self.assertEqual(self.in_use("fix.md"), self.kit / "fix.md")
+
+    def test_a_failed_concurrent_save_keeps_the_successful_marker(self):
+        sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
+        prompts["review.md"] = self.kit / "review.md"
+        history = self.copies / ".history/review.md.20260101-000000"
+        checks = threading.Barrier(2)
+        second_replace, first_replace = threading.Event(), threading.Event()
+        original_exists, original_replace = Path.exists, os.replace
+        replace_count, lock = [0], threading.Lock()
+
+        def exists(path):
+            if path == history:
+                checks.wait(timeout=5)
+                return False
+            return original_exists(path)
+
+        def replace(src, dst):
+            with lock:
+                replace_count[0] += 1
+                index = replace_count[0]
+            if index == 1:
+                self.assertTrue(second_replace.wait(5))
+                result = original_replace(src, dst)
+                first_replace.set()
+                return result
+            second_replace.set()
+            self.assertTrue(first_replace.wait(5))
+            return original_replace(src, dst)
+
+        results = []
+
+        def save():
+            try:
+                results.append(board.apply_config({"save_prompt": {
+                    "name": "review.md", "text": (self.copies / "review.md").read_text()}}))
+            except OSError as exc:
+                results.append(exc)
+
+        with (patch.object(shared_config, "KIT_PROMPTS", self.kit), patch.object(config, "CFG_PATH", self.manifest),
+              patch.object(config, "SHARED_CONFIG", sections), patch.object(config, "SHARED_PROMPTS", prompts),
+              patch.object(board.time, "strftime", return_value="20260101-000000"),
+              patch.object(Path, "exists", exists), patch.object(board.os, "replace", replace)):
+            threads = [threading.Thread(target=save) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(sum(isinstance(result, tuple) and result[0] for result in results), 1)
+        self.assertEqual(sum(isinstance(result, OSError) for result in results), 1)
+        self.assertEqual(self.in_use("review.md"), self.copies / "review.md",
+                         "the failed request removed the successful save marker")
+        self.assertEqual(len(list((self.copies / ".history").glob("review.md.*"))), 1)
 
     def test_an_old_text_that_a_person_put_back_on_the_board_stays(self):
         old = (self.copies / "fix.md").read_text()
