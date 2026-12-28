@@ -130,6 +130,38 @@ class LookingPass(unittest.TestCase):
             self.assertIn(child.pid, working, f"a working pass must keep its thread: {working}")
             activity.clear()
 
+    def test_a_live_pass_with_an_unreadable_activity_directory_keeps_its_thread(self):
+        with tempfile.TemporaryDirectory(prefix="unreadable-activity-") as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            with patch.dict(os.environ, {"PR_CHAIN_CONFIG": fixture_config.path(), "KIT_WORK": str(work),
+                                         "PR_CHAIN_WT_ROOT": str(root / "wt"), "KIT_REPO": "org/app"}):
+                loader = importlib.machinery.SourceFileLoader("loop953_unreadable", str(ROOT / "bin/pr-chain-loop"))
+                loop = importlib.util.module_from_spec(importlib.util.spec_from_loader("loop953_unreadable", loader))
+                loader.exec_module(loop)
+            loop.WORK = work
+            activity = loop.shared_activity.Activity(work)
+            activity.update(types.SimpleNamespace(kind="pr", number=7, generation="unreadable"), "build")
+            marker_dir = work / "active-runs"
+            marker_dir.chmod(0)
+            original_glob = Path.glob
+
+            def hidden_unreadable_directory(path, pattern):
+                if path == marker_dir:
+                    return iter(())  # pathlib's glob can suppress a directory read error as an empty result.
+                return original_glob(path, pattern)
+
+            child = types.SimpleNamespace(pid=os.getpid())
+            try:
+                with patch.object(Path, "glob", hidden_unreadable_directory):
+                    looking, working = loop.resume_activity({"resume": (child, None, 0)})
+                self.assertNotIn(child.pid, looking, f"an unreadable live marker was treated as idle: {looking}")
+                self.assertIn(child.pid, working, f"an unreadable live marker must hold capacity: {working}")
+            finally:
+                marker_dir.chmod(0o700)
+                activity.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
