@@ -14,36 +14,45 @@ from recovery import process_start
 
 @contextmanager
 def run_lock(work, kind, number, *, allow_unlocked_read=False):
+    """Yield True when locked, False when activity is readable without the lock, or None when it cannot be inspected."""
     path = work / "active-runs"
     try:
         path.mkdir(exist_ok=True)
     except FileExistsError:
         if not path.is_dir():
-            yield
+            yield False
             return
     except OSError:
-        if (not allow_unlocked_read or not work.is_dir() or path.exists()
-                or not os.access(work, os.R_OK | os.X_OK)):
+        if not allow_unlocked_read:
             raise
-        yield
+        if not work.is_dir() or path.exists() or not os.access(work, os.R_OK | os.X_OK):
+            yield None
+            return
+        yield False
         return
     try:
         handle = (path / f".{kind}-{number}.lock").open("a")
     except OSError:
-        if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
+        if not allow_unlocked_read:
             raise
-        yield
+        if not os.access(path, os.R_OK | os.X_OK):
+            yield None
+            return
+        yield False
         return
     with handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX)
         except OSError:
-            if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
+            if not allow_unlocked_read:
                 raise
-            yield
+            if not os.access(path, os.R_OK | os.X_OK):
+                yield None
+                return
+            yield False
             return
         try:
-            yield
+            yield True
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 

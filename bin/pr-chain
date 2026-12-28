@@ -2683,10 +2683,14 @@ def pr_leftovers(pr):
 
 
 def job_elsewhere(pr):
-    """True while a job of another process on this computer works on this PR. Jobs register in active-runs/; `claims/<n>/pid`
-    has no writer any more, so every running job looked dead (#943). A process's own job does not count: it tidies up at its end."""
-    return any(run["kind"] == "pr" and run["number"] == int(pr) and run["pid"] != os.getpid()
-               for run in shared_activity.live_runs(WORK))
+    """Return True for another local job, False if none are visible, or None if activity cannot be inspected.
+    Jobs register in active-runs/; `claims/<n>/pid` has no writer any more, so every running job looked dead (#943).
+    A process's own job does not count: it tidies up at its end."""
+    try:
+        return any(run["kind"] == "pr" and run["number"] == int(pr) and run["pid"] != os.getpid()
+                   for run in shared_activity.live_runs(WORK))
+    except OSError:
+        return None
 
 
 def cleanup_pr(pr, force=False, quiet=False):
@@ -2698,24 +2702,24 @@ def cleanup_pr(pr, force=False, quiet=False):
         return 0
     if not WORK.is_dir():
         return 0
-    with shared_activity.run_lock(WORK, "pr", int(pr), allow_unlocked_read=True):
-        if job_elsewhere(pr):
+    with shared_activity.run_lock(WORK, "pr", int(pr), allow_unlocked_read=True) as readable:
+        if readable is None or job_elsewhere(pr) is not False:
             return 0  # a chain is working on it right now
         pdir = WORK / "prs" / str(pr)
         gone = 0
         for wt in list(pdir.glob("*/wt")) + list(WT_ROOT.glob(f"pr-{pr}-*")):  # */wt: worktrees made before 11-14, and `.old<ts>` orphans
-            if job_elsewhere(pr):
+            if job_elsewhere(pr) is not False:
                 return gone  # one began meanwhile, and the next folder can be its own
             if wt.exists():
                 drop_wt(wt, force=force, quiet=quiet)
                 gone += not wt.exists()
         for stack in pdir.glob("*/stack"):
-            if job_elsewhere(pr):
+            if job_elsewhere(pr) is not False:
                 return gone  # a job may have started after the last worktree check
             clean_stack(stack)
         stem = str(WT_ROOT).lstrip("/").replace("/", "-") + f"-pr-{pr}-"
         for f in CODE_INDEX.glob(stem + "*"):  # indexes of worktrees that were removed some other way
-            if job_elsewhere(pr):
+            if job_elsewhere(pr) is not False:
                 return gone
             try:
                 f.unlink()
@@ -5856,9 +5860,20 @@ def doctor():
             states[n] = "CLOSED"
             rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open", action="set to CLOSED"))
         elif s == "running":
-            if not job_elsewhere(n):
-                with shared_activity.run_lock(WORK, "pr", n, allow_unlocked_read=True):
-                    if not job_elsewhere(n):
+            active = job_elsewhere(n)
+            if active is None:
+                rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                continue
+            if not active:
+                with shared_activity.run_lock(WORK, "pr", n, allow_unlocked_read=True) as readable:
+                    if readable is None:
+                        rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                        continue
+                    active = job_elsewhere(n)
+                    if active is None:
+                        rows.append(dict(pr=n, kind="activity-unavailable", what="could not verify local active runs", action="left running"))
+                        continue
+                    if not active:
                         # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
                         # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
                         # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
