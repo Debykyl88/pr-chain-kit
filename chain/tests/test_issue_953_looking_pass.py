@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class LookingPass(unittest.TestCase):
     def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3,
                activity_write_failure=False, activity_unavailable=False, external_live_pass=False,
-               external_scan_unavailable=False):
+               external_scan_unavailable=False, external_activity_contract=True):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
@@ -72,8 +72,9 @@ class LookingPass(unittest.TestCase):
                 kind != "batch-step" for kind in started
             )
             loop.spawn_logged_current = spawn
+            contract = " --activity-contract=1" if external_activity_contract else ""
             process_list = types.SimpleNamespace(
-                stdout=("900 /usr/bin/python -B /kit/bin/pr-chain resume --repo org/app\n"
+                stdout=(f"900 /usr/bin/python -B /kit/bin/pr-chain resume{contract} --repo org/app\n"
                         if external_idle_pass or external_live_pass else "")
             )
             scan_patch = (patch.object(loop.subprocess, "run", side_effect=OSError("process list unavailable"))
@@ -105,6 +106,11 @@ class LookingPass(unittest.TestCase):
         started = self.starts(10, external_idle_pass=True)
         self.assertEqual(started.count("auto"), 3, started)
         self.assertEqual(started.count("resume"), 0, started)
+
+    def test_an_unverified_external_pass_keeps_capacity_when_its_marker_store_breaks(self):
+        started = self.starts(1, external_idle_pass=True, external_activity_contract=False, activity_write_failure=True)
+        self.assertEqual(started.count("auto"), 2, f"an unverified external pass keeps its thread: {started}")
+        self.assertEqual(started.count("resume"), 0, f"an unverified external pass blocks another pass: {started}")
 
     def test_a_live_pass_left_by_a_previous_loop_counts_towards_the_two_pass_limit(self):
         started = self.starts(4, external_live_pass=True)
