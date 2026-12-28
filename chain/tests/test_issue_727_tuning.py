@@ -163,25 +163,46 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 return False
         return include_zero or value != 0
 
-    def number_parts(node, *, include_zero=False, coerced_strings=False):
+    def number_parts(node, *, include_zero=False, coerced_strings=False, use_node=None, seen=None):
+        seen = set() if seen is None else seen
         if _number(node, include_zero=include_zero):
             yield node
             return
         if coerced_strings and numeric_string(node, include_zero=include_zero):
             yield node
             return
+        if isinstance(node, ast.Name) and use_node is not None:
+            if node.id not in seen:
+                for value, binding_node in assigned_values(node.id, use_node):
+                    yield from number_parts(
+                        value, include_zero=include_zero, coerced_strings=coerced_strings,
+                        use_node=binding_node, seen=seen | {node.id},
+                    )
+            return
         if isinstance(node, ast.Subscript):
-            yield from number_parts(node.value, include_zero=include_zero, coerced_strings=coerced_strings)
+            yield from number_parts(
+                node.value, include_zero=include_zero, coerced_strings=coerced_strings,
+                use_node=use_node, seen=seen,
+            )
             return
         if numeric_conversion(node):
-            yield from number_parts(node.args[0], include_zero=include_zero, coerced_strings=True)
+            yield from number_parts(
+                node.args[0], include_zero=include_zero, coerced_strings=True,
+                use_node=use_node, seen=seen,
+            )
             return
         if isinstance(node, ast.Call) and get_defaults(node):
             for default in get_defaults(node):
-                yield from number_parts(default, include_zero=include_zero, coerced_strings=coerced_strings)
+                yield from number_parts(
+                    default, include_zero=include_zero, coerced_strings=coerced_strings,
+                    use_node=use_node, seen=seen,
+                )
             return
         for child in ast.iter_child_nodes(node):
-            yield from number_parts(child, include_zero=include_zero, coerced_strings=coerced_strings)
+            yield from number_parts(
+                child, include_zero=include_zero, coerced_strings=coerced_strings,
+                use_node=use_node, seen=seen,
+            )
 
     def wrapped_number(node, *, include_zero=False):
         if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
@@ -193,8 +214,15 @@ def scan(source, *, include_context=False, scan_embedded=True):
         ))
 
     def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False,
-                       scan_arithmetic_factors=False, coerced_strings=False):
+                       scan_arithmetic_factors=False, coerced_strings=False, use_node=None, seen=None):
+        seen = set() if seen is None else seen
         coerced_strings = coerced_strings or scan_get_defaults
+        if isinstance(node, ast.Name) and use_node is not None:
+            yield from number_parts(
+                node, include_zero=include_zero, coerced_strings=coerced_strings,
+                use_node=use_node, seen=seen,
+            )
+            return
         if inside and _number(node, include_zero=include_zero):
             yield node
             return
@@ -225,9 +253,11 @@ def scan(source, *, include_context=False, scan_embedded=True):
             yield from fallback_parts(
                 child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults,
                 scan_arithmetic_factors=scan_arithmetic_factors, coerced_strings=coerced_strings,
+                use_node=use_node, seen=seen,
             )
 
-    def addends(node, *, include_zero=False, scan_get_defaults=False, scan_arithmetic_factors=False):
+    def addends(node, *, include_zero=False, scan_get_defaults=False, scan_arithmetic_factors=False,
+                use_node=None):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for operand in (node.left, node.right):
                 if _number(operand, include_zero=include_zero):
@@ -235,23 +265,27 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 else:
                     yield from addends(
                         operand, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
-                        scan_arithmetic_factors=scan_arithmetic_factors,
+                        scan_arithmetic_factors=scan_arithmetic_factors, use_node=use_node,
                     )
         else:
             yield from fallback_parts(
                 node, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
-                scan_arithmetic_factors=scan_arithmetic_factors,
+                scan_arithmetic_factors=scan_arithmetic_factors, use_node=use_node,
             )
 
-    def deadline_addends(node):
+    def deadline_addends(node, *, use_node=None):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for operand in (node.left, node.right):
                 if _number(operand):
                     yield operand
                 else:
-                    yield from deadline_addends(operand)
+                    yield from deadline_addends(
+                        operand, use_node=use_node if isinstance(operand, ast.Name) else None,
+                    )
         else:
-            yield from number_parts(node, coerced_strings=True)
+            yield from number_parts(
+                node, coerced_strings=True, use_node=use_node if isinstance(node, ast.Name) else None,
+            )
 
     def uses_clock(node):
         return any(
@@ -319,6 +353,129 @@ def scan(source, *, include_context=False, scan_embedded=True):
         return None
 
     assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+
+    scope_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+    def scope_chain(node):
+        current = parents.get(node) if isinstance(node, scope_types) else node
+        scopes = []
+        while current in parents:
+            current = parents[current]
+            if isinstance(current, scope_types):
+                scopes.append(current)
+        return scopes
+
+    def target_names(target):
+        if isinstance(target, ast.Name):
+            yield target.id
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                yield from target_names(item)
+
+    assignment_values = {}
+    for assignment in assignments:
+        value = assignment.value
+        if value is None:
+            continue
+        scope = next(iter(scope_chain(assignment)), None)
+        targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+        for target in targets:
+            for name in target_names(target):
+                assignment_values.setdefault((scope, name), []).append((assignment, value))
+
+    function_parameters = {}
+    for definition in ast.walk(tree):
+        if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        args = definition.args
+        positional = args.posonlyargs + args.args
+        names = {argument.arg for argument in positional + args.kwonlyargs}
+        if args.vararg:
+            names.add(args.vararg.arg)
+        if args.kwarg:
+            names.add(args.kwarg.arg)
+        function_parameters[definition] = names
+        pairs = list(zip(positional[len(positional) - len(args.defaults):], args.defaults))
+        pairs.extend(zip(args.kwonlyargs, args.kw_defaults))
+        for argument, default in pairs:
+            if default is not None:
+                assignment_values.setdefault((definition, argument.arg), []).append((definition, default))
+
+    def numeric_alias_expression(node):
+        if _number(node, include_zero=True) or numeric_string(node, include_zero=True) or isinstance(node, ast.Name):
+            return True
+        if isinstance(node, ast.UnaryOp):
+            return numeric_alias_expression(node.operand)
+        if isinstance(node, ast.BinOp):
+            return numeric_alias_expression(node.left) and numeric_alias_expression(node.right)
+        if isinstance(node, ast.BoolOp):
+            return all(numeric_alias_expression(value) for value in node.values)
+        if isinstance(node, ast.IfExp):
+            return numeric_alias_expression(node.body) and numeric_alias_expression(node.orelse)
+        if not isinstance(node, ast.Call):
+            return False
+        fn = getattr(node.func, "id", getattr(node.func, "attr", ""))
+        if fn == "get" or uses_clock(node):
+            return False
+        if fn in {"int", "float", "str"} and len(node.args) == 1 and not node.keywords:
+            return numeric_alias_expression(node.args[0])
+        values = [*node.args, *(keyword.value for keyword in node.keywords)]
+        return bool(values) and all(
+            isinstance(value, ast.Constant)
+            and (type(value.value) in (int, float) or numeric_string(value, include_zero=True))
+            for value in values
+        )
+
+    def already_scanned_binding(name, value):
+        return bool(NAME.search(name)) and any(
+            _number(child, include_zero=True) or numeric_string(child, include_zero=True)
+            for child in ast.walk(value)
+        )
+
+    def assigned_values(name, use_node):
+        scopes = scope_chain(use_node)
+        for depth, scope in enumerate(scopes):
+            if isinstance(scope, ast.ClassDef) and any(
+                isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+                for parent in scopes[:depth]
+            ):
+                continue
+            bindings = assignment_values.get((scope, name), ())
+            parameter = name in function_parameters.get(scope, ())
+            if bindings:
+                if depth == 0:
+                    eligible = tuple(
+                        (assignment, value) for assignment, value in bindings
+                        if assignment.lineno <= use_node.lineno
+                    )
+                else:
+                    eligible = tuple(bindings)
+                if eligible:
+                    latest_line = max(assignment.lineno for assignment, _ in eligible)
+                    eligible = tuple(
+                        (assignment, value) for assignment, value in eligible
+                        if assignment.lineno == latest_line and numeric_alias_expression(value)
+                        and not already_scanned_binding(name, value) and not uses_clock(value)
+                    )
+                    return [(value, assignment) for assignment, value in eligible]
+                return []
+            if parameter:
+                return []
+
+        bindings = assignment_values.get((None, name), ())
+        eligible = tuple(
+            (assignment, value) for assignment, value in bindings
+            if scopes or assignment.lineno <= use_node.lineno
+        )
+        if not eligible:
+            return []
+        latest_line = max(assignment.lineno for assignment, _ in eligible)
+        return [
+            (value, assignment) for assignment, value in eligible
+            if assignment.lineno == latest_line and numeric_alias_expression(value)
+            and not already_scanned_binding(name, value) and not uses_clock(value)
+        ]
+
     command_values = {}
     for assignment in assignments:
         targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
@@ -559,10 +716,13 @@ def scan(source, *, include_context=False, scan_embedded=True):
             for key, value in zip(node.keys, node.values):
                 if (isinstance(key, ast.Constant) and isinstance(key.value, str) and MAPPING_CONTEXT.search(key.value)
                         and value is not None):
-                    for number in number_parts(value, include_zero=True, coerced_strings=True):
+                    for number in number_parts(
+                        value, include_zero=True, coerced_strings=True,
+                        use_node=node if isinstance(value, ast.Name) else None,
+                    ):
                         hit(node, key.value, number)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and uses_clock(node):
-            for addend in deadline_addends(node):
+            for addend in deadline_addends(node, use_node=node):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
@@ -583,36 +743,55 @@ def scan(source, *, include_context=False, scan_embedded=True):
                     if _number(kw.value, include_zero=True):
                         hit(node, kw.arg, kw.value)
                     elif isinstance(kw.value, ast.Call) and tuning_kw:
-                        for value in number_parts(kw.value, include_zero=True, coerced_strings=True):
+                        for value in number_parts(
+                            kw.value, include_zero=True, coerced_strings=True,
+                            use_node=node if tuning_kw and numeric_alias_expression(kw.value) else None,
+                        ):
                             hit(node, kw.arg, value)
                     else:
                         for value in fallback_parts(
                             kw.value, include_zero=True, scan_get_defaults=tuning_kw,
                             scan_arithmetic_factors=tuning_kw,
+                            use_node=node if tuning_kw and numeric_alias_expression(kw.value) else None,
                         ):
                             hit(node, kw.arg, value)
             if fn in CALLS and node.args:
                 if _number(node.args[0]):
                     hit(node, fn, node.args[0])
                 elif not text_join:
-                    for value in number_parts(node.args[0], coerced_strings=True):
+                    for value in number_parts(
+                        node.args[0], coerced_strings=True,
+                        use_node=node if numeric_alias_expression(node.args[0]) else None,
+                    ):
                         hit(node, fn, value)
                 for index, parameter in enumerate(positional_parameters(node.func)[1:len(node.args)], start=1):
                     if TUNING_CONTEXT.search(parameter):
-                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                        for value in number_parts(
+                            node.args[index], include_zero=True, coerced_strings=True,
+                            use_node=node if numeric_alias_expression(node.args[index]) else None,
+                        ):
                             hit(node, parameter, value)
             elif POSITIONAL_TIME_CALL.search(fn) or positional_cap_call:
                 for arg in node.args:
-                    for value in number_parts(arg, include_zero=True, coerced_strings=True):
+                    for value in number_parts(
+                        arg, include_zero=True, coerced_strings=True,
+                        use_node=node if numeric_alias_expression(arg) else None,
+                    ):
                         hit(node, fn, value)
             elif fn not in CALLS:
                 for index, parameter in enumerate(positional_parameters(node.func)[:len(node.args)]):
                     if TUNING_CONTEXT.search(parameter):
-                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                        for value in number_parts(
+                            node.args[index], include_zero=True, coerced_strings=True,
+                            use_node=node if numeric_alias_expression(node.args[index]) else None,
+                        ):
                             hit(node, parameter, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
-                          else fallback_parts(node.args[-1], include_zero=True, scan_get_defaults=True))
+                          else fallback_parts(
+                              node.args[-1], include_zero=True, scan_get_defaults=True,
+                              use_node=node if numeric_alias_expression(node.args[-1]) else None,
+                          ))
                 for value in values:
                     if ast.unparse(value) not in ("1", "2"):
                         hit(node, "range", value)
