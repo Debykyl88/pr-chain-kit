@@ -172,6 +172,7 @@ TUNING = {
     "branch_update_poll_seconds": (5, 1, 60, "seconds", "gap between checks while GitHub updates a fork branch"),
     "github_budget_poll_seconds": (60, 1, 3600, "seconds", "gap between the loop's reads of the GitHub budget"),
     "container_start_wait_seconds": (8, 1, 3600, "seconds", "wait for the egress proxy container to be ready"),
+    "container_probe_timeout_seconds": (1, 1, 60, "seconds", "time limit for one socket check while waiting for the egress proxy"),
     "land_timeout_seconds": (1500, 1, 86400, "seconds", "time limit for landing one pull request"),
     "term_shots_timeout_seconds": (1800, 1, 86400, "seconds", "time limit for terminal screenshots"),
     "ui_stack_timeout_seconds": (1200, 1, 86400, "seconds", "time limit for starting the UI stack"),

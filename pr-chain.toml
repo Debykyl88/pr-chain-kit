@@ -249,6 +249,7 @@ field_guide = ""
 # branch_update_poll_seconds = 5  # gap between checks while GitHub updates a fork branch
 # github_budget_poll_seconds = 60  # gap between the loop's reads of the GitHub budget
 # container_start_wait_seconds = 8  # wait for the egress proxy container to be ready
+# container_probe_timeout_seconds = 1  # time limit for one socket check while waiting for the egress proxy
 # land_timeout_seconds = 1500  # time limit for landing one pull request
 # term_shots_timeout_seconds = 1800  # time limit for terminal screenshots
 # ui_stack_timeout_seconds = 1200  # time limit for starting the UI stack

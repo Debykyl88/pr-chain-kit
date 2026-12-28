@@ -86,7 +86,7 @@ class DockerEgressNetwork:
 
     def _wait_ready(self):
         probe = [self.runtime, "exec", self.proxy, "python3", "-c",
-                 "import socket; s=socket.create_connection(('127.0.0.1', 3128), timeout=1); s.close()"]
+                 f"import socket; s=socket.create_connection(('127.0.0.1', 3128), timeout={config.tune('container_probe_timeout_seconds')}); s.close()"]
         deadline = time.monotonic() + config.tune("container_start_wait_seconds")
         while time.monotonic() < deadline:
             try:
