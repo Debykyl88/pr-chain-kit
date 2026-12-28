@@ -16,6 +16,47 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
+def release_held_ci_wait(authority, snapshot):
+    """Atomically release one held CI-waiting PR's place without changing its saved state."""
+    owner = snapshot.record
+    if owner.resource.kind != ResourceKind.PR:
+        return False
+    for _ in range(12):
+        before = authority.store.read_ref(REF)
+        if before is None:
+            return False
+        registry = authority.store.read_json(before, FILE)
+        if registry.get("repository") != owner.resource.repository or not isinstance(registry.get("slots"), list):
+            raise ValueError("invalid repository capacity registry")
+        current = authority.read(owner.resource)
+        if current is None or current.record.generation != owner.generation:
+            return False
+        record = current.record
+        if (record.lifecycle != ClaimLifecycle.WAITING or record.wake_condition != "status:WAITING-CI"
+                or record.pending_effect is not None):
+            return False
+        slots = []
+        found = False
+        for entry in registry["slots"]:
+            resource = ResourceIdentity.from_dict(entry["resource"])
+            if resource.repository != owner.resource.repository:
+                raise ValueError("foreign repository capacity reservation")
+            if resource == owner.resource and entry["generation"] == owner.generation:
+                found = True
+                continue
+            slots.append(entry)
+        if not found:
+            return False
+        registry["slots"] = slots
+        changed = authority.store.write_json(registry, FILE, parent_oid=before,
+                                             message="Release held CI-waiting PR capacity")
+        revision = authority.store.write_record(replace(record, operation_id="release-held:" + uuid4().hex),
+                                                current.oid)
+        if authority.store.compare_and_swap({REF: (before, changed), current.ref: (current.oid, revision)}):
+            return True
+    raise ClaimConflict("repository capacity changed repeatedly while releasing a held CI-waiting PR")
+
+
 def reserve(
     authority,
     snapshot,
@@ -25,6 +66,7 @@ def reserve(
     open_pr_count,
     open_pr_numbers=None,
     reconcile_pending=None,
+    held=None,
     report=None,
 ):
     """Atomically place the verified owner in the finite-capacity set.
@@ -34,6 +76,7 @@ def reserve(
     registered while their old heartbeats stop counting against capacity, so a
     returning owner can be counted again.
     Closed PR claims are released.
+    held(number) says a PR is on the hold list: while it only waits for CI no run may take it, so it takes no place (#923).
     A `report` dict receives what was counted, for the place log (#728).
     """
     owner = snapshot.record
@@ -56,6 +99,7 @@ def reserve(
         open_pr_count=open_pr_count,
         open_pr_numbers=open_pr_numbers,
         reconcile_pending=reconcile_pending,
+        on_hold_list=held,
         report=report,
     )
 
@@ -132,6 +176,7 @@ def _reserve(
     open_pr_count,
     open_pr_numbers=None,
     reconcile_pending=None,
+    on_hold_list=None,
     report=None,
 ):
     owner = snapshot.record
@@ -158,6 +203,7 @@ def _reserve(
         retained = []
         held = []
         why_held = {}
+        on_hold = []
         inherited = False
         registered_owner = False
         owner_key = (owner.resource.ref, owner.generation)
@@ -255,6 +301,10 @@ def _reserve(
                 continue
             ci_wait = (rec.lifecycle == ClaimLifecycle.WAITING and rec.wake_condition == "status:WAITING-CI"
                        and (type(open_prs) is int or resource.number in open_prs))
+            if (ci_wait and on_hold_list is not None and resource.kind == ResourceKind.PR and not rec.pending_effect
+                    and on_hold_list(resource.number)):
+                on_hold.append((resource.kind.value, resource.number))
+                continue
             active = rec.lifecycle in ACTIVE or ci_wait
             stale = rec.pending_effect is None and _heartbeat_is_stale(authority, rec)
             if active or rec.pending_effect is not None:
@@ -308,7 +358,7 @@ def _reserve(
         holders = [(resource.kind.value, resource.number, why_held[resource.ref])
                    for resource in (ResourceIdentity.from_dict(entry["resource"]) for entry in held)]
         if report is not None:
-            report.update(limit=max_focus, holders=holders, released=released, open_prs=count,
+            report.update(limit=max_focus, holders=holders, released=released, on_hold=on_hold, open_prs=count,
                           full=None if len(held) < max_focus else "all places are taken")
         if (not inherited or registered_owner) and (
             len(held) >= max_focus + allowance
