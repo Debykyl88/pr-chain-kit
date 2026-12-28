@@ -14,7 +14,7 @@ import chain_steps  # noqa: E402
 
 PR = 812
 FIRST, HEAD = "a" * 40, "b" * 40  # the head at the start of the run, and the one that just failed its review
-FAIL = dict(pr=PR, stage="verdict", kind="review", verdict="FAIL")
+FAIL = dict(pr=PR, stage="verdict", kind="review", verdict="FAIL", head=HEAD)
 AUDIT = dict(pr=PR, stage="audit", kind="gate", verdict="FAIL")
 PASS = dict(FAIL, verdict="PASS")
 REDESIGN = dict(pr=PR, stage="redesign", n=1, head="c" * 40, note="pushed")
