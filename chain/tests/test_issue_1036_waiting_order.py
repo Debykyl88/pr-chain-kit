@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +52,27 @@ class WaitingOrder(unittest.TestCase):
         self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T10:00:00"},
                     {"pr": 9, "stage": "agent", "ts": "2026-1-1T2:00:00"})
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
+
+    def test_fall_back_order_and_new_agent_timestamps_keep_absolute_time(self):
+        previous_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            self.record({"pr": 3, "stage": "agent", "ts": "2026-11-01T01:50:00"},
+                        {"pr": 9, "stage": "agent", "ts": "2026-11-01T01:10:00"})
+            self.assertEqual(self.order((9, "priority/p1", "BEHIND"), (3, "priority/p1", "BEHIND")), [3, 9])
+            self.record({"pr": 3, "stage": "agent", "ts": "2026-11-01T01:10:00-0500"},
+                        {"pr": 9, "stage": "agent", "ts": "2026-11-01T01:50:00-0400"})
+            self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
+            pc.ledger(stage="agent", pr=15)
+            logged = json.loads(self.ledger.read_text(encoding="utf-8").splitlines()[-1])
+            self.assertRegex(logged["ts"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}$")
+        finally:
+            if previous_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous_tz
+            time.tzset()
 
     def test_only_an_agent_counts_as_a_turn(self):
         self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T01:00:00"},
