@@ -118,9 +118,9 @@ class ReleasedTexts(unittest.TestCase):
         text = (self.kit / "fix.md").read_text() + "Saved line.\n"
         with (patch.object(config, "SHARED_CONFIG", sections), patch.object(config, "SHARED_PROMPTS", prompts),
               patch.object(config, "CFG_PATH", self.manifest), patch.object(board, "PROMPT_DIR", self.copies),
-              patch.object(board, "write_atomic", side_effect=OSError("simulated full disk"))):
-            with self.assertRaisesRegex(OSError, "full disk"):
-                board.apply_config({"save_prompt": {"name": "fix.md", "text": text}})
+              patch.object(board, "write_atomic", side_effect=OSError("simulated full disk")),
+              self.assertRaisesRegex(OSError, "full disk")):
+            board.apply_config({"save_prompt": {"name": "fix.md", "text": text}})
         self.assertEqual(self.in_use("fix.md"), self.kit / "fix.md")
 
     def test_a_failed_concurrent_save_keeps_the_successful_marker(self):
