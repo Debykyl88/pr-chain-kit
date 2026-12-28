@@ -100,6 +100,11 @@ class WaitingOrder(unittest.TestCase):
                     {"pr": 9, "stage": "agent", "ts": "2026-01-01T01:00:00"})
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [3, 9])
 
+    def test_invalid_timestamp_does_not_make_a_served_pr_look_unserved(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T01:00:00"},
+                    {"pr": 9, "stage": "agent", "ts": "not-a-time"})
+        self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [3, 9])
+
     def test_malformed_pr_key_uses_numeric_fallback(self):
         self.record({"pr": [1], "stage": "agent", "ts": "2026-01-01T00:00:00"})
         self.assertEqual(self.order((9, "priority/p1", "BEHIND"), (3, "priority/p1", "BEHIND")), [3, 9])
