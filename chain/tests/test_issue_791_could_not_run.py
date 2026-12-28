@@ -71,6 +71,14 @@ class CouldNotRun(unittest.TestCase):
                 self.assertEqual(self.build(checks + "## Not done\nnothing\n\nBLOCKED cannot reproduce")[1], [])
                 self.assertEqual(self.build(checks + "BLOCKED cannot reproduce")[1], [], "the ending itself is no attempt")
 
+    def test_could_not_run_is_not_a_reproduction_attempt(self):
+        report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_negative_result_after_a_real_attempt_still_counts(self):
+        report = "## Checks run\nNo failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
+        self.assertEqual(len(self.build(report)[1]), 1)
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
