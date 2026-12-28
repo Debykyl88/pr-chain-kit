@@ -80,6 +80,23 @@ class ReleasedTexts(unittest.TestCase):
         self.assertEqual((self.kit / "fix.md").read_text(), kit_text, "the release's file is never written")
         self.assertEqual(self.in_use("fix.md"), self.copies / "fix.md")
 
+    def test_an_old_text_saved_with_a_custom_copy_path_stays_selected(self):
+        prompts_file = self.copies.parent / "prompts.json"
+        data = json.loads(prompts_file.read_text())
+        data["templates"]["review"] = "custom/review.md"
+        prompts_file.write_text(json.dumps(data))
+        custom = self.copies.parent / "custom/review.md"
+        custom.parent.mkdir()
+        old = (self.copies / "review.md").read_text()
+        custom.write_text(old)
+        sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
+        prompts["review.md"] = self.kit / "review.md"
+        with (patch.object(config, "SHARED_CONFIG", sections), patch.object(config, "SHARED_PROMPTS", prompts),
+              patch.object(config, "CFG_PATH", self.manifest), patch.object(board, "PROMPT_DIR", self.copies)):
+            ok, message = board.apply_config({"save_prompt": {"name": "review.md", "text": old}})
+            self.assertTrue(ok, message)
+        self.assertEqual(self.in_use("review.md"), custom)
+
     def test_a_failed_save_does_not_pin_an_unedited_copy(self):
         sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
         prompts["fix.md"] = self.kit / "fix.md"
