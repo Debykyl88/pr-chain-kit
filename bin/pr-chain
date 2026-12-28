@@ -911,10 +911,11 @@ def last_agent_runs():
         ):
             continue
         try:
-            time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
+            parsed = time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
         except ValueError:
             continue
-        last[row["pr"]] = max(last.get(row["pr"], ""), row["ts"])
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%S", parsed)
+        last[row["pr"]] = max(last.get(row["pr"], ""), timestamp)
     return last
 
 
