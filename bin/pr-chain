@@ -5778,17 +5778,20 @@ def doctor():
             set_state(n, status="CLOSED", why=f"doctor: GitHub no longer lists the PR as open (state was {s})")
             states[n] = "CLOSED"
             rows.append(dict(pr=n, kind="stale-state", what=f"{s} while GitHub says not open", action="set to CLOSED"))
-        elif s == "running" and not job_elsewhere(n):
-            # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
-            # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
-            # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
-            back = status_before_run(n, st.get("started"))
-            back = back if back in RESUME_OWNED else None
-            set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
-                      if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
-            states[n] = back or "STOPPED"
-            rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it", action=f"set to {back or 'STOPPED'}"))
         elif s == "running":
+            if not job_elsewhere(n):
+                with shared_activity.run_lock(WORK, "pr", n, allow_unlocked_read=True):
+                    if not job_elsewhere(n):
+                        # A landing that died (tripwire, kill, crash) goes back to where `resume` finds it, so a human approval is not
+                        # lost (#1057, 11-14: approved, CI green, the landing's addendum passed, then a stop; STOPPED would have
+                        # sent it through the UI review and the human gate again). Any other dead run is free for the next run.
+                        back = status_before_run(n, st.get("started"))
+                        back = back if back in RESUME_OWNED else None
+                        set_state(n, status=back or "STOPPED", why=f"doctor: the chain process is gone; back to {back}, resume takes it up again"
+                                  if back else "doctor: the chain process is gone (killed or stopped); free for the next run")
+                        states[n] = back or "STOPPED"
+                        rows.append(dict(pr=n, kind="dead-chain", what="state said running but no chain process holds it", action=f"set to {back or 'STOPPED'}"))
+                        continue
             age = time.time() - max([f.stat().st_mtime for f in sp.parent.glob("r*")] or [sp.stat().st_mtime])
             if age > 45 * 60:
                 rows.append(dict(pr=n, kind="quiet-stage", what=f"no stage change for {int(age // 60)} min", action="watching"))
