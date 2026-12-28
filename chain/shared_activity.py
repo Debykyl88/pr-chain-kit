@@ -71,12 +71,16 @@ class Activity:
 
 def _live_runs(work, *, strict):
     host = host_session()
-    try:
-        paths = list((work / "active-runs").glob("*.json")) + list(work.glob("active-run-*.json"))
-    except (OSError, ValueError):
-        if strict:
-            raise
-        return
+    paths = []
+    for directory, prefix in ((work / "active-runs", ""), (work, "active-run-")):
+        try:
+            paths.extend(path for path in directory.iterdir()
+                         if path.name.endswith(".json") and (not prefix or path.name.startswith(prefix)))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            if strict:
+                raise
     for path in paths:
         try:
             record = json.loads(path.read_text())
