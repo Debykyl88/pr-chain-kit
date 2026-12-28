@@ -13,10 +13,17 @@ from recovery import process_start
 
 
 @contextmanager
-def run_lock(work, kind, number):
+def run_lock(work, kind, number, *, allow_unlocked_read=False):
     path = work / "active-runs"
-    path.mkdir(exist_ok=True)
-    with (path / f".{kind}-{number}.lock").open("a") as handle:
+    try:
+        path.mkdir(exist_ok=True)
+        handle = (path / f".{kind}-{number}.lock").open("a")
+    except PermissionError:
+        if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
+            raise
+        yield
+        return
+    with handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             yield

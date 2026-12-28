@@ -2677,7 +2677,7 @@ def cleanup_pr(pr, force=False, quiet=False):
         return 0
     if not WORK.is_dir():
         return 0
-    with shared_activity.run_lock(WORK, "pr", int(pr)):
+    with shared_activity.run_lock(WORK, "pr", int(pr), allow_unlocked_read=True):
         if job_elsewhere(pr):
             return 0  # a chain is working on it right now
         pdir = WORK / "prs" / str(pr)
