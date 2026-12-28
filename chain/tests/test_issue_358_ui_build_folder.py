@@ -211,6 +211,22 @@ class BlockedShot(unittest.TestCase):
                     opened = ("web/dist", str(build))
                     self.assertFalse(pc.shot_blocked_by_sandbox(finding, work, opened), linked_path.name)
 
+    def test_a_full_worktree_vite_cache_alias_is_recognized_when_opened(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work, packages = root / "worktree", root / "private-packages"
+            cache = packages / ".vite-temp"
+            cache.mkdir(parents=True)
+            (work / "web").mkdir(parents=True)
+            (work / "web/node_modules").symlink_to(packages, target_is_directory=True)
+            failed_path = work / "web/node_modules/.vite-temp/vite.config.ts"
+            finding = ("FAIL\nhead h0\nFindings:\n- P2 none: THE shot - cannot be produced "
+                       f"(EROFS: read-only file system, open '{failed_path}') - proof failed\n")
+            opened = ("web/node_modules/.vite-temp", str(cache))
+            with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=(), ui_frontend_dir="web")):
+                self.assertTrue(pc.shot_blocked_by_sandbox(finding, work, opened))
+
     def test_a_rejected_build_directory_does_not_count_as_chain_provided(self):
         pc = entry.SharedWorkerEntryTest.pc
         with tempfile.TemporaryDirectory() as temporary:
