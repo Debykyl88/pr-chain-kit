@@ -156,8 +156,8 @@ class LookingPass(unittest.TestCase):
             try:
                 with patch.object(Path, "glob", hidden_unreadable_directory):
                     looking, working = loop.resume_activity({"resume": (child, None, 0)})
-                self.assertNotIn(child.pid, looking, f"an unreadable live marker was treated as idle: {looking}")
                 self.assertIn(child.pid, working, f"an unreadable live marker must hold capacity: {working}")
+                self.assertIn(child.pid, looking, f"unknown activity must block another resume pass: {looking}")
             finally:
                 marker_dir.chmod(0o700)
                 activity.clear()
