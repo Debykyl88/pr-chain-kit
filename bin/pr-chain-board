@@ -551,7 +551,8 @@ def _apply_config(body):
         gone = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", old)) - set(re.findall(r"\{\{[A-Z_]+\}\}", text)))
         if gone:
             return False, "the chain fills these slots and they are missing now: " + ", ".join(gone)
-        hist = PROMPT_DIR / ".history"
+        f = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
+        hist = f.parent / ".history"
         hist.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         history = hist / f"{name}.{stamp}"
@@ -559,7 +560,6 @@ def _apply_config(body):
         while history.exists():
             history = hist / f"{name}.{stamp}-{suffix}"
             suffix += 1
-        f = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
         try:
             history.write_text(old)
             write_atomic(f, text if text.endswith("\n") else text + "\n")
@@ -567,7 +567,7 @@ def _apply_config(body):
             history.unlink(missing_ok=True)
             raise
         config.SHARED_PROMPTS[name] = f
-        return True, f"prompt saved: {name} (old copy in prompts/.history)"
+        return True, f"prompt saved: {name} (old copy saved under .history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
         name, cmd = c.get("name"), (c.get("cmd") or "").strip() if isinstance(c.get("cmd"), str) else c.get("cmd")
