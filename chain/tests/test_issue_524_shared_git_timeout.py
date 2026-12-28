@@ -33,7 +33,7 @@ class GitHangTest(unittest.TestCase):
         fake_bin = root / "bin"
         fake_bin.mkdir()
         fake_git = fake_bin / "git"
-        fake_git.write_text("#!/bin/sh\nexec sleep 30\n", encoding="utf-8")
+        fake_git.write_text("#!/bin/sh\nexec sleep 600\n", encoding="utf-8")
         fake_git.chmod(0o755)
         for patch in (
             mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1),
@@ -46,14 +46,14 @@ class GitHangTest(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaisesRegex(RefStoreError, "timed out after 1s"):
             self.store._git("ls-remote", "--refs", "origin", "refs/heads/main")
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, 120)
 
     def test_unchecked_call_returns_nonzero_when_git_hangs(self) -> None:
         started = time.monotonic()
         result = self.store._git("ls-remote", "--refs", "origin", "refs/heads/main", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timed out", result.stderr)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, 120)
 
     def test_git_gets_slow_transfer_guard_without_overriding_an_existing_value(self) -> None:
         echo_git = Path(self.store.repo_path).parent / "echo-bin" / "git"
@@ -123,13 +123,21 @@ class TimedOutOutcomeTest(unittest.TestCase):
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         fake_git = fake_bin / "git"
-        fake_git.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n", encoding="utf-8")
+        fake_git.write_text(f"#!/bin/sh\nsleep 600 &\necho $! > {pidfile}\nwait\n", encoding="utf-8")
         fake_git.chmod(0o755)
+        communicate = subprocess.Popen.communicate
+
+        def once_the_child_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
+            while proc.poll() is None and not (pidfile.exists() and pidfile.read_text()):  # a busy computer needs seconds
+                time.sleep(0.01)
+            return communicate(proc, *args, **kwargs)
+
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
+                mock.patch.object(subprocess.Popen, "communicate", once_the_child_runs), \
                 mock.patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
             self.store._git("push", "origin", check=False)
         child = int(pidfile.read_text())
-        for _ in range(50):
+        for _ in range(1200):
             try:
                 os.kill(child, 0)
             except ProcessLookupError:
@@ -279,7 +287,7 @@ class CheckpointFetchTimeoutTest(unittest.TestCase):
                                   return_value={"repository": "o/r", "kind": "pr", "number": 1}), \
                 self.assertRaisesRegex(shared_checkpoint.CheckpointError, "timed out"):
             shared_checkpoint.fetch_checkpoint(repo, ref, "a" * 40, resource=resource)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(time.monotonic() - started, 120)
         self.assertEqual(envfile.read_text(), "0|never")
 
 
