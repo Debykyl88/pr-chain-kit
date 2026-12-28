@@ -329,6 +329,21 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
         self.assertEqual(len(self.logs), 1, self.logs)
         self.assertIn("saved state is not an object", self.logs[0])
 
+    def test_resume_scan_logs_object_with_invalid_status_type(self):
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder) / "81" / "STATE.json"
+            save.parent.mkdir()
+            save.write_text('{"status": []}')
+            self.ctx.pc.pr_state_files = lambda: [save]
+            self.ctx.pc.state_path = lambda _number: save
+            self.ctx.pc.RESUME_OWNED = ("WAITING-CI",)
+
+            with mock.patch.object(shared_steps, "remote_resume_candidates", return_value=[]):
+                self.assertEqual(shared_steps._resume_candidates(self.ctx), [])
+
+        self.assertEqual(len(self.logs), 1, self.logs)
+        self.assertIn("saved status is not a string", self.logs[0])
+
     def test_resume_dispatch_logs_non_object_local_save(self):
         with tempfile.TemporaryDirectory() as folder:
             save = Path(folder) / "STATE.json"
