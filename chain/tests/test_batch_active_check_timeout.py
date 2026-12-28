@@ -1,5 +1,6 @@
 """A batch closes when any required active check exceeds its own run cap."""
 import atexit
+import importlib
 import importlib.machinery
 import importlib.util
 import os
@@ -11,7 +12,7 @@ import types
 
 root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "chain" / "tests"))
-import fixture_config  # noqa: E402
+fixture_config = importlib.import_module("fixture_config")
 
 scratch = tempfile.TemporaryDirectory(prefix="batch-active-timeout-")
 atexit.register(scratch.cleanup)
