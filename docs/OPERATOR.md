@@ -207,6 +207,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
+| `STOPPED` | the chain stopped; `why` names the cause. A stop caused by the STOP file stays parked | remove `STOP` from the work folder and run `pr-chain run <n> --land` for a STOP-file stop; for another cause, follow `why` |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
@@ -488,7 +489,7 @@ is missing from this page or the README.
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
-| | `drain_resume_minutes` | `20` | how long a waiting upgrade still starts new `resume` passes; `0` starts none |
+| | `drain_resume_minutes` | `20` | how long an upgrade that a person started, and that waits, still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
 | | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major, same-version (`1.2` to `1.2.0`) and unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
@@ -528,6 +529,10 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
   When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
+- When `[limits] max_open_prs` is reached for open PRs by configured chain authors, automatic selection skips new issues
+  and uses a free slot for an eligible PR. Open PRs by unrelated authors do not count toward this limit. Existing
+  issue-to-PR handoff retries remain eligible because they reuse an existing PR; the atomic reservation check still
+  enforces the limit when schedulers select at the same time.
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
@@ -549,6 +554,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- While `/prs` and `/issues` load, the top line says when the data on the screen was read from GitHub, for example “Showing
+  cached list from 5:03 PM while updating…”. Data from another day shows its date too.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
   in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
   To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
@@ -609,12 +616,13 @@ Even when `[updates] enabled = false`, managed loops and boards still perform ch
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
-- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain for
-  its repository, waits until that repository's in-flight chains finish (`active_chains == 0`), activates and validates
-  the release (rolling back automatically on validation failure), and restarts idle loops and boards onto the new version
-  while keeping existing `pr-chain.toml` intact. Other repositories sharing the installation keep running, and `resume`
-  and `batch-step` continue landing approved PRs while a drain waits. A `resume` pass ends between two PRs then, and no new
-  pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop activates and validates
+  the release at once (rolling back automatically on validation failure) and keeps the existing `pr-chain.toml` intact.
+  Every loop on the installation then restarts on the new version within one lap and takes its running jobs along: those
+  end on the release they began with, new ones use the new release. No work stops. An upgrade that a person starts drains
+  first: it waits until its repository's in-flight chains finish (`active_chains == 0`). Other repositories keep running,
+  and `resume` and `batch-step` continue landing approved PRs meanwhile. A `resume` pass ends between two PRs then, and no
+  new pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release

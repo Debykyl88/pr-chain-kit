@@ -16,6 +16,38 @@ FILE = "reservations.json"
 ACTIVE = {ClaimLifecycle.CLAIMED, ClaimLifecycle.WORKING, ClaimLifecycle.TRANSFERRING}
 
 
+def _holding(record, number, open_prs):
+    """Why a claim of the reserved generation still holds its place, or None."""
+    if record.lifecycle in ACTIVE:
+        return "being worked on"
+    if (record.lifecycle == ClaimLifecycle.WAITING and record.wake_condition == "status:WAITING-CI"
+            and (type(open_prs) is int or number in open_prs)):
+        return "waiting for CI checks"
+    return "an unconfirmed GitHub change is open" if record.pending_effect else None
+
+
+def open_pr_places_taken(authority, repository, *, max_open_prs, open_prs):
+    """Read-only: the open-PR places in use when a new issue would be refused one, else None (#898).
+
+    Choosing calls this so a slot does not claim an issue reserve() can only refuse.
+    reserve() stays the check that counts when two hosts choose at the same time.
+    """
+    if max_open_prs in (-1, inf):
+        return None
+    taken = len(open_prs)
+    before = authority.store.read_ref(REF)
+    if before:
+        for entry in authority.store.read_json(before, FILE)["slots"]:
+            resource = ResourceIdentity.from_dict(entry["resource"])
+            if resource.repository != repository or resource.kind != ResourceKind.ISSUE:
+                continue
+            existing = authority.read(resource)
+            if (existing is not None and existing.record.generation == entry["generation"]
+                    and _holding(existing.record, resource.number, open_prs)):
+                taken += 1
+    return taken if taken >= max_open_prs else None
+
+
 def release_held_ci_wait(authority, snapshot):
     """Atomically release one held CI-waiting PR's place without changing its saved state."""
     owner = snapshot.record
