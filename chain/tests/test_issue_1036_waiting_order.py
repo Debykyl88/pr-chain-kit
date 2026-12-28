@@ -74,6 +74,21 @@ class WaitingOrder(unittest.TestCase):
                 os.environ["TZ"] = previous_tz
             time.tzset()
 
+    def test_equal_wall_times_in_fall_back_hour_follow_ledger_order(self):
+        previous_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "America/New_York"
+            time.tzset()
+            self.record({"pr": 9, "stage": "agent", "ts": "2026-11-01T01:10:00"},
+                        {"pr": 3, "stage": "agent", "ts": "2026-11-01T01:10:00"})
+            self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
+        finally:
+            if previous_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous_tz
+            time.tzset()
+
     def test_only_an_agent_counts_as_a_turn(self):
         self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T01:00:00"},
                     {"pr": 9, "stage": "agent", "ts": "2026-01-01T02:00:00"},
