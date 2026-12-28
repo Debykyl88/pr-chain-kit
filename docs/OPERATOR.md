@@ -207,6 +207,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
+| `STOPPED` | the chain stopped; `why` names the cause. A stop caused by the STOP file stays parked | remove `STOP` from the work folder and run `pr-chain run <n> --land` for a STOP-file stop; for another cause, follow `why` |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
@@ -694,7 +695,8 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
   `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs that `pick`, `resume`, and batch landing skip, one per line as `<pr> <reason>` or
   `branch:<prefix> <reason>` to skip every PR whose head branch starts with that prefix. Resume logs the exclusion and
-  leaves the PR's waiting state unchanged.
+  leaves the PR's waiting state unchanged. A listed PR that only waits for its CI checks also
+  gives up its `prs_at_once` place, and asks for one again when the line is removed.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
 ### Recovering a stage after a controller crash
