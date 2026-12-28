@@ -221,6 +221,18 @@ class SourceGuard(unittest.TestCase):
         source = '''probe = ["python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), timeout=30)"]\n'''
         self.assertIn((1, "timeout=30"), scan(source))
 
+    def test_executable_timeout_arguments_are_reported(self):
+        cases = (
+            ('subprocess.run(["timeout", "30", "true"])\n', (1, "timeout=30")),
+            ('subprocess.run("timeout --signal=TERM 45s true", shell=True)\n', (1, "timeout=45s")),
+            ('subprocess.run(["curl", "--max-time", "60", "https://example.invalid"])\n',
+             (1, "max-time=60")),
+            ('subprocess.run(["sleep", "5"])\n', (1, "sleep=5")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
     def test_fixed_literal_allowance_does_not_move_to_an_unrelated_site(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
