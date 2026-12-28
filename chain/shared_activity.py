@@ -17,6 +17,11 @@ def run_lock(work, kind, number, *, allow_unlocked_read=False):
     path = work / "active-runs"
     try:
         path.mkdir(exist_ok=True)
+    except FileExistsError:
+        if not path.is_dir():
+            yield
+            return
+    try:
         handle = (path / f".{kind}-{number}.lock").open("a")
     except PermissionError:
         if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
