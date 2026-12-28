@@ -1836,7 +1836,44 @@ def shared_workspace_writable(role, profile, report_only):
     return profile is None or profile.get("permission_mode", "read-only") == "read-write"
 
 
-def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None):
+def ui_build_folders(role, workspace):
+    """The build folders ([ui] build_dirs) a UI reviewer may write in its read-only worktree, made if missing (#358).
+
+    Only ignored folders with no tracked files, plus Vite caches in the worker's private dependency copy, are writable.
+    """
+    if role != "ui":
+        return []
+    root, folders = Path(workspace).resolve(), []
+    names = list(CFG.ui_build_dirs)
+    frontend = getattr(CFG, "ui_frontend_dir", "")
+    if frontend:
+        names.extend(((Path(frontend) / "node_modules/.vite-temp").as_posix(),
+                      (Path(frontend) / "node_modules/.vite").as_posix()))
+    private_dependencies = (Path(WORK).resolve() / "frontend-deps" / "worker-copies").resolve()
+    for name in dict.fromkeys(names):
+        folder = root / name
+        cache_path = Path(name).parts[-2:] in (("node_modules", ".vite-temp"), ("node_modules", ".vite"))
+        if (cache_path and not folder.parent.is_dir()) or (folder.exists() and not folder.is_dir()):
+            continue
+        resolved = folder.resolve()
+        guard_name = name
+        if resolved != folder:
+            if (not cache_path or not resolved.is_relative_to(private_dependencies)
+                    or resolved.name not in (".vite-temp", ".vite") or resolved.parent.name != "node_modules"):
+                continue
+            folder = resolved
+            guard_name = str(Path(name).parent)  # git cannot inspect a path beneath a symlink
+        ignore_path = guard_name if guard_name != name else f"{name}/"
+        ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", ignore_path], capture_output=True)
+        tracked = subprocess.run(["git", "-C", str(root), "ls-files", "--", guard_name], capture_output=True)
+        if ignored.returncode or tracked.returncode or tracked.stdout:
+            continue
+        folder.mkdir(parents=True, exist_ok=True)  # create the mount target before the reviewer gets its read-only parent
+        folders.append(folder)
+    return folders
+
+
+def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace=None, build_folders=None):
     """Deny writes to the checkout and worktrees while leaving a reviewer's output folder writable."""
     if role not in READ_ONLY_AGENT_ROLES and profile is None:
         return cmd
@@ -1876,7 +1913,9 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
         for root in protected:
             if root.exists():
                 args += ["--ro-bind", str(root), str(root)]
-        for path in dict.fromkeys(writable):
+        build = ((ui_build_folders(role, stage_wt) if build_folders is None else build_folders)
+                 if role in READ_ONLY_AGENT_ROLES else [])
+        for path in dict.fromkeys([*writable, *build]):
             args += ["--bind", str(path), str(path)]
         if not profile.get("network", True):
             args.append("--unshare-net")
@@ -1906,11 +1945,14 @@ def readonly_agent_command(role, cmd, outdir, profile=None, home=None, workspace
     output = Path(outdir).resolve()
     if any(output == root or output in root.parents or root in output.parents for root in protected):
         raise RuntimeError(f"review output folder overlaps a protected source path: {output}")
+    build = ui_build_folders(role, stage_wt) if build_folders is None else build_folders
     if bwrap:  # the whole filesystem as it is, then each protected root again read-only (later binds win)
         ro = [a for root in protected if root.exists() for a in ("--ro-bind", str(root), str(root))]
-        return [bwrap, "--dev-bind", "/", "/", *ro, "--", *cmd]
+        rw = [a for folder in build for a in ("--bind", str(folder), str(folder))]
+        return [bwrap, "--dev-bind", "/", "/", *ro, *rw, "--", *cmd]
     rules = ["(version 1)", "(allow default)"]
     rules.extend(f"(deny file-write* (subpath {_sbpl_quote(root)}))" for root in protected)
+    rules.extend(f"(allow file-write* (subpath {_sbpl_quote(folder)}))" for folder in build)  # later rules win
     return [sandbox, "-p", "\n".join(rules), *cmd]
 
 
@@ -2076,6 +2118,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
     before = cfg_snapshot()
     sandbox = None
     empty_workspace = None
+    ui_writable_paths = ()
     active_before = shared_active_worker()
     active_changed = False
     try:
@@ -2113,6 +2156,7 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
 
         candidate = Path(cwd).expanduser().resolve()
         if role in READ_ONLY_AGENT_ROLES:
+            env = {**env, "npm_config_dry_run": "true"}  # `npm ci` would empty the linked packages, then fail (#358)
             stage_wt = wt_for(outdir)
             if stage_wt.is_dir() and _worker_git_root(stage_wt):
                 candidate = stage_wt.resolve()
@@ -2210,9 +2254,23 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         copied_brief.write_text(text, encoding="utf-8")
 
         if host_runner:
+            build_folders = None
+            if role == "ui":
+                build_folders = ui_build_folders(role, sandbox.workspace_root)
+                names = list(CFG.ui_build_dirs)
+                frontend = getattr(CFG, "ui_frontend_dir", "")
+                if frontend:
+                    names.extend(((Path(frontend) / "node_modules/.vite-temp").as_posix(),
+                                  (Path(frontend) / "node_modules/.vite").as_posix()))
+                root = Path(sandbox.workspace_root).resolve()
+                opened = {Path(path).resolve() for path in build_folders}
+                ui_writable_paths = tuple(dict.fromkeys(
+                    [name for name in names if (root / name).resolve() in opened]
+                    + [str(path) for path in build_folders]
+                ))
             sandbox.argv = readonly_agent_command(
                 role, sandbox.command, sandbox.copied_path(outdir), profile=profile,
-                home=home, workspace=sandbox.workspace_root,
+                home=home, workspace=sandbox.workspace_root, build_folders=build_folders,
             )
             sandbox.argv = bind_stage_tmp(sandbox.argv, sandbox.env)
 
@@ -2340,6 +2398,17 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
                 price_table = {}
             result.update(compute.estimate(CFG.compute_instance_type, secs, CFG.compute_storage_gb, price_table))
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **result)
+        if role == "ui" and host_runner:
+            result["_ui_writable_paths"] = ui_writable_paths
+            verdict_path = outdir / "ui-verdict.md"
+            result["_ui_sandbox_blocked"] = (
+                verdict_path.is_file()
+                and shot_blocked_by_sandbox(
+                    verdict_path.read_text(encoding="utf-8", errors="replace"),
+                    sandbox.workspace_root,
+                    ui_writable_paths,
+                )
+            )
         return result
     except WorkerIsolationError as exc:
         return _shared_agent_failure(role, model, pr, outdir, profile,
@@ -5536,7 +5605,7 @@ def ui_focus(pr, info, main, head, d):
         sw = next((e for e in envs if "SCENARIO" in e), "")
         out.append(f"- Browser proof this PR adds or changes: `{f}`. Scenarios new in this PR: {', '.join(names) or 'not detected, read the diff'}. "
                    f"Its switches: {', '.join(envs) or 'none'}.")
-        out.append("  Ready command, from the worktree's frontend folder (run `npm run build 2>&1 | tail -5` first when `dist/` is missing): "
+        out.append("  Ready command, from the worktree's frontend folder (run `npm run build 2>&1 | tail -5` first when `dist/index.html` is missing): "
                    f"`{'PLAYWRIGHT_BROWSERS_PATH=' + str(CFG.playwright_browsers) + ' ' if CFG.playwright_browsers else ''}HOME={SCRATCH_HOME} {' '.join(f'{k}={v}' for k, v in CFG.agent_env.items())} "
                    + (f"{sw}={','.join(names)} " if sw and names else "") + f"node tests/{pathlib_name(f)} {d}/proof 2>&1 | tail -30`")
     seen, old = set(), []
@@ -5597,6 +5666,90 @@ def retried_shots(shots):
     return {name for name in retried if isinstance(name, str)}
 
 
+def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
+    """True when a UI verdict's only finding is THE shot, lost because a write to a folder the chain provides was refused
+    (#358): a build folder or the installed packages. A proof that writes anywhere else is the pull request's to fix."""
+    findings = re.split(r"(?m)^(?:Earlier findings|Follow-up):", text.split("Findings:", 1)[-1])[0]
+    finding_bullets = [line for line in findings.splitlines() if line.startswith("- P")]
+    if len(finding_bullets) != 1 or "THE shot - cannot be produced" not in finding_bullets[0]:
+        return False
+    finding = findings[findings.find(finding_bullets[0]):]
+    worktree_path = Path(worktree) if worktree is not None else None
+    if worktree_path is None or not worktree_path.is_dir():
+        return False
+    if provided_paths is None:
+        provided_paths = [Path(name).as_posix() for name in CFG.ui_build_dirs]
+        frontend_dir = getattr(CFG, "ui_frontend_dir", "")
+        if frontend_dir:
+            provided_paths.extend(((Path(frontend_dir) / "node_modules/.vite-temp").as_posix(),
+                                   (Path(frontend_dir) / "node_modules/.vite").as_posix()))
+        root = worktree_path.resolve()
+        opened = {Path(path).resolve() for path in ui_build_folders("ui", root)}
+        provided_paths = [name for name in provided_paths if (root / name).resolve() in opened]
+        provided_paths.extend(str(path) for path in opened)
+    if not provided_paths:
+        return False
+    worktree_roots = {worktree_path, worktree_path.resolve()}
+    relative_names, absolute_roots = [], []
+    for name in provided_paths:
+        path = Path(name)
+        if path.is_absolute():
+            absolute_roots.append(path)
+            continue
+        relative_names.append(path)
+        for root in worktree_roots:
+            opened = root / path
+            absolute_roots.append(opened)
+    refusal_codes = re.findall(r"\b(?:EROFS|EACCES|EPERM)\b", finding)
+    target_matches = list(re.finditer(
+        r"\b(EROFS|EACCES|EPERM)\b[^`]*?\b(mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
+        finding,
+    ))
+    if len(refusal_codes) != 1 or len(target_matches) != 1:
+        return False
+    target_match = target_matches[0]
+    error_code, operation = target_match.group(1), target_match.group(2)
+    target = target_match.group(3) or target_match.group(4)
+    candidates = []
+    target_path = Path(target)
+    if target_path.is_absolute():
+        target_path = Path(os.path.abspath(target_path))
+        for root in absolute_roots:
+            root = Path(os.path.abspath(root))
+            if target_path.is_relative_to(root):
+                candidates.append((target_path, root))
+    else:
+        target = target.replace("\\", "/")
+        while target.startswith("./"):
+            target = target[2:]
+        parts = Path(target).parts
+        root = worktree_path.resolve()
+        for name in relative_names:
+            name_parts = name.parts
+            if parts[:len(name_parts)] == name_parts:
+                candidates.append((root.joinpath(*parts), root.joinpath(*name_parts)))
+    if not candidates:
+        return False
+    for candidate, opened in candidates:
+        try:
+            resolved, resolved_opened = candidate.resolve(strict=False), opened.resolve(strict=False)
+            if not resolved.is_relative_to(resolved_opened):
+                return False
+            if resolved.is_file() and resolved.stat().st_nlink > 1:
+                return False
+            if error_code in ("EACCES", "EPERM"):
+                writable = resolved if operation == "open" and resolved.exists() else resolved.parent
+                while not writable.exists() and writable != resolved_opened:
+                    writable = writable.parent
+                if not writable.is_relative_to(resolved_opened):
+                    return False
+                if not writable.stat().st_mode & 0o222 or not os.access(writable, os.W_OK):
+                    return False
+        except (OSError, RuntimeError):
+            return False
+    return True
+
+
 def ui_review(pr, rnd, head, a, extra=None):
     """A vision-capable reviewer drives a scratch stack built from the head and assumes the UI is wrong. (verdict, path, head)."""
     info = pr_info(pr)
@@ -5641,6 +5794,7 @@ def ui_review(pr, rnd, head, a, extra=None):
                why="UI review worktree is dirty or not at the pinned head")
         return None, vp, head
     reviewer_ran, dirty_after_agent, readonly_violation = False, False, False
+    ui_sandbox_blocked = False
     screenshot_failure = None
     try:
         (d / "pr.md").write_text(public_pr_body(info))
@@ -5673,6 +5827,8 @@ def ui_review(pr, rnd, head, a, extra=None):
             focus = f"## This PR, specifically\n- {info.get('title', '')} (the script could not build the details: {str(e)[:80]})"
         brief.write_text(brief.read_text().replace("<!--PR_FOCUS-->", focus))
         res = run_agent("ui", a.ui_model, brief, d, d, pr)
+        ui_sandbox_blocked = bool(res.pop("_ui_sandbox_blocked", False))
+        res.pop("_ui_writable_paths", None)
         reviewer_ran = True
         problems = screenshot_problems(shots)
         if problems:
@@ -5695,12 +5851,14 @@ def ui_review(pr, rnd, head, a, extra=None):
                 )
                 brief.write_text(brief.read_text() + retry_note)
                 res = run_agent("ui", a.ui_model, brief, d, d, pr)
+                ui_sandbox_blocked = bool(res.pop("_ui_sandbox_blocked", False))
+                res.pop("_ui_writable_paths", None)
                 current_names = {path.name for path in shots.glob("*.png")}
                 problems = {name: why for name, why in problems.items() if name not in current_names}
                 problems.update(screenshot_problems(shots))
                 if problems:
                     screenshot_failure = problems
-            if screenshot_failure:
+            if screenshot_failure and not ui_sandbox_blocked:
                 vp.write_text(
                     f"NO-VERDICT\nhead {head}\nThe screenshot harness still produced unacceptable "
                     f"screenshots after one retry: {describe_problems(screenshot_failure)}\n"
@@ -5723,14 +5881,16 @@ def ui_review(pr, rnd, head, a, extra=None):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
         return None, vp, head
+    verdict = parse_verdict(vp)
+    text = vp.read_text() if vp.exists() else ""
+    if (verdict is None and text.lstrip("`*# \n").upper().startswith("STACK-BROKEN")
+            or verdict == "FAIL" and ui_sandbox_blocked):
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
+        return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
     if screenshot_failure:
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
                unacceptable_screenshots=describe_problems(screenshot_failure), **res)
         return "NO-VERDICT", vp, head
-    verdict = parse_verdict(vp)
-    if verdict is None and vp.exists() and vp.read_text().lstrip("`*# \n").upper().startswith("STACK-BROKEN"):
-        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
-        return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
     if dirty_after_agent and verdict is None:
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
