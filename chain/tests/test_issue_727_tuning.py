@@ -107,6 +107,7 @@ MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|wind
 POSITIONAL_TIME_CALL = re.compile(r"(?:^|_)(?:timeout|timer|wait_for|call_later|delay|after|later)(?:_|$)", re.IGNORECASE)
 POSITIONAL_CAP_CALL = re.compile(r"pool|executor|semaphore|queue|barrier|limiter", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
+# Signatures of kit functions are read from their source so imported positional limits are checked too.
 PROJECT_PARAMETER_CACHE = {}
 
 
@@ -629,6 +630,7 @@ fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the 
 fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
 fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
 
+# Each fixed file/expression pair permits one use unless the original source needs more.
 FIXED_COUNTS = {
     ("bin/pr-chain", "compare=100"): 2,
     ("bin/pr-chain", "max=10"): 3,
