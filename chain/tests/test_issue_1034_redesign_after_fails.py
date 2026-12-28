@@ -58,7 +58,7 @@ class RedesignAfterFails(unittest.TestCase):
 
     def test_the_eighth_failed_review_or_audit_in_a_row_starts_the_redesign(self):
         self.assertEqual(self.after([FAIL] * 8), "redesign")
-        self.assertEqual(self.after([FAIL, AUDIT] * 4), "redesign")
+        self.assertEqual(self.after([FAIL, dict(AUDIT, stage="verdict")] * 4), "redesign")
 
     def test_the_seventh_goes_to_the_fixer(self):
         self.assertEqual(self.after([FAIL] * 7), "new")
