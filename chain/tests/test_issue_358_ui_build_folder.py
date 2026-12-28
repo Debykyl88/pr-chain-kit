@@ -375,11 +375,11 @@ class BlockedShot(unittest.TestCase):
         self.assertEqual(result[0], "FAIL")
 
     def test_a_path_that_the_reviewer_shortened_is_not_assumed_to_be_opened(self):
-        full = "ENOENT: no such file or directory, mkdir 'web/frontend/dist'"
+        full = "EROFS: read-only file system, mkdir 'web/frontend/dist'"
         for short in ("mkdir .../frontend/dist", "mkdir '\u2026/frontend/dist/assets'",
                       "open '.../frontend/node_modules/.vite-temp/vite.config.ts'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                full, f"ENOENT: no such file or directory, {short}")), short)
+                full, f"EROFS: read-only file system, {short}")), short)
 
     def test_a_missing_scenario_stays_a_finding(self):
         self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
