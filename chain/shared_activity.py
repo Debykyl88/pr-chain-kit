@@ -69,9 +69,14 @@ class Activity:
             self.record = record
 
 
-def live_runs(work):
+def _live_runs(work, *, strict):
     host = host_session()
-    paths = list((work / "active-runs").glob("*.json")) + list(work.glob("active-run-*.json"))
+    try:
+        paths = list((work / "active-runs").glob("*.json")) + list(work.glob("active-run-*.json"))
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return
     for path in paths:
         try:
             record = json.loads(path.read_text())
@@ -85,4 +90,42 @@ def live_runs(work):
                     and record["process_start"] == process_start(record["pid"])):
                 yield record
         except (OSError, ValueError):
+            if strict:
+                raise
             continue
+
+
+def live_runs(work):
+    yield from _live_runs(work, strict=False)
+
+
+def live_runs_strict(work):
+    """Yield verified runs or raise when marker storage cannot be read reliably."""
+    yield from _live_runs(work, strict=True)
+
+
+def activity_store_available(work):
+    """Whether at least one location used by Activity can publish and enumerate a marker."""
+    if work is None:
+        return False
+    marker = uuid.uuid4().hex
+    pid = os.getpid()
+    started = process_start(pid)
+    if not isinstance(started, str):
+        return False
+    record = {
+        "kind": "probe", "number": 1, "generation": marker, "started": time.time(), "host": host_session(),
+        "pid": pid, "process_start": started, "node": "probe",
+    }
+    for path in (work / "active-runs" / f"{marker}.json", work / f"active-run-{marker}.json"):
+        try:
+            path.parent.mkdir(exist_ok=True)
+            write_json_atomic(path, record)
+            if json.loads(path.read_text()) == record and path in path.parent.glob(path.name):
+                return True
+        except (OSError, ValueError):
+            pass
+        finally:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+    return False

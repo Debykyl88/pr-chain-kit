@@ -270,7 +270,7 @@ RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the s
 
 
 def resume_activity(running, scan_external=False):
-    """PIDs of resume passes that only look, and passes with a live run, including children of an earlier loop (#953)."""
+    """PIDs of idle and active resume passes; unknown activity counts as active and blocks another pass (#953)."""
     pids = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
     if scan_external:
         try:
@@ -288,8 +288,21 @@ def resume_activity(running, scan_external=False):
                 if repo is not None and repo.lower() != CONF.slug.lower():
                     continue
             pids.add(pid)
-    working = {run["pid"] for run in shared_activity.live_runs(WORK)}
-    return pids - working, pids & working
+    if not pids:
+        return set(), set()
+    try:
+        reader = getattr(shared_activity, "live_runs_strict", shared_activity.live_runs)
+        live = {run["pid"] for run in reader(WORK)}
+        working = pids & live
+        if not pids - live:
+            return set(), working
+        probe = getattr(shared_activity, "activity_store_available", None)
+        available = probe(WORK) if probe is not None else True
+    except (OSError, ValueError):
+        working, available = set(), False
+    unknown = pids - working if not available else set()
+    # Unknown PIDs appear in both sets: capacity counts them as working, and slot selection cannot mistake them for idle.
+    return pids - working, working | unknown
 
 
 def resume_slot(running, last_resume, now, backoff_of, looking=()):
@@ -488,14 +501,15 @@ def main():
             # available slot so its configured ordering applies before any PR is started, including at threads=1.
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
             # A resume child that works on a PR uses up the limit too, but one thread always stays for new work: a pass over
-            # every parked PR can last for hours (#719). One that only looks holds no thread (#953).
+            # every parked PR can last for hours (#719). A known look-only pass holds no thread (#953); unknown activity
+            # counts as working and also blocks a second pass until its marker state can be read.
             while time.time() >= next_auto:
                 # A resume can start working between auto launches; recount it before filling another slot.
                 local_chains = len(running) - int("batch-step" in running)
                 chain_count = chains_out()
                 looking, working = resume_activity(running, chain_count > local_chains)
                 resuming = len(working)
-                n_out = max(local_chains, chain_count) - len(looking)
+                n_out = max(local_chains, chain_count) - len(looking - working)
                 if n_out - resuming >= max(limit - resuming, 1):
                     break
                 if last_batch_step and time.time() - last_batch_step >= 170:

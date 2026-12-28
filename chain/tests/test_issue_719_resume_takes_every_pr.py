@@ -230,6 +230,7 @@ class LoopTurns(unittest.TestCase):
                 patch.object(loop, "ended", lambda *_: ""), patch.object(loop, "last_result", lambda *_: "READY"),
                 patch.object(loop, "built_nothing", lambda _: built_nothing),
                 patch.object(loop.shared_activity, "live_runs", lambda _work: iter([{"pid": child.pid} for child in live])),
+                patch.object(loop.shared_activity, "live_runs_strict", lambda _work: iter([{"pid": child.pid} for child in live])),
             ):
                 loop.main()
         self.assertLessEqual(peak[0], threads + 2)  # the two resume children, as before #719
