@@ -370,15 +370,31 @@ def ci_red(ctx, args):
     elif required_bad:
         ctx.head = red_head
     if required_bad and (foreign := pc.foreign_platform_ci_failures(required_bad)):
-        if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
-            ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
-            pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
-            return "platform_hold"
-        ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
-            ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign, main=getattr(ctx, "ci_main_sha", None)
-        ), "review replaced by red CI"
-        ctx.red_bad, ctx.foreign_ci = required_bad, foreign
-        return "dry" if _verdict(ctx) else "red"
+        lost_runner_checks = getattr(pc, "lost_runner_ci_failures", None)
+        lost_runner = lost_runner_checks(required_bad) if callable(lost_runner_checks) else []
+        if lost_runner:
+            rerun_why = "required CI rerun: self-hosted runner lost communication with the server: " + ", ".join(lost_runner)
+            pc.ci_rerun(ctx.pr, ctx.head, required_bad, why=rerun_why)
+            bad = pc.ci_red(ctx.pr, ctx.head)
+            required_bad = [check for check in bad if (check.get("name") or check.get("context")) in pc.CHECKS]
+            if not required_bad:
+                return "not_red"
+            foreign = pc.foreign_platform_ci_failures(required_bad)
+            if foreign and (lost_runner := lost_runner_checks(required_bad)):
+                ctx.why = ("required CI is still red after the self-hosted runner lost communication with the server: "
+                           + ", ".join(lost_runner))
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign, why=ctx.why)
+                return "platform_hold"
+        if required_bad and foreign:
+            if pc.foreign_ci_hold(ctx.pr, ctx.head, required_bad, foreign):
+                ctx.why = "required CI failed only on a platform this chain host does not run: " + ", ".join(foreign)
+                pc.ledger(pr=ctx.pr, stage="ci-platform-hold", head=ctx.head, jobs=foreign)
+                return "platform_hold"
+            ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
+                ctx.pr, _rnd(ctx), ctx.head, required_bad, foreign, main=getattr(ctx, "ci_main_sha", None)
+            ), "review replaced by red CI"
+            ctx.red_bad, ctx.foreign_ci = required_bad, foreign
+            return "dry" if _verdict(ctx) else "red"
     if required_bad and not pc.main_flake_rerun(ctx.pr, ctx.head, required_bad):  # a test main also fails is rerun once instead
         ctx.verdict, ctx.vp, ctx.src = "FAIL", pc.ci_findings(
             ctx.pr, _rnd(ctx), ctx.head, required_bad, main=getattr(ctx, "ci_main_sha", None)
@@ -812,11 +828,12 @@ def agent_ui_final(ctx, args):
 
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
-    pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
-    if getattr(getattr(ctx, "shared", None), "enabled", False) and ctx.dep and ctx.dep.needs_human and not ctx.approved:
-        return "human_gate"  # shared workflow never lets --no-human waive a dependency PR's human gate
-    if ((ctx.ui and not a.vision_ok) or (ctx.dep and ctx.dep.needs_human)) and not ctx.approved and not a.no_human:
+    needs_human = bool(ctx.dep and ctx.dep.needs_human)
+    waived = a.no_human and not (needs_human and getattr(getattr(ctx, "shared", None), "enabled", False))  # never for a dependency there
+    if ((ctx.ui and not a.vision_ok) or needs_human) and not ctx.approved and not waived:
+        pc.set_state(ctx.pr, head=ctx.head, why="")  # not READY yet: a run that stops before it has asked must ask again (#920)
         return "human_gate"
+    pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
     if not a.land:
         ctx.why = f"review PASS + audit PASS at {ctx.head[:8]}; rerun with --land to approve and merge"
         return "no_land"
