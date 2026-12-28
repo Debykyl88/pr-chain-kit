@@ -314,6 +314,71 @@ class EveryUnreadableThingLeavesAReason(unittest.TestCase):
             "#81 passed over: its saved work could not be read: saved state is not an object",
         )
 
+    def test_resume_scan_logs_non_object_local_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder) / "81" / "STATE.json"
+            save.parent.mkdir()
+            save.write_text("[]")
+            self.ctx.pc.pr_state_files = lambda: [save]
+            self.ctx.pc.state_path = lambda _number: save
+            self.ctx.pc.RESUME_OWNED = {"WAITING-CI"}
+
+            with mock.patch.object(shared_steps, "remote_resume_candidates", return_value=[]):
+                self.assertEqual(shared_steps._resume_candidates(self.ctx), [])
+
+        self.assertEqual(len(self.logs), 1, self.logs)
+        self.assertIn("saved state is not an object", self.logs[0])
+
+    def test_resume_dispatch_logs_non_object_local_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder) / "STATE.json"
+            save.write_text("[]")
+            self.ctx.pc.STOPFILE = SimpleNamespace(exists=lambda: False)
+            self.ctx.pc.state_path = lambda _number: save
+            self.ctx.pr = 81
+            self.ctx.external_entry = "resume"
+            self.ctx.shared = SimpleNamespace(
+                verified=True,
+                owner=SimpleNamespace(kind="pr"),
+                restored_state={},
+            )
+
+            result = shared_steps.shared_resume_dispatch(self.ctx, None)
+
+        self.assertEqual(result, "unknown")
+        self.assertEqual(len(self.logs), 1, self.logs)
+        self.assertIn("saved state is not an object", self.logs[0])
+
+    def test_preview_does_not_crash_on_non_object_local_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            save = Path(folder) / "81" / "STATE.json"
+            save.parent.mkdir()
+            save.write_text("[]")
+            row = {
+                "number": 81,
+                "labels": [{"name": "chain/needs-person"}],
+                "additions": 0,
+                "deletions": 0,
+                "files": [],
+            }
+            pc = SimpleNamespace(
+                log=self.logs.append,
+                NEEDS_PERSON_LABEL="chain/needs-person",
+                state_path=lambda _number: save,
+            )
+            with mock.patch.object(shared_steps.config, "SHARED_CONFIG", {}), mock.patch.multiple(
+                    shared_steps,
+                    _open_prs=lambda *_args, **_kwargs: [row],
+                    _open_issues=lambda *_args: [],
+                    _settings=lambda *_args: {"priority_order": []},
+                    _rank_open_prs=lambda *_args: None,
+                    _pr_is_candidate=lambda *_args: False,
+            ):
+                result = shared_steps.preview_prs(pc)
+
+        self.assertEqual(result[0]["owner"], "excluded by PR eligibility or saved workflow state")
+        self.assertTrue(self.logs)
+
 
 if __name__ == "__main__":
     unittest.main()
