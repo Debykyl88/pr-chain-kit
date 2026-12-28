@@ -141,8 +141,14 @@ def process_repo(pid):
 
 
 def chains_out():
-    """Live chain processes of this repo, this loop's or not (a chain an earlier loop started keeps running)."""
-    out = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False).stdout
+    """Live chain count, or None if the process list could not be read reliably."""
+    try:
+        result = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if getattr(result, "returncode", 0) != 0:
+        return None
+    out = result.stdout or ""
     count = 0
     for line in out.splitlines():
         fields = line.strip().split(None, 1)
@@ -433,7 +439,8 @@ def main():
             if time.time() - last_budget >= 60:  # the budgets for low water: one free GET /rate_limit a minute (#353)
                 last_budget = time.time()
                 poll_budget()
-            active_now = max(len(running), chains_out())
+            chain_count = chains_out()
+            active_now = max(len(running), chain_count if chain_count is not None else 1)
             if UPDATE_ROOT is not None:
                 try:
                     UPDATE_MODULE.register_loop(
@@ -485,7 +492,10 @@ def main():
             waited = time.time() - (draining.get("requested_at") or time.time()) if draining is not None else 0
             local_chains = len(running) - int("batch-step" in running)
             chain_count = chains_out()
-            looking, _working = resume_activity(running, chain_count > local_chains)
+            if chain_count is None:
+                looking, _working = {UNKNOWN_PID}, {UNKNOWN_PID}
+            else:
+                looking, _working = resume_activity(running, chain_count > local_chains)
             local_resumes = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
             external_resumes = (looking | _working) - local_resumes
             if last_resume == 0.0 and external_resumes:
@@ -520,6 +530,8 @@ def main():
                 # A resume can start working between auto launches; recount it before filling another slot.
                 local_chains = len(running) - int("batch-step" in running)
                 chain_count = chains_out()
+                if chain_count is None:
+                    break  # an incomplete process scan cannot release capacity for another job
                 looking, working = resume_activity(running, chain_count > local_chains)
                 resuming = len(working)
                 n_out = max(local_chains, chain_count) - len(looking - working)
@@ -538,12 +550,19 @@ def main():
                 p, pos = launched
                 running[slot] = [p, log, pos]
                 time.sleep(2)  # let the shared claim settle before another auto selection
-            others = max(0, chains_out() - (len(running) - int("batch-step" in running)))
-            if others and others != last_others:
-                say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
-            last_others = others
-            _reexec_if_selected(idle=not running and not others)
-            if running or others:
+            chain_count = chains_out()
+            others_unknown = chain_count is None
+            others = max(0, chain_count - (len(running) - int("batch-step" in running))) if chain_count is not None else 0
+            if others_unknown:
+                if last_others != -1:
+                    say("process scan unavailable; treating external activity as unknown")
+                last_others = -1
+            else:
+                if others and others != last_others:
+                    say(f"{others} chain(s) this loop did not start still out; they count against the {limit} thread(s)")
+                last_others = others
+            _reexec_if_selected(idle=not running and not others and not others_unknown)
+            if running or others or others_unknown:
                 wait = 10
             else:
                 say(f"no free PR; next look in {IDLE} s")
