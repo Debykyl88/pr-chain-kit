@@ -427,6 +427,99 @@ def test_lock_open_failure_still_stops_quota_limited_agent(monkeypatch, tmp_path
     assert not (work / "STOP").exists(), "only a person removes STOP, but the account comes back by itself"
 
 
+def test_failed_expired_primary_check_with_lock_error_uses_backup(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    limits_path = work / "model-limits.json"
+    lock_path = work / "locks" / "model-limits"
+    now = clock[0]
+    limits_path.write_text(json.dumps({
+        "solo": {"since": now - 600, "next_check": now, "until": now, "revision": 1},
+    }))
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: now)
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "model_limit_probe", lambda *_args: False)
+    monkeypatch.setattr(pc, "provider_for_model", lambda model: (
+        ("primary", {"fallbacks": ["backup"]}) if model.name == "solo" else ("backup", {})
+    ))
+    monkeypatch.setattr(pc, "configured_providers", lambda: {"backup": {"command": "cmd:backup"}})
+    monkeypatch.setattr(pc, "resolve_cmd", lambda command: SimpleNamespace(name=command.removeprefix("cmd:")))
+    starts = []
+
+    def attempt(_role, model, *_args, **_kwargs):
+        starts.append(model.name)
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    real_open = builtins.open
+
+    def deny_lock(path, *args, **kwargs):
+        if pathlib.Path(path) == lock_path:
+            raise PermissionError("model pause lock cannot be opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", deny_lock)
+
+    result = pc.run_agent("review", pc.resolve_cmd("cmd:solo"), "brief", tmp_path, tmp_path / "run", 811)
+
+    assert result["rc"] == 0
+    assert starts == ["backup"], f"the failed health check allowed the paused primary to start: {starts}"
+
+
+def test_failed_expired_fallback_check_skips_to_later_backup(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    limits_path = work / "model-limits.json"
+    lock_path = work / "locks" / "model-limits"
+    now = clock[0]
+    limits_path.write_text(json.dumps({
+        "paused": {"since": now - 600, "next_check": now, "until": now, "revision": 1},
+    }))
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "limit_now", lambda: now)
+    monkeypatch.setattr(pc, "set_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "model_limit_probe", lambda model, *_args: model.name != "paused")
+    providers = {
+        "primary": {"fallbacks": ["paused", "healthy"]},
+        "paused": {"fallbacks": []},
+        "healthy": {"fallbacks": []},
+    }
+    monkeypatch.setattr(pc, "provider_for_model", lambda model: (model.name, providers[model.name]))
+    monkeypatch.setattr(pc, "configured_providers", lambda: {
+        name: {"command": f"cmd:{name}"} for name in ("paused", "healthy")
+    })
+    monkeypatch.setattr(pc, "resolve_cmd", lambda command: SimpleNamespace(name=command.removeprefix("cmd:")))
+    starts = []
+
+    def attempt(_role, model, _brief, _cwd, outdir, _pr, *_args, **_kwargs):
+        starts.append(model.name)
+        if model.name == "primary":
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1}
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    real_open = builtins.open
+
+    def deny_lock(path, *args, **kwargs):
+        if pathlib.Path(path) == lock_path:
+            raise PermissionError("model pause lock cannot be opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", deny_lock)
+
+    result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", tmp_path, tmp_path / "run", 812)
+
+    assert result["rc"] == 0
+    assert starts == ["primary", "healthy"], f"the failed health check allowed a paused fallback to start: {starts}"
+
+
 def test_a_pause_that_cannot_be_saved_leaves_no_stop_file(monkeypatch, tmp_path):
     monkeypatch.setattr(pc, "MODEL_LIMITS", tmp_path / "model-limits.json")
     monkeypatch.setattr(pc, "STOPFILE", tmp_path / "STOP")
