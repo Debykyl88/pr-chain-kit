@@ -104,7 +104,7 @@ def _json_result(result, description):
     raw = getattr(result, "stdout", result)
     try:
         return json.loads(raw or "null")
-    except (TypeError, json.JSONDecodeError) as exc:
+    except (TypeError, ValueError) as exc:
         raise RuntimeError(f"GitHub returned invalid JSON for {description}") from exc
 
 
