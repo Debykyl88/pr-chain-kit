@@ -67,8 +67,8 @@ def test_quota_writer_blocks_new_start_while_existing_attempt_finishes(monkeypat
     real_start_lock = pc.model_start_lock
 
     @contextmanager
-    def watched_start_lock(model, *, exclusive=False):
-        with real_start_lock(model, exclusive=exclusive) as acquire_exclusive:
+    def watched_start_lock(model, *, exclusive=False, hold_intent=False):
+        with real_start_lock(model, exclusive=exclusive, hold_intent=hold_intent) as acquire_exclusive:
             def watched_upgrade():
                 if get_ident() == quota_thread[0]:
                     quota_writer_waiting.set()
