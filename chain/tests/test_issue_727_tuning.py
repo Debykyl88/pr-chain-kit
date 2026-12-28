@@ -1231,6 +1231,12 @@ FIXED_CONTEXTS = {
 
 
 class EveryNumberIsASetting(unittest.TestCase):
+    def test_context_hash_is_stable_for_expression_contexts(self):
+        self.assertEqual(
+            scan("def wait_for_result(timeout=1):\n    return timeout\n", include_context=True),
+            [(1, "wait_for_result(timeout)=1", "wait_for_result|07eb75a63da9")],
+        )
+
     def test_source_holds_no_hidden_number(self):
         found, used = [], Counter()
         expected = {
