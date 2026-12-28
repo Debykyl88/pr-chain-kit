@@ -3407,7 +3407,8 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         ancestor = sh("git", "-C", str(CHECKOUT), "merge-base", "--is-ancestor", head, retained_head)
         if ancestor.returncode == 0:
             p = sh("git", "-C", str(CHECKOUT), "push", "origin",
-                   f"{retained_ref}:refs/heads/{info['headRefName']}", timeout=300)
+                   f"{retained_ref}:refs/heads/{info['headRefName']}",
+                   timeout=config.tune("git_push_timeout_seconds"))
             if p.returncode:
                 return None, "push refused: " + p.stderr[-200:]
             sh("git", "-C", str(CHECKOUT), "update-ref", "-d", retained_ref)
