@@ -32,10 +32,12 @@ LOADING_GONE = r"""() => {
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
-        const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)/iu;
-        const shortLoadingStatus = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)[.!?]?$/iu.test(message) ||
-            /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s*(?:…|\.{3})(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/iu.test(message) ||
-            /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s+\(?\d{1,3}(?:\.\d+)?%\)?$/iu.test(message);
+        const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\p{L}\p{N}_-]+\s+){1,2}werden geladen)/iu;
+        const loadingWords = "(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\\p{L}\\p{N}_-]+\\s+){1,2}werden geladen)";
+        const loadingSubjects = "(?:folders?|files?|data|daten|carpetas?|archivos?|datos|pastas?|arquivos?|dossiers?|fichiers?|données|cartelle?|dati|ordner|dateien|inhalt|content|items?|results?|messages?|workspace|project|repository|repositories|records?)";
+        const shortLoadingStatus = new RegExp(`^${loadingWords}[.!?]?$`, "iu").test(message) ||
+            new RegExp(`^${loadingWords}(?:\\s+${loadingSubjects})?(?:…|\\.{3})(?:\\s+\\(?\\d{1,3}(?:\\.\\d+)?%?\\)?)?$`, "iu").test(message) ||
+            new RegExp(`^${loadingWords}(?:\\s+${loadingSubjects})?\\s+\\(?\\d{1,3}(?:\\.\\d+)?%?\\)?$`, "iu").test(message);
         const explicitLoadingStatus = loadingRoot.test(message) &&
             /(?:please\s+wait|while\s+we\s+(?:check|load)|this\s+(?:may|can)\s+take)\b/i.test(message);
         const loadingMessage = shortLoadingStatus || explicitLoadingStatus;
