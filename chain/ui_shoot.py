@@ -33,7 +33,9 @@ LOADING_GONE = r"""() => {
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
         const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)/iu;
-        const shortLoadingStatus = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s*(?:…|\.{3})?(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/iu.test(message);
+        const shortLoadingStatus = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)[.!?]?$/iu.test(message) ||
+            /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s*(?:…|\.{3})(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/iu.test(message) ||
+            /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s+\(?\d{1,3}(?:\.\d+)?%\)?$/iu.test(message);
         const explicitLoadingStatus = loadingRoot.test(message) &&
             /(?:please\s+wait|while\s+we\s+(?:check|load)|this\s+(?:may|can)\s+take)\b/i.test(message);
         const loadingMessage = shortLoadingStatus || explicitLoadingStatus;
