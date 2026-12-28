@@ -60,6 +60,8 @@ class Publisher:
             except github.Limited:
                 if kind == "stage-comment":  # one request, and a refused request was not carried out (#729)
                     self.authority.drop_effect(self.snapshot, operation_id)
+                elif details.get("action") == "run-cancel":  # nothing waits for it, so it is settled as refused (#1021)
+                    self.authority.finish_effect(self.snapshot, operation_id, {"returncode": 75, "stdout": ""})
                 raise
             except Exception as exc:
                 if reconcile is None:
