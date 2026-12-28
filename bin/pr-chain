@@ -300,6 +300,7 @@ _NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared 
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
+SHARED_BATCH_REPLAN = False        # the open batch has ended: read the claims again before the next batch is planned (#907)
 SHARED_BATCH_QUEUED = frozenset()  # numbers the current batch scan left alone: a resume pass takes them from the fix queue
 SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
 SHARED_OPERATION_CONTEXT = threading.local()
@@ -6589,6 +6590,9 @@ def _shared_batch_operation_id(action, *parts):
 
 
 def _shared_batch_step(a, run_chains=True):
+    """One batch lap that holds the claims of its members. Merging a batch takes minutes, so when the open batch ends, the
+    claims are read again before the next one is planned: what became ready meanwhile goes in too (#907)."""
+    global SHARED_BATCH_REPLAN
     if DRY:
         return _batch_step_body(a, run_chains=run_chains)
     authority = _shared_batch_authority()
@@ -6598,14 +6602,25 @@ def _shared_batch_step(a, run_chains=True):
         if discovered:
             b = discovered
             batch_opened(b)  # local cache rebuilt from the remote PR's validated marker
-    members = _shared_batch_open_members(authority, b, leave_queued=not run_chains)
-    if not members:
-        return _batch_step_body(a, run_chains=run_chains)
-    _shared_batch_activate(authority, members)
-    try:
-        return _batch_step_body(a, run_chains=run_chains)
-    finally:
-        _shared_batch_finish_claims()
+
+    def lap(batch):
+        members = _shared_batch_open_members(authority, batch, leave_queued=not run_chains)
+        if members:
+            _shared_batch_activate(authority, members)
+        try:
+            return _batch_step_body(a, run_chains=run_chains)
+        finally:
+            _shared_batch_finish_claims()
+
+    SHARED_BATCH_REPLAN = False
+    rows = lap(b)
+    if SHARED_BATCH_REPLAN:  # at most once: the second lap starts without an open batch
+        SHARED_BATCH_REPLAN = False
+        try:
+            rows += lap(json.loads(BATCH.read_text()))
+        except Exception as exc:  # noqa: BLE001 -- the ended batch is saved and its rows count; the next lap plans
+            log(f"the next batch is planned in the next lap: {' '.join(str(exc).split())[:200]}")
+    return rows
 
 
 def batch_ready():
@@ -7333,7 +7348,7 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a, run_chains=True):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. A normal resume may run queued chains after this
     step; the loop's dedicated batch turn leaves them queued so its lock never covers a long chain."""
-    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED, SHARED_BATCH_REPLAN
     verified, left_queued = SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
     SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = None, frozenset()
 
@@ -7411,9 +7426,8 @@ def _batch_step_body(a, run_chains=True):
                 after = json.loads(BATCH.read_text()) if BATCH.exists() else {}
                 if not after.get("pr") and not after.get("pending"):
                     b, plan_now = after, True
-            if not b.get("pr") and not b.get("pending"):
-                # The claim scan predates the time spent checking or landing this batch; the next lap refreshes it.
-                plan_now = False
+            if plan_now and verified is not None:  # the claims are older than that batch's end: _shared_batch_step reads them
+                SHARED_BATCH_REPLAN, plan_now, run_chains = True, False, False  # again and plans; chains wait in the queue
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}
