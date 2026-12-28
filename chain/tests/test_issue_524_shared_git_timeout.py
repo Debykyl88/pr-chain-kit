@@ -22,6 +22,13 @@ from chain import shared_authority
 from chain.shared_authority import GitPushRefStore, RefStoreError
 
 
+def _wait_for_child(proc: subprocess.Popen[str], pidfile: Path) -> None:
+    """Return when the fake git's child has written its number. A busy computer needs seconds for that, a hang takes 120."""
+    deadline = time.monotonic() + 120
+    while proc.poll() is None and time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text()):
+        time.sleep(0.01)
+
+
 class GitHangTest(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -128,8 +135,7 @@ class TimedOutOutcomeTest(unittest.TestCase):
         communicate = subprocess.Popen.communicate
 
         def once_the_child_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
-            while proc.poll() is None and not (pidfile.exists() and pidfile.read_text()):  # a busy computer needs seconds
-                time.sleep(0.01)
+            _wait_for_child(proc, pidfile)
             return communicate(proc, *args, **kwargs)
 
         with mock.patch.object(shared_authority, "GIT_TIMEOUT_SECONDS", 1), \
@@ -184,8 +190,7 @@ class GitProcessTreeTest(unittest.TestCase):
         communicate, started = subprocess.Popen.communicate, []
 
         def once_the_grandchild_runs(proc: subprocess.Popen[str], *args: object, **kwargs: object) -> object:
-            while proc.poll() is None and not (self.pidfile.exists() and self.pidfile.read_text()):
-                time.sleep(0.01)
+            _wait_for_child(proc, self.pidfile)
             started.append(time.monotonic())
             return communicate(proc, *args, **kwargs)
 
