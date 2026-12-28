@@ -3370,7 +3370,7 @@ def ci_check_log(check):
     if match.group(2):
         args.extend(("--job", match.group(2)))
     try:
-        result = sh(*args, "--log-failed", timeout=120)
+        result = sh(*args, "--log-failed", timeout=config.tune("gh_log_timeout_seconds"))
     except (RuntimeError, OSError):
         return "unavailable", []
     if result.returncode or not result.stdout:
