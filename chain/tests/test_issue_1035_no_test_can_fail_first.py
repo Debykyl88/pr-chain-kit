@@ -17,8 +17,10 @@ class NoTestCanFailFirst(unittest.TestCase):
         self.assertIn("No test can fail first (the defect is a weak test, or what it asserts holds today)? Build it", rule)
         self.assertIn("`## Checks run` says why", rule)
         self.assertIn("break the code it covers: the old test passes, yours fails", rule)
-        self.assertIn("restore code; commit only the test", rule)
-        self.assertIn("restore code; rerun the new test and record it passing", rule)
+        weak_test = rule[rule.index("For a weak test"):rule.index("For a value, text or default")]
+        self.assertIn("restore code", weak_test)
+        self.assertIn("rerun the new test and record it passing", weak_test)
+        self.assertIn("commit only the test in one commit", weak_test)
         self.assertIn("report and commit message name proof", rule)
         self.assertIn("record the test passing before and after", rule)
         self.assertIn("commit the value change with the test", rule)
