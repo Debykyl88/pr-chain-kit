@@ -122,6 +122,23 @@ def test_only_hot_timeout_attempts_turn_screenshot_only_fail_into_busy_no_verdic
     assert "computer busy" in path.read_text(encoding="utf-8").lower()
 
 
+def test_playwright_timeout_summary_turns_timeout_only_fail_into_busy_no_verdict(tmp_path):
+    chain = load_chain(tmp_path)
+    attempts = [{"status": "timeout", "operation": "goto", "load_per_core": 4.25}]
+    configure_review(
+        chain,
+        tmp_path,
+        "FAIL\nSummary: Page.goto: Timeout 30000ms exceeded; the page never loaded.\n",
+        attempts,
+    )
+    chain.one_minute_load_per_core = lambda: 1.0
+
+    verdict, path, _head = chain.ui_review(7, 1, HEAD, types.SimpleNamespace(ui_model="vision", no_post=True))
+
+    assert verdict == "COMPUTER-BUSY", f"timeout-only fail stayed {verdict}"
+    assert path.read_text(encoding="utf-8").startswith("NO-VERDICT\n")
+
+
 def test_real_ui_finding_stays_fail_when_timeout_evidence_is_present(tmp_path):
     chain = load_chain(tmp_path)
     attempts = [{"status": "timeout", "operation": "goto", "load_per_core": 4.25}]
