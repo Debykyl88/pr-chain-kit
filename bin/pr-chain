@@ -1921,6 +1921,10 @@ class AgentRunLimit(Exception):
     """An agent launch would exceed the PR-wide run limit."""
 
 
+class ModelStartPaused(Exception):
+    """The command became paused between stage selection and process launch."""
+
+
 class AgentStopped(BaseException):
     """A verified operator stop; preserve the active worktree."""
 
@@ -2035,8 +2039,20 @@ def _limit_message(outdir):
     return ""
 
 
+def _raise_model_limit(model, pr, until):
+    name = model_key(model)
+    if str(pr).isdigit():
+        try:
+            set_state(pr, limit_model=name)
+        except Exception as exc:  # noqa: BLE001 -- the shared model pause is already saved
+            log(f"#{pr} could not save the local model name for its pause ({type(exc).__name__})")
+    stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
+    stop.until = until
+    raise stop
+
+
 @contextmanager
-def model_start_lock(model, *, exclusive=False):
+def model_start_lock(model, *, exclusive=False, hold_intent=False):
     """Keep quota writers visible to new starts without holding the start gate for a run."""
     name = model_key(model)
     digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
@@ -2054,7 +2070,7 @@ def model_start_lock(model, *, exclusive=False):
         lk = open(path, "a")
         fcntl.flock(lk, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         locked_active = True
-        if not exclusive:
+        if not exclusive and not hold_intent:
             fcntl.flock(intent, fcntl.LOCK_UN)
             locked_intent = False
     except OSError as exc:
@@ -2228,14 +2244,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True,
         return pause_active
     if not pause_active:
         return False
-    if str(pr).isdigit():
-        try:
-            set_state(pr, limit_model=name)
-        except Exception as exc:  # noqa: BLE001 -- the shared model pause is already saved
-            log(f"#{pr} could not save the local model name for its pause ({type(exc).__name__})")
-    stop = ModelLimit(f"model command {name} is out of usage; the chain tries it again at {limit_clock(until)}")
-    stop.until = until
-    raise stop
+    _raise_model_limit(model, pr, until)
 
 
 def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
@@ -2248,7 +2257,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         raise AgentRunLimit(why)
     profile = config.profile_for_stage(role)
 
-    def one_attempt(selected, check_cap=False):
+    def one_attempt(selected, check_cap=False, start_guard=None):
         if check_cap and role != ESCALATE_ROLE:
             why = cap_stop(pr)
             if why:
@@ -2260,6 +2269,14 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 worker_options["worker_read_only_paths"] = worker_read_only_paths
             if worker_merge_head is not None:
                 worker_options["worker_merge_head"] = worker_merge_head
+            if start_guard is not None and _run_agent is not _native_run_agent:
+                release_start = start_guard()
+                release_start()
+                if profile:
+                    return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
+                return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
+            if start_guard is not None:
+                worker_options["start_guard"] = start_guard
             if profile:
                 return _run_agent(role, selected, brief, cwd, outdir, pr, home, profile, **worker_options)
             return _run_agent(role, selected, brief, cwd, outdir, pr, home, **worker_options)
@@ -2305,6 +2322,33 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         """Keep pause writes behind admitted runs while allowing those runs to overlap."""
         if DRY:
             return one_attempt(selected, check_cap=check_cap), False
+
+        def start_guard():
+            start_lock = model_start_lock(selected, hold_intent=True)
+            start_lock.__enter__()
+            try:
+                row = model_limits().get(model_key(selected))
+                next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
+                check_due = type(next_check) in (int, float) and next_check <= limit_now()
+                paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+                if not paused and model_limit_until(model_key(selected)):
+                    paused = True
+                if paused:
+                    raise ModelStartPaused()
+                if check_due and LIM["daily_token_cap"] != math.inf:
+                    check_daily_token_cap()
+            except BaseException as exc:
+                start_lock.__exit__(type(exc), exc, exc.__traceback__)
+                raise
+            released = [False]
+
+            def release_start():
+                if not released[0]:
+                    released[0] = True
+                    start_lock.__exit__(None, None, None)
+
+            return release_start
+
         with model_start_lock(selected) as acquire_exclusive:
             row = model_limits().get(model_key(selected))
             next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
@@ -2316,7 +2360,10 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 return None, True
             if check_due and LIM["daily_token_cap"] != math.inf:
                 check_daily_token_cap()
-            result = one_attempt(selected, check_cap=check_cap)
+            try:
+                result = one_attempt(selected, check_cap=check_cap, start_guard=start_guard)
+            except ModelStartPaused:
+                return None, True
             if isinstance(result, dict):
                 # Acquire a separate intent gate for result inspection and pause persistence.
                 # Active attempts do not hold it, so quota handling does not serialize their starts.
@@ -2383,8 +2430,9 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             if not DRY:
                 check_daily_token_cap()
             result = invoke(selected_model, initial_provider)
-    if isinstance(result, dict) and result.get("rc") and not DRY:  # no fallback took it: the account's limit, not this stage's failure (#810)
-        model_limit_stop(last_model, role, pr, outdir)
+    if isinstance(result, dict) and result.get("rc") and not DRY and _quota_output(outdir):
+        until = model_limit_until(model_key(last_model)) or limit_now() + LIM["model_limit_pause_minutes"] * 60
+        _raise_model_limit(last_model, pr, until)
     return result
 
 
@@ -2462,7 +2510,7 @@ def _shared_agent_failure(role, model, pr, outdir, profile, message, *, auth=Fal
 
 
 def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                      worker_read_only_paths=(), worker_merge_head=None):
+                      worker_read_only_paths=(), worker_merge_head=None, start_guard=None):
     from shared_worker import (WorkerIsolationError, current_runner_supported, isolated_command,
                                 start_container_worker)
 
@@ -2618,29 +2666,38 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
             # Hold the same lock used by checkpoint callbacks across spawn and
             # publication, so readers observe either the previous worker state
             # or the complete (private worktree, live PID) pair.
-            with SHARED_ACTIVE_LOCK:
-                if runner_type == "container":
-                    proc = start_container_worker(
-                        sandbox,
-                        runtime=container_runtime,
-                        image=container_template.image,
-                        size=container_template.size,
-                        tools=container_template.tools,
-                        network=worker_network,
-                        egress_allowlist=egress_allowlist,
-                        timeout=AGENT_TIMEOUT,
-                        stdout=out,
-                        stderr=err,
+            release_start = start_guard() if start_guard is not None else None
+            try:
+                with SHARED_ACTIVE_LOCK:
+                    try:
+                        if runner_type == "container":
+                            proc = start_container_worker(
+                                sandbox,
+                                runtime=container_runtime,
+                                image=container_template.image,
+                                size=container_template.size,
+                                tools=container_template.tools,
+                                network=worker_network,
+                                egress_allowlist=egress_allowlist,
+                                timeout=AGENT_TIMEOUT,
+                                stdout=out,
+                                stderr=err,
+                            )
+                        else:
+                            proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
+                                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                                    start_new_session=True, pass_fds=sandbox.pass_fds)
+                    finally:
+                        if release_start is not None:
+                            release_start()
+                    _set_shared_active_worker(
+                        sandbox.workspace_root if source_git_root is not None else None,
+                        proc.pid,
                     )
-                else:
-                    proc = subprocess.Popen(sandbox.argv, cwd=sandbox.cwd, env=sandbox.env,
-                                            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                            start_new_session=True, pass_fds=sandbox.pass_fds)
-                _set_shared_active_worker(
-                    sandbox.workspace_root if source_git_root is not None else None,
-                    proc.pid,
-                )
-                active_changed = True
+                    active_changed = True
+            finally:
+                if release_start is not None:
+                    release_start()
             try:
                 controller_wait_timeout = (
                     None if AGENT_TIMEOUT is None
@@ -2669,6 +2726,10 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if sandbox is not None:
             sandbox.close()
         return _shared_agent_failure(role, model, pr, outdir, profile, failure, auth=auth, executable=executable)
+    except ModelStartPaused:
+        if sandbox is not None:
+            sandbox.close()
+        raise
     except Exception as exc:
         if sandbox is not None:
             sandbox.close()
@@ -2756,7 +2817,7 @@ def kind_for_model(model):
 
 
 def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_read_only_paths=(),
-               worker_merge_head=None):
+               worker_merge_head=None, start_guard=None):
     kind, name = runner(model)
     outdir.mkdir(parents=True, exist_ok=True)
     nogh = outdir / "no-gh"
@@ -2768,7 +2829,8 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
     prompt = f"Read {brief} and follow it exactly."
     if not DRY:
         return _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, prompt,
-                                 worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head)
+                                 worker_read_only_paths=worker_read_only_paths, worker_merge_head=worker_merge_head,
+                                 start_guard=start_guard)
     cmd = agent_cmd(model, prompt, brief=brief)
     read_only = role in READ_ONLY_AGENT_ROLES
     if read_only or profile is not None:
@@ -2789,6 +2851,9 @@ def _run_agent(role, model, brief, cwd, outdir, pr, home, profile=None, worker_r
     if DRY:
         log(f"[dry] would run: {' '.join(shlex.quote(c) for c in cmd[:6])} ...")
         return dict(rc=0, secs=0, turns=None, cost=None, dry=True)
+
+
+_native_run_agent = _run_agent
 
 
 def result_tokens(result):
