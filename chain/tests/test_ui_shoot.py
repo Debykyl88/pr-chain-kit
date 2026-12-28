@@ -176,3 +176,29 @@ with tempfile.TemporaryDirectory() as timeout_tmp:
     assert attempt["status"] == "timeout" and attempt["operation"] == "goto", attempt
     assert attempt["load_per_core"] == 4.25, attempt
 Page.goto = original_goto
+
+original_evaluate = Page.evaluate
+
+
+def timed_out_overflow_evaluation(_self, script, *_args, **_kwargs):
+    if "scrollWidth" in script:
+        raise PlaywrightTimeout("overflow evaluation timed out")
+    return original_evaluate(_self, script)
+
+
+Page.evaluate = timed_out_overflow_evaluation
+fake_browser.pages.clear()
+with tempfile.TemporaryDirectory() as overflow_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", overflow_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out overflow check must still fail the screenshot command")
+    reports = list(Path(overflow_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the overflow timeout was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "evaluate", attempt
+    assert attempt["load_per_core"] == 4.25, attempt
+Page.evaluate = original_evaluate
