@@ -184,8 +184,8 @@ class Setting(unittest.TestCase):
 class BlockedShot(unittest.TestCase):
     """A shot that the sandbox made impossible is the chain's fault, not the pull request's."""
 
-    REFUSED = ("- P2 none: THE shot - cannot be produced (PR browser proof: build failed at `ENOENT: no such file or "
-               "directory, mkdir 'web/frontend/dist'`) - add a browser proof scenario")
+    REFUSED = ("- P2 none: THE shot - cannot be produced (PR browser proof: build failed at `EROFS: read-only file "
+               "system, mkdir 'web/frontend/dist'`) - add a browser proof scenario")
 
     @classmethod
     def setUpClass(cls):
@@ -212,8 +212,29 @@ class BlockedShot(unittest.TestCase):
     def test_a_refused_write_is_recognized(self):
         self.assertTrue(self.blocked(self.REFUSED))
         self.assertTrue(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'",
+                "EROFS: read-only file system, mkdir 'web/frontend/dist'",
             "EROFS: read-only file system, open 'web/frontend/node_modules/.vite-temp/vite.config.ts'")))
+
+    def test_a_permission_or_missing_file_inside_an_opened_folder_stays_a_finding(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary) / "worktree"
+            build = work / "web/frontend/dist"
+            build.mkdir(parents=True)
+            readonly = build / "assets.js"
+            readonly.write_text("stale")
+            readonly.chmod(0o444)
+            opened = ("web/frontend/dist", str(build))
+            errors = (
+                f"EACCES: permission denied, open '{readonly}'",
+                f"ENOENT: no such file or directory, open '{build / 'missing.js'}'",
+            )
+            with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
+                                                           ui_frontend_dir="web/frontend")):
+                for error in errors:
+                    finding = ("FAIL\nhead h0\nFindings:\n- P2 none: THE shot - cannot be produced "
+                               f"({error}) - proof failed\n")
+                    self.assertFalse(pc.shot_blocked_by_sandbox(finding, work, opened), error)
 
     def test_a_refusal_through_a_child_link_into_source_stays_a_finding(self):
         pc = entry.SharedWorkerEntryTest.pc
@@ -285,7 +306,7 @@ class BlockedShot(unittest.TestCase):
 
     def test_a_non_vite_package_write_stays_a_finding(self):
         finding = self.REFUSED.replace(
-            "ENOENT: no such file or directory, mkdir 'web/frontend/dist'",
+            "EROFS: read-only file system, mkdir 'web/frontend/dist'",
             "EROFS: read-only file system, open 'web/frontend/node_modules/kept/index.js'",
         )
         self.assertFalse(self.blocked(finding))
@@ -295,13 +316,13 @@ class BlockedShot(unittest.TestCase):
                       "EROFS: read-only file system, open '/work/web/frontend/tests/out.png'",
                       "ENOENT: no such file or directory, mkdir '/work/web/frontend/distance'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'", wrong)), wrong)
+                "EROFS: read-only file system, mkdir 'web/frontend/dist'", wrong)), wrong)
 
     def test_a_matching_basename_in_an_unrelated_folder_goes_to_the_fixer(self):
         for wrong in ("EROFS: read-only file system, open 'docs/dist/proof.png'",
                       "EROFS: read-only file system, open 'docs/node_modules/.vite-temp/vite.config.ts'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'", wrong)), wrong)
+                "EROFS: read-only file system, mkdir 'web/frontend/dist'", wrong)), wrong)
 
     def test_a_full_build_path_under_an_unrelated_parent_goes_to_the_fixer(self):
         wrong = self.REFUSED.replace(
