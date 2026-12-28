@@ -238,7 +238,7 @@ def test_model_limit_from_shared_worker_launch_gate_propagates(monkeypatch, tmp_
     monkeypatch.setattr(pc, "WORK", work)
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits)
     monkeypatch.setattr(pc, "CFG", SimpleNamespace(runner={"type": "host"}, supervised_controls=False,
-                                                    recover_runs=False, ui_frontend_dir=None))
+                                                    recover_runs=False, ui_frontend_dir=None, ui_build_dirs=()))
     monkeypatch.setattr(pc, "cfg_snapshot", lambda: {})
     monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
     monkeypatch.setattr(pc, "runner", lambda _model: ("cmd", "solo"))
