@@ -1,4 +1,5 @@
 """#1034: a pull request that keeps failing review gets the redesign after a number of failed reviews, not only of rests."""
+import importlib
 import json
 import pathlib
 import sys
@@ -9,15 +10,15 @@ import unittest
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import dependencies  # noqa: E402
-import chain_steps  # noqa: E402
+chain_steps = importlib.import_module("chain_steps")
+dependencies = importlib.import_module("dependencies")
 
 PR = 812
 FIRST, HEAD = "a" * 40, "b" * 40  # the head at the start of the run, and the one that just failed its review
-FAIL = dict(pr=PR, stage="verdict", kind="review", verdict="FAIL", head=HEAD)
-AUDIT = dict(pr=PR, stage="audit", kind="gate", verdict="FAIL")
+FAIL = {"pr": PR, "stage": "verdict", "kind": "review", "verdict": "FAIL", "head": HEAD}
+AUDIT = {"pr": PR, "stage": "audit", "kind": "gate", "verdict": "FAIL"}
 PASS = dict(FAIL, verdict="PASS")
-REDESIGN = dict(pr=PR, stage="redesign", n=1, head="c" * 40, note="pushed")
+REDESIGN = {"pr": PR, "stage": "redesign", "n": 1, "head": "c" * 40, "note": "pushed"}
 FINDING = "- P2 x.py:9 - the next rare case"
 
 
@@ -67,7 +68,7 @@ class RedesignAfterFails(unittest.TestCase):
         self.assertEqual(self.after([FAIL] * 5 + [PASS] + [FAIL] * 3), "new")
 
     def test_a_pushed_redesign_a_lifted_stop_and_a_release_start_it_again(self):
-        for row in (REDESIGN, dict(pr=PR, stage="stuck-lifted"), dict(pr=PR, stage="needs-person-released")):
+        for row in (REDESIGN, {"pr": PR, "stage": "stuck-lifted"}, {"pr": PR, "stage": "needs-person-released"}):
             with self.subTest(row["stage"]):
                 self.assertEqual(self.after([FAIL] * 8 + [row] + [FAIL] * 2), "new")
 
@@ -82,12 +83,12 @@ class RedesignAfterFails(unittest.TestCase):
 
     def test_a_body_only_redesign_does_not_reset_the_failure_streak(self):
         rows = [dict(FAIL, head=HEAD) for _ in range(8)]
-        rows += [dict(pr=PR, stage="redesign", head=HEAD, pushed=False), dict(FAIL, head=HEAD)]
+        rows += [{"pr": PR, "stage": "redesign", "head": HEAD, "pushed": False}, dict(FAIL, head=HEAD)]
         self.assertEqual(self.after(rows), "redesign")
 
     def test_legacy_body_only_redesign_does_not_reset_the_failure_streak(self):
         rows = [dict(FAIL, head=HEAD) for _ in range(8)]
-        rows += [dict(pr=PR, stage="redesign", head=HEAD), dict(FAIL, head=HEAD)]
+        rows += [{"pr": PR, "stage": "redesign", "head": HEAD}, dict(FAIL, head=HEAD)]
         self.assertEqual(self.after(rows), "redesign")
 
     def test_body_only_redesign_is_logged_as_unpushed(self):

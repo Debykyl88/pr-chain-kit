@@ -323,9 +323,9 @@ scenario("the redesign agent is blocked: STUCK", "STUCK",
          reviews=[], fixes=["fixer said BLOCKED the class needs a product decision"])
 # #1034: a pause leaves an unreviewed fix behind, so the count of failed reviews decides right after the next one fails
 for failed, brief in ((8, "redesign.md"), (7, None)):
-    pc.LEDGER.write_text((json.dumps(dict(pr=1, stage="verdict", kind="review", verdict="FAIL")) + "\n") * failed)
+    pc.LEDGER.write_text((json.dumps({"pr": 1, "stage": "verdict", "kind": "review", "verdict": "FAIL"}) + "\n") * failed)
     scenario(f"paused with an unreviewed fix, then failed review {failed} in a row: {brief or 'the fixer'}, review, audit, merge", "MERGED",
-             pre_state=dict(status="RESTING", head="h0", reviewed_head="h9", last_verdict="FAIL", rest_total=2), pre_files=old,
+             pre_state={"status": "RESTING", "head": "h0", "reviewed_head": "h9", "last_verdict": "FAIL", "rest_total": 2}, pre_files=old,
              reviews=[("review", "FAIL"), R, G], fixes=["OK"])
     check(f"{failed} failed reviews in a row: the brief of the first fix", [kw.get("prompt") for kw in FIXKW], [brief])
 pc.LEDGER.unlink()
