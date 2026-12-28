@@ -2078,10 +2078,12 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
     name, now = model_key(model), limit_now()
     import fcntl
     limit_lock = WORK / "locks" / "model-limits"
+    pause_active = False
     if outdir is not None:
         message = _limit_message(outdir)
         if not message:
-            return
+            return False
+        pause_active = True
         until = now + LIM["model_limit_pause_minutes"] * 60
         try:
             MODEL_LIMITS.parent.mkdir(parents=True, exist_ok=True)
@@ -2104,13 +2106,15 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
         row = rows.get(name)
         next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
         if type(next_check) not in (int, float) or next_check <= 0:
-            return
+            return False
         if next_check > now:
             until = next_check
+            pause_active = True
             log(f"#{pr} {role} not started: model command {name} is out of usage until its check at {limit_clock(until)}")
         else:
             revision = row.get("revision", 0)
             check_passed = model_limit_probe(model, role, cwd, pr)
+            pause_active = not check_passed
             until = now + LIM["model_limit_pause_minutes"] * 60
             try:
                 limit_lock.parent.mkdir(parents=True, exist_ok=True)
@@ -2119,16 +2123,17 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
                     rows = model_limits()
                     row = rows.get(name)
                     if not isinstance(row, dict):
-                        return  # another successful check cleared this pause while the probe was in flight
+                        return False  # another successful check cleared this pause while the probe was in flight
                     current_revision = row.get("revision", 0)
                     current_check = row.get("next_check", row.get("until"))
                     if check_passed and current_revision == revision:
                         rows.pop(name, None)
                         write_model_limits(rows)
                         log(f"#{pr} {role}: model command {name} answered its check; pause cleared")
-                        return
+                        return False
                     if type(current_check) in (int, float) and current_check > now:
                         until = current_check
+                        pause_active = True
                     else:
                         row.update(until=until, next_check=until, since=row.get("since", now))
                         write_model_limits(rows)
@@ -2137,7 +2142,9 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True)
             if not check_passed:
                 log(f"#{pr} {role} not started: model command {name} is still out of usage; next check at {limit_clock(until)}")
     if not raise_stop:
-        return
+        return pause_active
+    if not pause_active:
+        return False
     if str(pr).isdigit():
         try:
             set_state(pr, limit_model=name)
@@ -2187,8 +2194,8 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         """Use a healthy configured backup when the primary command already has an active pause."""
         if DRY:
             return model, None
-        model_limit_stop(model, role, pr, cwd=cwd, raise_stop=False)
-        if not model_limit_until(model_key(model)):
+        pause_active = model_limit_stop(model, role, pr, cwd=cwd, raise_stop=False)
+        if not pause_active and not model_limit_until(model_key(model)):
             return model, None
         provider_name, provider = provider_for_model(model)
         fallbacks = provider.get("fallbacks") if allow_fallback and provider else None
@@ -2202,10 +2209,10 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 selected = resolve_cmd(candidate.get("command", ""))
             except (SystemExit, ValueError):
                 break
-            model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+            fallback_paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
             if LIM["daily_token_cap"] != math.inf:
                 check_daily_token_cap()
-            if model_limit_until(model_key(selected)):
+            if fallback_paused or model_limit_until(model_key(selected)):
                 continue
             return selected, fallback
         model_limit_stop(model, role, pr, cwd=cwd)
@@ -2237,10 +2244,10 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
                 if not DRY:
                     if LIM["daily_token_cap"] != math.inf:
                         check_daily_token_cap()
-                    model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+                    fallback_paused = model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
                     if LIM["daily_token_cap"] != math.inf:
                         check_daily_token_cap()
-                    if model_limit_until(model_key(selected)):
+                    if fallback_paused or model_limit_until(model_key(selected)):
                         continue
                 fallback = fallback_name
                 break
