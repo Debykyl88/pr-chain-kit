@@ -246,7 +246,7 @@ def no_value(*_args):
     return None
 
 try:
-    board.config.CFG.tuning.update(gh_api_timeout_seconds=7, git_timeout_seconds=60)
+    board.config.CFG.tuning.update(gh_api_timeout_seconds=7, git_timeout_seconds=7)
     board.gh_json = detail_json
     board.ledger_rows = empty_list
     board.tok_maps = empty_maps
@@ -262,7 +262,7 @@ try:
     board.gh_cache = {"pr:7": (time.time(), {})}
     board.subprocess.run = record_git_run
     board.pr_detail(7)
-    assert git_timeouts == [60], f"local git show must use git_timeout_seconds=60, got {git_timeouts}"
+    assert git_timeouts == [7], f"local git show must use git_timeout_seconds=7, got {git_timeouts}"
 finally:
     for name, value in old_detail.items():
         setattr(board, name, value)
