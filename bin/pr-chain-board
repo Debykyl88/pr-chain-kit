@@ -554,7 +554,8 @@ def _apply_config(body):
         hist = PROMPT_DIR / ".history"
         hist.mkdir(parents=True, exist_ok=True)
         (hist / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}").write_text(old)
-        write_atomic(f, text if text.endswith("\n") else text + "\n")  # the user's copy; the kit's stays as shipped
+        f = config.SHARED_PROMPTS[name] = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
+        write_atomic(f, text if text.endswith("\n") else text + "\n")
         return True, f"prompt saved: {name} (old copy in prompts/.history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
