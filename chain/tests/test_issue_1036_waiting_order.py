@@ -1,0 +1,69 @@
+"""#1036: among open pull requests of one priority, the one that has waited longest for an agent comes first."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("issue1036_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+import shared_steps  # noqa: E402
+
+ORDER = ["priority/p0", "priority/p1"]
+
+
+class WaitingOrder(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="pr-chain-1036-")
+        self.addCleanup(folder.cleanup)
+        self.ledger = Path(folder.name) / "ledger.jsonl"
+        change = patch.object(pc, "LEDGER", self.ledger)
+        change.start()
+        self.addCleanup(change.stop)
+
+    def record(self, *rows):
+        self.ledger.write_text("".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows), encoding="utf-8")
+
+    def order(self, *rows):
+        prs = [{"number": n, "labels": [label], "mergeStateStatus": merge} for n, label, merge in rows]
+        shared_steps._rank_open_prs(SimpleNamespace(pc=pc), prs, [], ORDER)
+        return [pr["number"] for pr in prs]
+
+    def test_one_that_never_had_an_agent_comes_before_an_older_one_that_had(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-02T03:00:00"})
+        self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
+
+    def test_the_longest_wait_since_the_last_agent_comes_first(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T01:00:00"},
+                    {"pr": 9, "stage": "agent", "ts": "2026-01-01T23:00:00"},
+                    {"pr": 3, "stage": "agent", "ts": "2026-01-02T03:00:00"})
+        self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
+
+    def test_only_an_agent_counts_as_a_turn(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T01:00:00"},
+                    {"pr": 9, "stage": "agent", "ts": "2026-01-01T02:00:00"},
+                    {"pr": 3, "stage": "shared-end", "ts": "2026-01-02T03:00:00"})  # a look at its checks
+        self.assertEqual(self.order((9, "priority/p1", "BEHIND"), (3, "priority/p1", "BEHIND")), [3, 9])
+
+    def test_priority_and_conflicts_still_decide_before_the_wait(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-02T03:00:00"})
+        self.assertEqual(self.order((9, "priority/p1", "BEHIND"), (3, "priority/p0", "BEHIND")), [3, 9])
+        self.assertEqual(self.order((9, "priority/p1", "DIRTY"), (3, "priority/p1", "BEHIND")), [3, 9])
+
+    def test_without_a_readable_record_the_number_decides(self):
+        rows = [(n, "priority/p1", "BEHIND") for n in (9, 5, 3)]
+        self.assertEqual(self.order(*rows), [3, 5, 9])
+        self.record("{", "[]", {"pr": 5, "stage": "agent"}, {"stage": "agent", "issue": 7, "ts": "2026-01-01T01:00:00"})
+        self.assertEqual(self.order(*rows), [3, 5, 9])
+
+
+if __name__ == "__main__":
+    unittest.main()
