@@ -893,7 +893,7 @@ def last_agent_runs():
     """{PR number: local time its latest agent run was recorded}. An order only, so unreadable rows are skipped."""
     try:
         lines = LEDGER.read_text().splitlines()
-    except OSError:
+    except (OSError, UnicodeError):
         return {}
     last = {}
     for line in lines:
