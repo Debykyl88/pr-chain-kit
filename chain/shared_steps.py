@@ -3872,6 +3872,21 @@ def shared_screenshot_approval(ctx, args):
     return screenshot_decision(ctx, ctx.shared.config["approval"])
 
 
+def _open_comment(ctx, saved, head, *, allow_pr_move=False):
+    """Send a person's unanswered comment to the fixer. A new review would post new pictures, and the comment would be too old (#899)."""
+    gate = saved.get("gate_head")
+    if not saved.get("gate_at") or not gate:
+        return False
+    if gate != head:
+        ctx.pc.fetch(ctx.info or ctx.pc.pr_info(ctx.pr))
+        if not allow_pr_move and not ctx.pc.main_only_move(gate, head):
+            return False
+    kind, notes = ctx.pc.human_signal(ctx.pr, saved)
+    if kind == "feedback":
+        ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, {**saved, "gate_head": head}, notes))
+    return kind == "feedback"
+
+
 def _needs_a_person(ctx, info):
     """The rule of chain_steps.mark_ready, for a route that skipped pr_open: changed screens or a breaking dependency (#920)."""
     screens = any(ctx.pc.UI_RE.search(row["path"]) for row in info["files"])
@@ -3929,7 +3944,9 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
-        return "new_pr"
+        return "resume_seed_check" if _open_comment(
+            ctx, state, current_head, allow_pr_move=state.get("status") == "AWAIT-HUMAN"
+        ) else "new_pr"
     if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
         # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
         ctx.counts.clear()
@@ -3951,7 +3968,8 @@ def shared_resume_dispatch(ctx, args):
     if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
-        return "new_pr"
+        saved = json.loads(st_path.read_text()) if st_path.exists() else state  # with the comments a fixer has disputed
+        return "resume_seed_check" if _open_comment(ctx, saved, current_head) else "new_pr"
     waited = status == "LAND-STOPPED" or status == "WAITING-CI" and state.get("ci_wait") != "review"
     if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
         try:
@@ -3965,6 +3983,8 @@ def shared_resume_dispatch(ctx, args):
             return "unknown"
         if unapproved:
             ctx.counts.clear()
+            if _open_comment(ctx, state, current_head):
+                return "resume_seed_check"
             ctx.why = f"saved {status} without the approval this pull request needs; the run starts over at this head and asks for it"
             ctx.prev = {}
             ctx.shared.resume_status = None
@@ -3979,17 +3999,7 @@ def shared_resume_dispatch(ctx, args):
             ctx.approved = state
             return "resume_land_try"
         if kind == "feedback":
-            seed = (
-                ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload)
-                if hasattr(ctx.pc, "prepare_shared_human_seed")
-                else None
-            )
-            if seed is None:
-                ctx.why = (
-                    "human feedback was detected but no verified seed was prepared"
-                )
-                return "unknown"
-            ctx.seed = Path(seed)
+            ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
         return "unknown"
     if status == "WAITING-CI":
