@@ -7407,7 +7407,7 @@ def approval_withdrawn(info, st=None):
     if held_label(info):
         return held_label(info)
     if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
-        return f"the {HUMAN_LABEL} label was removed"
+        return f"the {HUMAN_LABEL} label is missing"
     return {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or "")
 
 

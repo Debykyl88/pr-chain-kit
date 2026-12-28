@@ -826,6 +826,24 @@ def agent_ui_final(ctx, args):
     return "pass"
 
 
+def _drop_old_gate(ctx):
+    """Forget a saved question to a person when this head has nothing left to ask: it would take the PR out of the batch (#1033).
+    Only on a fresh file list of exactly this head; anything unsure keeps the question."""
+    pc = ctx.pc
+    path = pc.state_path(ctx.pr)
+    if ctx.approved or not path.exists() or not json.loads(path.read_text()).get("gate_at"):
+        return
+    try:
+        info = pc.pr_info(ctx.pr, fresh=True)
+        asks = (info["headRefOid"] != ctx.head or not info["files"] or any(pc.UI_RE.search(f["path"]) for f in info["files"])
+                or pc.classify_dependency_pr(info).needs_human)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable file list is no proof that nobody has to look
+        pc.log(f"#{ctx.pr} keeps its saved question to a person, its files could not be read: {str(exc)[:140]}")
+        return
+    if not asks:  # empty, not removed: the shared checkpoint must carry it over an older save
+        pc.set_state(ctx.pr, gate_at="", gate_kind="", gate_comment="")
+
+
 def mark_ready(ctx, args):
     pc, a = ctx.pc, ctx.a
     needs_human = bool(ctx.dep and ctx.dep.needs_human)
@@ -833,6 +851,7 @@ def mark_ready(ctx, args):
     if ((ctx.ui and not a.vision_ok) or needs_human) and not ctx.approved and not waived:
         pc.set_state(ctx.pr, head=ctx.head, why="")  # not READY yet: a run that stops before it has asked must ask again (#920)
         return "human_gate"
+    _drop_old_gate(ctx)
     pc.set_state(ctx.pr, status="READY", head=ctx.head, why="")
     if not a.land:
         ctx.why = f"review PASS + audit PASS at {ctx.head[:8]}; rerun with --land to approve and merge"
