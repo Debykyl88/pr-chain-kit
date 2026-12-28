@@ -56,17 +56,23 @@ class Activity:
             record = self.record.copy()
         record["node"] = node
         if record != self.record:
+            primary_written = False
+            fallback_written = False
             try:
-                self.path.parent.mkdir(exist_ok=True)
-                write_json_atomic(self.path, record)
+                self.primary_path.parent.mkdir(exist_ok=True)
+                write_json_atomic(self.primary_path, record)
+                primary_written = True
             except OSError:
-                if self.path == self.fallback_path or self.fallback_path is None:
-                    return False
-                try:
-                    write_json_atomic(self.fallback_path, record)
-                except OSError:
-                    return False
-                self.path = self.fallback_path
+                pass
+            # Keep a work-root copy so a later active-runs failure cannot hide this live run.
+            try:
+                write_json_atomic(self.fallback_path, record)
+                fallback_written = True
+            except OSError:
+                pass
+            if not fallback_written:
+                return False
+            self.path = self.primary_path if primary_written else self.fallback_path
             self.record = record
         return True
 
@@ -74,6 +80,7 @@ class Activity:
 def _live_runs(work, *, strict):
     host = host_session()
     paths = []
+    records = {}
     for directory, prefix in ((work / "active-runs", ""), (work, "active-run-")):
         try:
             paths.extend(path for path in directory.iterdir()
@@ -94,11 +101,14 @@ def _live_runs(work, *, strict):
                     and type(record.get("pid")) is int and record["pid"] > 1
                     and isinstance(record.get("process_start"), str)
                     and record["process_start"] == process_start(record["pid"])):
-                yield record
+                prior = records.get(record["pid"])
+                if prior is None or record["started"] >= prior["started"]:
+                    records[record["pid"]] = record
         except (OSError, ValueError):
             if strict:
                 raise
             continue
+    yield from records.values()
 
 
 def live_runs(work):
