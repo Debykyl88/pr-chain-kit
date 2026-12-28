@@ -3420,9 +3420,11 @@ def missing_optional_check_reviews(verdict, attention, issue_text=""):
             missing.append(item["name"])
             continue
         issue_named = item["name"].casefold() in issue_text
-        if issue_named and not any(expected in line.casefold() for line in accepts):
-            missing.append(item["name"])
-            continue
+        if issue_named:
+            accept_rows = [line.casefold() for line in accepts if expected in line.casefold()]
+            if not accept_rows or not any(re.search(r"\bnot met\b|\bproven by\b\s+\S+", line) for line in accept_rows):
+                missing.append(item["name"])
+                continue
         base_failure = any("also red on the base for another reason" in line for line in rows)
         pr_caused = any("caused by this pull request" in line or "caused by this pr" in line for line in rows)
         if (issue_named or pr_caused) and not base_failure:
