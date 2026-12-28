@@ -60,12 +60,13 @@ def _digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prompt_in_use(name, copy, copied):
+def prompt_in_use(name, copy, copied, prompts_dir):
     """The installed release's text, unless a person edited the copy beside the configuration.
     Every configuration gets a copy of each text when it is created, so an unedited one is only old: with it, the
     corrections of later releases never reached an agent (#1041). The board keeps a history file for each edit."""
     kit = KIT_PROMPTS / name
-    if not kit.is_file() or any((copy.parent / ".history").glob(name + ".*")):
+    history_dirs = {copy.parent / ".history", prompts_dir / ".history"}
+    if not kit.is_file() or any(any(directory.glob(name + ".*")) for directory in history_dirs):
         return copy
     return kit if _digest(copy) in {copied.get(name), *read_object(RELEASED_PROMPTS).get(name, ())} else copy
 
@@ -264,7 +265,8 @@ def load_manifest(path):
     copied = sections["prompts"].get("copied", {})
     if not isinstance(copied, dict):
         raise TypeError("prompts.copied must be an object")
-    prompt_paths = {name + ".md": prompt_in_use(name + ".md", relative_file(path.parent, rel), copied)
+    prompt_paths = {name + ".md": prompt_in_use(name + ".md", relative_file(path.parent, rel), copied,
+                                                 path.parent / "prompts")
                     for name, rel in templates.items()}
     guide = relative_file(path.parent, sections["prompts"].get("project_field_guide"))
     approval = sections["approval"].get("agent_screenshot_approval", {})
