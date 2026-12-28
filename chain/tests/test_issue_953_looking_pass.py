@@ -186,6 +186,31 @@ class LookingPass(unittest.TestCase):
                 marker_dir.chmod(0o700)
                 activity.clear()
 
+    def test_a_live_pass_stays_visible_if_its_primary_marker_directory_is_replaced(self):
+        with tempfile.TemporaryDirectory(prefix="replaced-activity-") as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            with patch.dict(os.environ, {"PR_CHAIN_CONFIG": fixture_config.path(), "KIT_WORK": str(work),
+                                         "PR_CHAIN_WT_ROOT": str(root / "wt"), "KIT_REPO": "org/app"}):
+                loader = importlib.machinery.SourceFileLoader("loop953_replaced", str(ROOT / "bin/pr-chain-loop"))
+                loop = importlib.util.module_from_spec(importlib.util.spec_from_loader("loop953_replaced", loader))
+                loader.exec_module(loop)
+            loop.WORK = work
+            activity = loop.shared_activity.Activity(work)
+            activity.update(types.SimpleNamespace(kind="pr", number=7, generation="replaced"), "build")
+            marker_dir = work / "active-runs"
+            activity.path.unlink()
+            marker_dir.rmdir()
+            marker_dir.write_text("directory replaced while the pass was active")
+            child = types.SimpleNamespace(pid=os.getpid())
+            try:
+                looking, working = loop.resume_activity({"resume": (child, None, 0)})
+                self.assertIn(child.pid, working, f"a live pass must keep its thread: {working}")
+                self.assertNotIn(child.pid, looking, f"a live pass must not look idle: {looking}")
+            finally:
+                activity.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
