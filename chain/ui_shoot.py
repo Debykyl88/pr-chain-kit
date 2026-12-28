@@ -77,7 +77,9 @@ with sync_playwright() as p:
                         page_call("evaluate", pg.evaluate,
                                   f"document.documentElement.classList.toggle('dark', {str(theme == 'dark').lower()})")
                         page_call("wait", pg.wait_for_timeout, 300)
-                    overflow[key] = pg.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+                    overflow[key] = page_call(
+                        "evaluate", pg.evaluate, "document.documentElement.scrollWidth > window.innerWidth"
+                    )
                     image = out / f"{key}.png"
                     page_call("screenshot", pg.screenshot, path=str(image), animations="disabled")
                     count = screenshot_color_count(image)
