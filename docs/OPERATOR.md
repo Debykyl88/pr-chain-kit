@@ -855,6 +855,9 @@ Every count, cap, wait and time limit outside `[limits]` is a `[tuning]` setting
 | `environment_refresh_seconds` | 900 | 1 to 604800 | seconds | gap between environment registry refreshes |
 | `environment_stale_seconds` | 2700 | 1 to 604800 | seconds | age at which an environment counts as gone |
 | `board_cache_seconds` | 60 | 0 to 3600 | seconds | how long the board reuses diffs, counts and price data |
+| `board_detail_cache_seconds` | 45 | 0 to 3600 | seconds | how long the board reuses one pull request or issue detail read |
+| `board_list_cache_seconds` | 90 | 0 to 3600 | seconds | how long the board reuses issue lists and related pull request reads |
+| `board_spend_cache_seconds` | 600 | 0 to 86400 | seconds | how long the board reuses spend indexes and budget preview issues |
 | `board_table_cache_seconds` | 5 | 0 to 3600 | seconds | how long the board reuses its main table |
 | `board_pick_cache_seconds` | 180 | 0 to 3600 | seconds | how long the board reuses the pick list |
 | `board_stale_max_seconds` | 600 | 0 to 86400 | seconds | oldest saved GitHub answer the board shows first |

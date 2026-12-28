@@ -66,7 +66,8 @@ DEFAULTS = {
     "label_retry_seconds": 3600, "lock_wait_seconds": 60.0, "heartbeat_retry_seconds": 30.0,
     "ownership_wait_seconds": 60.0, "pending_effect_poll_seconds": 1,
     "environment_refresh_seconds": 900, "environment_stale_seconds": 2700,
-    "board_cache_seconds": 60, "board_table_cache_seconds": 5, "board_pick_cache_seconds": 180,
+    "board_cache_seconds": 60, "board_detail_cache_seconds": 45, "board_list_cache_seconds": 90,
+    "board_spend_cache_seconds": 600, "board_table_cache_seconds": 5, "board_pick_cache_seconds": 180,
     "board_stale_max_seconds": 600, "board_settled_checks_cache_seconds": 600,
     "price_table_max_age_seconds": 86400, "price_table_retry_seconds": 3600, "price_age_warning_days": 30,
     "git_timeout_seconds": 60, "git_push_timeout_seconds": 300, "command_timeout_seconds": 300,
@@ -251,8 +252,14 @@ def scan(source):
 
     tree = ast.parse(source)
 
+    local_parameters = {}
+    for definition in ast.walk(tree):
+        if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = definition.args.posonlyargs + definition.args.args
+            local_parameters[definition.name] = tuple(argument.arg for argument in args)
+
     modules, symbols = {}, {}
-    for statement in tree.body:
+    for statement in ast.walk(tree):
         if isinstance(statement, ast.Import):
             for imported in statement.names:
                 bound = imported.asname or imported.name.split(".")[0]
@@ -271,6 +278,11 @@ def scan(source):
         return None
 
     def positional_parameters(func):
+        if isinstance(func, ast.Name) and func.id in local_parameters:
+            return local_parameters[func.id]
+        if isinstance(func, ast.Attribute) and func.attr in local_parameters:
+            parameters = local_parameters[func.attr]
+            return parameters[1:] if parameters and parameters[0] in {"self", "cls"} else parameters
         qualified = qualified_name(func)
         if not qualified:
             return ()
