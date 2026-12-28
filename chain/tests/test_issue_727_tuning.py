@@ -652,8 +652,6 @@ def scan(source, *, include_context=False, scan_embedded=True):
     )
 
     def executable_limits(call, callee):
-        if callee not in executable_calls:
-            return ()
         if not call.args:
             return ()
         if callee in shell_calls:
@@ -669,7 +667,17 @@ def scan(source, *, include_context=False, scan_embedded=True):
         elif callee == "asyncio.create_subprocess_exec":
             words = [literal_text(argument) for argument in call.args]
         else:
-            return ()
+            words = []
+            for argument in call.args:
+                if is_argv_command(argument):
+                    words.extend(command_words(argument))
+                else:
+                    text = literal_text(argument)
+                    if text is not None:
+                        try:
+                            words.extend(shlex.split(text))
+                        except ValueError:
+                            continue
 
         found_limits = []
         for index, word in enumerate(words):
