@@ -66,7 +66,16 @@ def prompt_in_use(name, copy, copied, prompts_dir):
     corrections of later releases never reached an agent (#1041). The board keeps a history file for each edit."""
     kit = KIT_PROMPTS / name
     history_dirs = {copy.parent / ".history", prompts_dir / ".history"}
-    if not kit.is_file() or any(any(directory.glob(name + ".*")) for directory in history_dirs):
+    for directory in history_dirs:
+        try:
+            saved = any(path.name.startswith(name + ".") for path in directory.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return copy
+        if saved:
+            return copy
+    if not kit.is_file():
         return copy
     return kit if _digest(copy) in {copied.get(name), *read_object(RELEASED_PROMPTS).get(name, ())} else copy
 
