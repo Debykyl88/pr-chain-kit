@@ -47,6 +47,7 @@ uses classic branch protection when it is available. If the same exact plan-upgr
 sources unavailable, the helper requires the chain's configured checks on the PR head. Other ruleset or classic
 protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
+Review and audit briefs call out red or running non-required checks. Red entries include the failed step and a sanitized log tail when an Actions log is available; reviewers explain whether each red check came from the PR, also fails on the base for another reason, or is unrelated. A red optional check does not stop the chain by itself.
 Merge-flow requires the newest run for each required check name to pass; with no required names, at least one check
 must be reported and the newest run for every reported check name must pass.
 A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
@@ -422,6 +423,11 @@ can read. Use the isolated runner for work that should lack that access.
 An environment allowlist still applies if configured. A credential-only
 allowlist does not preserve the host environment.
 
+When a stage worker ends, PR Chain removes Docker containers whose bind-mount
+sources are inside that worker's private folder. The startup sweep also removes
+containers mounted from worker folders that no longer exist. Unrelated
+containers, Docker images, and networks are left alone.
+
 An isolated worker gets a brief in which every host path of a mounted folder is replaced with the path of its own copy, including a path followed by a comma, period, backtick or parenthesis.
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit.
@@ -472,6 +478,7 @@ is missing from this page or the README.
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |
+| | `build_dirs` | `["<frontend_dir>/dist"]` | folders the UI reviewer may write to build the frontend; the host UI stage also gets Vite caches in its private dependency copy |
 | | `stamp_file` | `""` | a tracked file the UI stack stamps for its build; worktree cleanup restores it |
 | | `stack_script` | unset | starts the app stack (`up` / `down`); unset = UI PRs end `STACK-DOWN` |
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
