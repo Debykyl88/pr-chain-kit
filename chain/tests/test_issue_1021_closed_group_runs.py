@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,6 +147,16 @@ class ClosedGroupRuns(unittest.TestCase):
 
         self.refuse = lost
         self.assertTrue(self.close())
+        self.assertEqual(self.pending(), [None, None])
+
+    def test_a_cancel_that_the_rate_limit_refused_blocks_no_member(self):
+        def limited(run, answer):
+            raise github.Limited("core", time.time() + 60)
+
+        self.refuse = limited
+        with self.assertRaises(github.Limited):  # it ends the lap; the next one finds the group closed and cleans up
+            self.close()
+        self.assertEqual(self.state, "CLOSED")
         self.assertEqual(self.pending(), [None, None])
 
     def test_a_cancel_that_a_dead_lap_left_open_is_settled_by_the_next_one(self):
