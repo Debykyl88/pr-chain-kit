@@ -4330,7 +4330,7 @@ def finish(ctx, status, end):
                     place_transition_reason = "the run ended but its saved progress could not be confirmed"
                 _deactivate(ctx)
                 _note_place(ctx, owner, place_transition_event, place_transition_reason)
-                return "RECOVERY-RETRY"
+                return status if status == "MODEL-LIMIT" else "RECOVERY-RETRY"
             # Stop heartbeats/checkpoints before establishing the final
             # provider-update watermark. A checkpoint projection can itself
             # comment on the PR and advance updatedAt.
@@ -4474,7 +4474,7 @@ def finish(ctx, status, end):
             ctx.pc.log(
                 f"#{owner.number} could not start a stale ownership observation: {str(observation_exc)[:160]}"
             )
-        return "RECOVERY-RETRY"
+        return status if status == "MODEL-LIMIT" else "RECOVERY-RETRY"
 
 
 def _note_place(ctx, owner, event, reason):
