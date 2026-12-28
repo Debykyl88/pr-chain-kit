@@ -28,7 +28,7 @@ def test_model_limit_authority_error_keeps_model_limit(monkeypatch):
 
     monkeypatch.setattr(shared_steps, "_note_place", lambda *_args: None)
     monkeypatch.setattr(shared_steps, "_deactivate", lambda *_args: None)
-    context = _context(Authority(), SimpleNamespace(log=lambda *_args: None))
+    context = _context(Authority(), SimpleNamespace(DRY=False, log=lambda *_args: None))
 
     result = shared_steps.finish(context, "MODEL-LIMIT", {"group": "parked", "means": "quota"})
 
