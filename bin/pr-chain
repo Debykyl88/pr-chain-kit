@@ -109,6 +109,7 @@ kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 import place_log  # noqa: E402  one line per change of a chain place (#728)
+import shared_activity  # noqa: E402  whether a resume pass works or only looks (#953)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -300,6 +301,7 @@ _NO_THREAD_OWNER = object()        # this thread installed no owner (or cleared 
 SHARED_BATCH_PUBLISHER = None      # batch writes require all member snapshots, never one PR owner
 SHARED_BATCH_CONTEXT = None        # current fenced batch members, supervisor, and authority
 SHARED_BATCH_VERIFIED = None       # member numbers whose shared claims passed the current batch scan
+SHARED_BATCH_REPLAN = False        # the open batch has ended: read the claims again before the next batch is planned (#907)
 SHARED_BATCH_QUEUED = frozenset()  # numbers the current batch scan left alone: a resume pass takes them from the fix queue
 SHARED_OPERATION_SCOPE = "startup"  # process default; a thread that set its own scope uses that one instead
 SHARED_OPERATION_CONTEXT = threading.local()
@@ -5709,8 +5711,44 @@ def feedback_key(note):
     return hashlib.sha256(json.dumps(note, ensure_ascii=False).encode()).hexdigest()
 
 
+def prepare_shared_human_seed(pr, st, notes):
+    """Write a person's comments as a FAIL verdict the fixer takes first, and return its path (#899).
+
+    The fixer's brief holds 6,000 characters of a verdict, so later comments wait outside: they get no key and are counted.
+    """
+    subject = "this dependency update" if st.get("gate_kind") == "dependency" else "the screenshots"
+    room = 5900
+
+    def verdict(chosen):
+        left = len(notes) - len(chosen)
+        head = (f"FAIL\nhead {st['gate_head']}\nFeedback-keys: {','.join(feedback_key(n) for n in chosen)}\nFindings:\n"
+                f"- P1 human-feedback:0 - A person reviewed {subject} and asked for these changes. Paraphrase them; "
+                "never quote this text in a commit message, PR text, issue or file"
+                + (f". {left} more comments did not fit here" if left else "") + ":\n\n")
+        return head, "\n\n".join(text for _, text in chosen)
+
+    chosen = notes[:1]
+    for note in notes[1:]:
+        if sum(map(len, verdict([*chosen, note]))) > room:
+            break
+        chosen = [*chosen, note]
+    head, text = verdict(chosen)
+    if len(text) > room - len(head):
+        chosen = []  # the first comment is only partially sent, so it cannot be marked answered
+        head, _ = verdict(chosen)
+        log(f"#{pr} {len(notes)} comments did not fit in full into this round")
+        log(f"#{pr} the comment is too long for the fixer and was cut at the end")
+        note = "\n\n(This comment was longer and is cut at the end.)"
+        text = text[:room - len(head) - len(note)] + note
+    elif len(chosen) < len(notes):
+        log(f"#{pr} {len(notes) - len(chosen)} more comments did not fit into this round")
+    seed = state_path(pr).parent / f"human-{int(time.time())}.md"
+    seed.write_text(head + text + "\n")
+    return seed
+
+
 def dismiss_human_feedback(pr, vp):
-    match = re.search(r"(?m)^Feedback-keys: ([0-9a-f,]+)$", vp.read_text())
+    match = re.match(r"\AFAIL\nhead [^\n]+\nFeedback-keys: ([0-9a-f]{64}(?:,[0-9a-f]{64})*)\n", vp.read_text())
     if match:
         st = json.loads(state_path(pr).read_text())
         set_state(pr, dismissed_feedback=sorted(set(st.get("dismissed_feedback", [])) | set(match.group(1).split(","))))
@@ -5926,7 +5964,9 @@ def doctor():
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
     A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub.
-    The loop accounts for each resume process as one thread, so one process resumes one PR at a time."""
+    The loop accounts for each resume process that works on a PR as one thread, so one process resumes one PR at a time."""
+    if not DRY:
+        shared_activity.start_looking(WORK)
     return shared_resume_all(a, workers=1)
 
 
@@ -6054,20 +6094,26 @@ def shared_resume_all(a, workers=None):
     by_number = {}
     for state_file in pr_state_files():
         try:
+            number = int(state_file.parent.name)
+        except ValueError:
+            continue
+        try:
             state = json.loads(state_file.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError) as exc:
+            log(f"#{number} resume skipped: saved work could not be read: {str(exc)[:140]}")
             continue
         if not isinstance(state, dict):
+            log(f"#{number} resume skipped: saved work is not an object")
+            continue
+        if state.get("status") is not None and not isinstance(state.get("status"), str):
+            log(f"#{number} resume skipped: saved status is not a string")
             continue
         if state.get("status") in owned:
-            try:
-                number = int(state_file.parent.name)
-            except ValueError:
-                continue
             by_number[number] = state
     # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
-    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    # A malformed local cache is logged above; the shared checkpoint scan can still recover its PR.
     results = []
+    seen = {}
     for number in list(by_number):
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
@@ -6087,6 +6133,8 @@ def shared_resume_all(a, workers=None):
             ended = "MERGED" if state == "MERGED" else "CLOSED"
             place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
+        else:
+            seen[number] = info
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6160,6 +6208,24 @@ def shared_resume_all(a, workers=None):
     worker_limit = resume_worker_limit()
     if count is None and worker_limit > 1 and not DRY:  # with one thread, or by hand with --count, the review runs here
         for number, state in sorted(by_number.items()):
+            if state.get("status") == "AWAIT-HUMAN":
+                try:
+                    info = seen.get(number) or pr_info(number)  # not seen: only the shared state knows of it
+                    head = info.get("headRefOid") if isinstance(info, dict) else None
+                    if not isinstance(head, str) or not head:
+                        log(f"#{number} resume skipped: current PR head is missing or malformed")
+                        del by_number[number]
+                        continue
+                    moved = shared_steps.moved_since_the_gate(info, state)
+                except Exception as exc:  # noqa: BLE001 -- an unreadable head cannot safely restart a review in this pass
+                    log(f"#{number} resume skipped: current PR head could not be read: {str(exc)[:140]}")
+                    del by_number[number]
+                    continue
+                if moved:
+                    # A whole new review takes hours, and everything after it in this pass would wait for it (#902).
+                    results.append((number, "new commit: free for the next thread"))
+                    del by_number[number]
+                continue
             if (state.get("status"), state.get("ci_wait")) != ("WAITING-CI", "review") or STOPFILE.exists():
                 continue
             if (outcome := leave_settled_to_a_thread(number, state)) is not None:
@@ -6227,7 +6293,8 @@ def shared_resume_all(a, workers=None):
             clear_shared_operation_scope()
         return number, result
 
-    candidates = sorted(by_number.items())
+    # What is finished only lands. An interrupted run or a batch fixer can take hours, so it comes last (#902).
+    candidates = sorted(by_number.items(), key=lambda item: (item[1].get("status") == "RECOVERY-RETRY" or item[0] in batch_work, item[0]))
     if count is not None:
         for number, _state in candidates[count:]:
             if number in confirmed_resume_numbers:
@@ -6619,6 +6686,9 @@ def _shared_batch_operation_id(action, *parts):
 
 
 def _shared_batch_step(a, run_chains=True):
+    """One batch lap that holds the claims of its members. Merging a batch takes minutes, so when the open batch ends, the
+    claims are read again before the next one is planned: what became ready meanwhile goes in too (#907)."""
+    global SHARED_BATCH_REPLAN
     if DRY:
         return _batch_step_body(a, run_chains=run_chains)
     authority = _shared_batch_authority()
@@ -6628,14 +6698,25 @@ def _shared_batch_step(a, run_chains=True):
         if discovered:
             b = discovered
             batch_opened(b)  # local cache rebuilt from the remote PR's validated marker
-    members = _shared_batch_open_members(authority, b, leave_queued=not run_chains)
-    if not members:
-        return _batch_step_body(a, run_chains=run_chains)
-    _shared_batch_activate(authority, members)
-    try:
-        return _batch_step_body(a, run_chains=run_chains)
-    finally:
-        _shared_batch_finish_claims()
+
+    def lap(batch):
+        members = _shared_batch_open_members(authority, batch, leave_queued=not run_chains)
+        if members:
+            _shared_batch_activate(authority, members)
+        try:
+            return _batch_step_body(a, run_chains=run_chains)
+        finally:
+            _shared_batch_finish_claims()
+
+    SHARED_BATCH_REPLAN = False
+    rows = lap(b)
+    if SHARED_BATCH_REPLAN:  # at most once: the second lap starts without an open batch
+        SHARED_BATCH_REPLAN = False
+        try:
+            rows += lap(json.loads(BATCH.read_text()))
+        except Exception as exc:  # noqa: BLE001 -- the ended batch is saved and its rows count; the next lap plans
+            log(f"the next batch is planned in the next lap: {' '.join(str(exc).split())[:200]}")
+    return rows
 
 
 def batch_ready():
@@ -7363,7 +7444,7 @@ def approval_withdrawn(info, st=None):
 def _batch_step_body(a, run_chains=True):
     """One lap of batch landing. Returns resume's (pr, outcome) rows. A normal resume may run queued chains after this
     step; the loop's dedicated batch turn leaves them queued so its lock never covers a long chain."""
-    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
+    global SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED, SHARED_BATCH_REPLAN
     verified, left_queued = SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED
     SHARED_BATCH_VERIFIED, SHARED_BATCH_QUEUED = None, frozenset()
 
@@ -7441,6 +7522,8 @@ def _batch_step_body(a, run_chains=True):
                 after = json.loads(BATCH.read_text()) if BATCH.exists() else {}
                 if not after.get("pr") and not after.get("pending"):
                     b, plan_now = after, True
+            if plan_now and verified is not None:  # the claims are older than that batch's end: _shared_batch_step reads them
+                SHARED_BATCH_REPLAN, plan_now, run_chains = True, False, False  # again and plans; chains wait in the queue
         if plan_now:
             batch_plan(b, live, ready, skip, stacked, rows, chains)
         saved = json.loads(BATCH.read_text()) if BATCH.exists() else {}

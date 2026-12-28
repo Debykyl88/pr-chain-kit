@@ -190,6 +190,7 @@ class LoopTurns(unittest.TestCase):
 
         class Child:
             returncode = 0
+            pid = 0
 
             def __init__(self, seconds):
                 self.end = now[0] + seconds

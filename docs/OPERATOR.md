@@ -291,9 +291,13 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
-`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first; interrupted runs come last. `--count 0` skips resume work.
 A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
-finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
+finished, and the next free `auto` thread takes it. A free thread that knows no finished one looks at the parked pull
+requests itself, because a `resume` pass can be busy with one pull request for hours (#902). A pull request that got a new
+commit while it waited for a person is left to a free thread too. A free thread also
+lands one that is still `READY` because its last save was lost (#918). With one thread, or with `--count`, `resume` runs the
+review itself. A pass lands what is finished before it retries an interrupted run (`RECOVERY-RETRY`) or a batch fixer.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
@@ -487,7 +491,7 @@ is missing from this page or the README.
 | `[notify]` | `command` | `""` | pages you when the loop is down, called with one message argument; empty = off. The `notify` setting must be a table. |
 | `[updates]` | `enabled` | `false` | opt-in stable release updates (see Stable release updates) |
 | | `check_interval_hours` | `6` | hours between checks for new stable GitHub releases |
-| | `drain_resume_minutes` | `20` | how long a waiting upgrade still starts new `resume` passes; `0` starts none |
+| | `drain_resume_minutes` | `20` | how long an upgrade that a person started, and that waits, still starts new `resume` passes; `0` starts none |
 | `[dependencies]` | `authors` | `['dependabot[bot]', 'app/dependabot', 'renovate[bot]', 'app/renovate']` | bot logins treated as dependency-update PRs; they must also be authorized in `[accounts].authors` |
 | | `land_policy` | `"major_human"` | after review and audit, auto-land minor, patch and digest bumps; hold major, same-version (`1.2` to `1.2.0`) and unknown bumps for a human. `"auto"` lands every bump unless `human_paths_regex` matches; `"always_human"` holds every bump |
 | | `human_paths_regex` | `""` | optional regex over changed paths that always requires human approval for a dependency PR |
@@ -533,14 +537,23 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   enforces the limit when schedulers select at the same time.
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
-  while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
+  while the first still works on a PR, for example while it waits on a fixer. A pass that only looks (no PR claimed
+  yet) uses no thread. It says so with a lock on `<work>/resume-looking`, which ends with its process; without that lock it counts
+  as working. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds. The loop also starts `pr-chain batch-step` on its own 180-second cadence, even while both resume
-  children are busy. The batch turn closes and plans batches under the `batch-step` lock, then leaves any long fixer
-  or refresh chain for a normal resume pass. A GitHub rate limit prevents the turn from starting. Output goes to
-  `<work>/logs/resume.log`, `<work>/logs/resume2.log`, and `<work>/logs/batch-step.log`.
+  children are busy. The batch turn closes and plans batches under the `batch-step` lock. When the open batch ends, it
+  reads the claims again before it plans the next one, so a PR that got ready during the merge goes in too. It leaves
+  any long fixer or refresh chain for a normal resume pass. A GitHub rate limit prevents the turn from starting.
+  Output goes to `<work>/logs/resume.log`, `<work>/logs/resume2.log`, and `<work>/logs/batch-step.log`.
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
+- Places: a pull request or issue holds one of the `limits.prs_at_once` places while a run works on it and while an open
+  pull request is parked in `WAITING-CI` or has an unconfirmed GitHub write. Every other parked state gives the place
+  back. A pull request that a person
+  approved after its screenshots, at the head that has the approval, lands without a place when all are taken, and the log
+  says so. After a new push it needs a place for its new review. Free threads take an approved pull request, like one whose
+  checks have finished, before new issues; they do not wait for the `resume` pass.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
@@ -614,12 +627,13 @@ Even when `[updates] enabled = false`, managed loops and boards still perform ch
 into `<root>/releases/vX.Y.Z/` without switching `current`) so the board can display an upgrade banner.
 Invalid and OS-out-of-range PIDs in saved loop heartbeats are treated as inactive and pruned during managed update checks.
 
-- **Non-breaking releases:** When `[updates] enabled = true`, the loop automatically initiates a graceful drain for
-  its repository, waits until that repository's in-flight chains finish (`active_chains == 0`), activates and validates
-  the release (rolling back automatically on validation failure), and restarts idle loops and boards onto the new version
-  while keeping existing `pr-chain.toml` intact. Other repositories sharing the installation keep running, and `resume`
-  and `batch-step` continue landing approved PRs while a drain waits. A `resume` pass ends between two PRs then, and no new
-  pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
+- **Non-breaking releases:** When `[updates] enabled = true`, the loop activates and validates
+  the release at once (rolling back automatically on validation failure) and keeps the existing `pr-chain.toml` intact.
+  Every loop on the installation then restarts on the new version within one lap and takes its running jobs along: those
+  end on the release they began with, new ones use the new release. No work stops. An upgrade that a person starts drains
+  first: it waits until its repository's in-flight chains finish (`active_chains == 0`). Other repositories keep running,
+  and `resume` and `batch-step` continue landing approved PRs meanwhile. A `resume` pass ends between two PRs then, and no
+  new pass starts after `[updates] drain_resume_minutes` (default `20`), so the drain of a busy repository comes to an end. When `[updates] enabled = false`, the board shows an
   **Update Available** banner with an **OK, Drain & Upgrade** confirmation modal (and `/config` provides an **Updates**
   card to check on demand or toggle auto-updates).
 - **Breaking releases:** Any release marked breaking in `chain/migrations.json`, any major version bump, or any release
