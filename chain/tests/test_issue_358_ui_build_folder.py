@@ -172,7 +172,7 @@ class Setting(unittest.TestCase):
 
     def test_default_is_the_dist_folder_of_the_frontend(self):
         self.assertEqual(self.load(frontend_dir="web"), ("web/dist",))
-        self.assertEqual(self.load(), ())
+        self.assertEqual(self.load(), ("dist",))
 
     def test_only_folders_inside_the_repository_are_accepted(self):
         self.assertEqual(self.load(build_dirs=["a/out", "b"]), ("a/out", "b"))
