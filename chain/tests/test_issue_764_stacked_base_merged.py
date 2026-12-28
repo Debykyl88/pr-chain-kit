@@ -128,6 +128,35 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertEqual(query.call_count, 2)
         self.pc.sh.assert_not_called()
 
+    def test_owner_lookup_fails_closed_when_cli_limit_is_reached(self):
+        self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
+        owners = [{"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False}]
+        owners.extend(
+            {"number": number, "state": "CLOSED", "baseRefName": "main", "isCrossRepository": False}
+            for number in range(100, 1099)
+        )
+        owners.append({"number": 9, "state": "OPEN", "baseRefName": "main", "isCrossRepository": False})
+
+        def limited(*args):
+            return owners[:1000 if "--limit" in args else 30]
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "GH_CACHE", Path(scratch)),
+            patch.object(self.pc, "DRY", False),
+            patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
+            patch.object(self.pc, "gh_json", side_effect=limited),
+            patch.object(
+                self.pc,
+                "move_pr_base",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as move,
+        ):
+            moved = shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature-reused"))
+
+        self.assertFalse(moved, "a truncated owner list cannot prove that the base owner merged")
+        move.assert_not_called()
+
     def test_base_merged_into_main_is_taken_up(self):
         self.assertTrue(self.candidate("feature-merged"))
 
