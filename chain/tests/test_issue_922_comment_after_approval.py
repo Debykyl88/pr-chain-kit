@@ -80,16 +80,17 @@ class CommentAfterApproval(unittest.TestCase):
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
 
     def test_the_pull_request_is_not_planned_into_a_group(self):
-        planned, ended = [], []
+        planned, ended, resumed = [], [], []
         self.patch("pr_info", lambda _n, **_kw: self.info)
         self.patch("exclusion", lambda *_a: None)
         self.patch("die", lambda n, status, why: ended.append((n, status)) or status)
         self.patch("batch_plan", lambda b, live, ready, *_a: planned.extend(set(ready) - _a[0]))
+        self.patch("run_chain", lambda n, *_a, **_kw: resumed.append(n) or "AWAIT-HUMAN")
         self.patch("_shared_batch_finish_claims", lambda: None)
         pc._batch_step_body(types.SimpleNamespace())
-        self.assertEqual((planned, ended), ([], [(PR, "NEEDS-PERSON")]))
+        self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
-    def test_a_landing_that_waited_does_not_go_on(self):
+    def test_a_landing_that_waited_routes_feedback_through_the_human_gate_path(self):
         for status in ("WAITING-CI", "LAND-STOPPED"):
             with self.subTest(status=status):
                 saved = {**STATE, "status": status}
@@ -99,8 +100,13 @@ class CommentAfterApproval(unittest.TestCase):
                     external_context={}, shared=types.SimpleNamespace(
                         verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
                         restored_state={"saved_state": saved}))
-                route = pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
-                self.assertEqual((route, ctx.why.split(";")[0]), ("new_pr", f"saved {status} without the approval this pull request needs"))
+                seeds = []
+                with patch.object(
+                    pc, "prepare_shared_human_seed",
+                    lambda *_args, calls=seeds: calls.append(True) or str(self.work / "seed"), create=True,
+                ):
+                    route = pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
+                self.assertEqual((route, seeds), ("resume_seed_check", [True]))
 
 
 if __name__ == "__main__":
