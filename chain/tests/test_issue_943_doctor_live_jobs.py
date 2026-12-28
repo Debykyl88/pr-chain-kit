@@ -162,6 +162,19 @@ except SystemExit:
         finally:
             active.chmod(0o755)
 
+    def test_cleanup_removes_leftovers_when_activity_directory_creation_fails(self):
+        active = self.work / "active-runs"
+        original_mkdir = Path.mkdir
+
+        def denied(path, *args, **kwargs):
+            if path == active:
+                raise PermissionError("activity directory cannot be created")
+            return original_mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", denied):
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+        self.assertFalse(self.folder.exists())
+
     def test_cleanup_removes_leftovers_when_activity_path_is_a_file(self):
         (self.work / "active-runs").write_text("stale data")
         self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
