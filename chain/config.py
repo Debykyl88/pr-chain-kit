@@ -213,7 +213,7 @@ def check_tuning(table) -> dict:
         if name not in TUNING:
             raise SystemExit(f"settings [tuning] {name!r}: unknown setting (docs/OPERATOR.md lists them)")
         default, low, high = TUNING[name][:3]
-        kinds = (int,) if type(default) is int else (int, float)
+        kinds = (int,) if type(default) is int and all(type(bound) is int for bound in (low, high)) else (int, float)
         if type(value) not in kinds or not low <= value <= high:  # a NaN fails the comparison
             kind = "a whole number" if kinds == (int,) else "a number"
             raise SystemExit(f"settings [tuning] {name} = {value!r}: expected {kind} from {low} to {high}")
