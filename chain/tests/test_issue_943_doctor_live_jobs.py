@@ -191,6 +191,29 @@ except SystemExit:
         self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
         self.assertTrue(self.folder.exists())
 
+    def test_doctor_and_clean_leave_running_pr_alone_when_activity_lock_is_unreadable(self):
+        active = self.work / "active-runs"
+        active.mkdir()
+        original_open = Path.open
+        original_access = os.access
+
+        def denied_open(path, *args, **kwargs):
+            if path == active / f".pr-{PR}.lock":
+                raise PermissionError("activity lock is unreadable")
+            return original_open(path, *args, **kwargs)
+
+        def denied_access(path, mode):
+            if Path(path) == active:
+                return False
+            return original_access(path, mode)
+
+        with patch.object(Path, "open", denied_open), patch.object(os, "access", denied_access):
+            pc.doctor()
+            self.assertEqual(self.status(), "running")
+            self.assertTrue(self.folder.is_dir())
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+        self.assertTrue(self.folder.is_dir())
+
     def test_a_job_that_died_is_still_repaired(self):
         entry = self.job()
         record = json.loads(entry.read_text())
