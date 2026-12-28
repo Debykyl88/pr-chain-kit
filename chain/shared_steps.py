@@ -927,13 +927,23 @@ def _verify(ctx, kind, *, delay=True):
                 limit_focus = ctx.limits.get("prs_at_once", ctx.pc.LIM.get("prs_at_once", float("inf")))
                 limit_open = ctx.limits.get("max_open_prs", ctx.pc.LIM.get("max_open_prs", float("inf")))
 
+                branches = {}
+
                 def open_chain_prs():
-                    return {
-                        row["number"]
+                    branches.update(
+                        (row["number"], row.get("headRefName") or "")
                         for row in _open_prs(ctx, links=False)
                         if type(row.get("number")) is int
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
-                    }
+                    )
+                    return set(branches)
+
+                def on_hold_list(pr):
+                    try:
+                        numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+                    except (OSError, UnicodeError):
+                        return False  # an unreadable list frees nothing: count as before
+                    return pr in numbered or any(branches.get(pr, "").startswith(p) for p in prefixes)
 
                 capacity = shared_capacity.reserve(
                     authority,
@@ -941,6 +951,7 @@ def _verify(ctx, kind, *, delay=True):
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
+                    held=on_hold_list,
                     report=counted,
                 )
                 for released_kind, released_number in counted.get("released", ()):
@@ -952,6 +963,9 @@ def _verify(ctx, kind, *, delay=True):
                         "the PR is no longer counted as an open chain PR while waiting for CI checks",
                         report=counted,
                     )
+                for held_kind, held_number in counted.get("on_hold", ()):
+                    place_log.note(ctx.pc, held_kind, held_number, place_log.GAVE_BACK,
+                                   "it is on the hold list and only waits for CI checks", report=counted)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 for released_kind, released_number in counted.get("released", ()):
@@ -1522,6 +1536,7 @@ def _pr_is_candidate(ctx, pr):
     except (OSError, ValueError):
         return False
     status = state.get("status")
+    stop_why = str(state.get("why") or "")
     saved_head = state.get("head")
     current_head = pr.get("headRefOid")
     new_head_lift = (
@@ -1536,8 +1551,20 @@ def _pr_is_candidate(ctx, pr):
     # that saw its closure should agree with a fresh host when GitHub reports OPEN.
     if state.get("status") == "CLOSED" and pr.get("state") != "OPEN":
         return False
-    if state.get("operator_stopped") or (
-        status in ("STUCK", "POLICY-HOLD", "MERGED") and not new_head_lift
+    if (
+        (
+            state.get("operator_stopped")
+            and state.get("status") != "STOPPED"
+        )
+        or (
+            status == "STOPPED"
+            and (
+                stop_why.startswith("STOP file")
+                or (state.get("operator_stopped") and not stop_why.startswith("doctor:"))
+            )
+        )
+        or (status in ("STUCK", "POLICY-HOLD") and not new_head_lift)
+        or status == "MERGED"
     ):
         return False
     if state.get("status") == "NEEDS-PERSON" and not _is_configuration_park(ctx, state):
@@ -1610,6 +1637,22 @@ def remote_resume_candidates(ctx):
         if snapshot is None or _claim_lifecycle(snapshot) != "waiting":
             continue
         if why := ctx.pc.exclusion(number, pr.get("headRefName") or ""):
+            branch = pr.get("headRefName") or ""
+            try:
+                numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+            except (AttributeError, OSError, UnicodeError):
+                numbered, prefixes = {}, {}
+            if (number in numbered or any(branch.startswith(prefix) for prefix in prefixes)):
+                import shared_capacity
+
+                try:
+                    released = shared_capacity.release_held_ci_wait(authority, snapshot)
+                except Exception as exc:  # noqa: BLE001 -- a failed cleanup must not block other resume candidates
+                    ctx.pc.log(f"#{number} held CI place cleanup failed: {str(exc)[:140]}")
+                else:
+                    if released:
+                        place_log.note(ctx.pc, "pr", number, place_log.GAVE_BACK,
+                                       "it is on the hold list and only waits for CI checks", echo=False)
             place_log.note(ctx.pc, "pr", number, place_log.NOT_TRIED, why, echo=False)
             continue
         try:
@@ -1988,6 +2031,21 @@ def preview_prs(pc):
     return prs
 
 
+def _open_pr_places_full(ctx, prs):
+    """Whether max_open_prs leaves no place for a new issue; says so in the log."""
+    import shared_capacity
+
+    limits = getattr(ctx, "limits", None) or {}
+    limit = limits.get("max_open_prs", getattr(ctx.pc, "LIM", {}).get("max_open_prs", float("inf")))
+    ours = {row["number"] for row in prs
+            if type(row.get("number")) is int and ctx.pc.is_our_author((row.get("author") or {}).get("login"))}
+    taken = shared_capacity.open_pr_places_taken(
+        _authority(ctx), ctx.pc.REPO, max_open_prs=limit, open_prs=ours)
+    if taken is not None:
+        ctx.pc.log(f"no new issue is chosen: {taken} of {limit:g} open chain PR places are taken (max_open_prs)")
+    return taken is not None
+
+
 def _choose(ctx):
     entry = ctx.external_entry or "auto"
     requested = ctx.external_context
@@ -2059,6 +2117,8 @@ def _choose(ctx):
             urgent = set(policy.get("urgent_issue_priorities", ["priority/p0", "priority/p1"]))
             candidates = [issue for issue in candidates if policy.get("urgent_issue_preempts_lower_priority_pr", True)
                           and _label_names(issue) & urgent and _priority(issue, order) < selected_pr["prio"]]
+        if candidates and _open_pr_places_full(ctx, all_prs):
+            candidates = []
         selected_issue = _first_available(ctx, "issue", candidates)
     if selected_issue:
         return {
@@ -3812,6 +3872,21 @@ def shared_screenshot_approval(ctx, args):
     return screenshot_decision(ctx, ctx.shared.config["approval"])
 
 
+def _open_comment(ctx, saved, head, *, allow_pr_move=False):
+    """Send a person's unanswered comment to the fixer. A new review would post new pictures, and the comment would be too old (#899)."""
+    gate = saved.get("gate_head")
+    if not saved.get("gate_at") or not gate:
+        return False
+    if gate != head:
+        ctx.pc.fetch(ctx.info or ctx.pc.pr_info(ctx.pr))
+        if not allow_pr_move and not ctx.pc.main_only_move(gate, head):
+            return False
+    kind, notes = ctx.pc.human_signal(ctx.pr, saved)
+    if kind == "feedback":
+        ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, {**saved, "gate_head": head}, notes))
+    return kind == "feedback"
+
+
 def _needs_a_person(ctx, info):
     """The rule of chain_steps.mark_ready, for a route that skipped pr_open: changed screens or a breaking dependency (#920)."""
     screens = any(ctx.pc.UI_RE.search(row["path"]) for row in info["files"])
@@ -3869,7 +3944,9 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "saved gate/CI state belongs to a different PR head; restarting review on the current head"
         ctx.prev = {}
         ctx.shared.resume_status = None
-        return "new_pr"
+        return "resume_seed_check" if _open_comment(
+            ctx, state, current_head, allow_pr_move=state.get("status") == "AWAIT-HUMAN"
+        ) else "new_pr"
     if state.get("status") == "BATCH-READY" and (getattr(ctx, "external_context", None) or {}).get("batch_ready_unapproved"):
         # The resume pass found no shared claim waiting at BATCH-READY for this head: the local save alone is no approval (#497).
         ctx.counts.clear()
@@ -3891,7 +3968,8 @@ def shared_resume_dispatch(ctx, args):
     if status in restart_statuses:
         ctx.counts.clear()
         ctx.pc.set_state(ctx.pr, **state)
-        return "new_pr"
+        saved = json.loads(st_path.read_text()) if st_path.exists() else state  # with the comments a fixer has disputed
+        return "resume_seed_check" if _open_comment(ctx, saved, current_head) else "new_pr"
     waited = status == "LAND-STOPPED" or status == "WAITING-CI" and state.get("ci_wait") != "review"
     if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
         try:
@@ -3905,6 +3983,8 @@ def shared_resume_dispatch(ctx, args):
             return "unknown"
         if unapproved:
             ctx.counts.clear()
+            if _open_comment(ctx, state, current_head):
+                return "resume_seed_check"
             ctx.why = f"saved {status} without the approval this pull request needs; the run starts over at this head and asks for it"
             ctx.prev = {}
             ctx.shared.resume_status = None
@@ -3919,17 +3999,7 @@ def shared_resume_dispatch(ctx, args):
             ctx.approved = state
             return "resume_land_try"
         if kind == "feedback":
-            seed = (
-                ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload)
-                if hasattr(ctx.pc, "prepare_shared_human_seed")
-                else None
-            )
-            if seed is None:
-                ctx.why = (
-                    "human feedback was detected but no verified seed was prepared"
-                )
-                return "unknown"
-            ctx.seed = Path(seed)
+            ctx.seed = Path(ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload))
             return "resume_seed_check"
         return "unknown"
     if status == "WAITING-CI":
