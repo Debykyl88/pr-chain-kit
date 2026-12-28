@@ -1493,14 +1493,17 @@ def _passed_over(ctx, number, what, exc):
 
 
 def _local_save(ctx, number):
-    """This host's save of a pull request: {} without one, None when it cannot be read."""
+    """This host's save of a pull request: {} without one, None when unreadable or not an object."""
     try:
         path = ctx.pc.state_path(number)
         state = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _passed_over(ctx, number, "saved work", exc)
         return None
-    return state if isinstance(state, dict) else {}
+    if not isinstance(state, dict):
+        _passed_over(ctx, number, "saved work", ValueError("saved state is not an object"))
+        return None
+    return state
 
 
 def _park_released(ctx, number, snapshot):
