@@ -951,7 +951,7 @@ def last_agent_runs():
         if len(choices) != 2:
             continue
         previous = previous_ambiguous.get(date)
-        if previous and event["wall"] < previous["wall"]:
+        if previous and event["wall"] <= previous["wall"]:
             fold_after.setdefault(date, event["index"])
         previous_ambiguous[date] = event
 
