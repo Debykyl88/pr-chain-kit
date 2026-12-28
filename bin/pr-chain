@@ -50,6 +50,7 @@ import argparse
 import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 import errno
 import fcntl
 import hashlib
@@ -863,7 +864,7 @@ def gh_cached(key, ttl, *args):
 
 
 def ledger(**kw):
-    kw["ts"] = now()
+    kw["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z") if kw.get("stage") == "agent" else now()
     with open(LEDGER, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
 
@@ -890,13 +891,13 @@ def agent_run_count(pr):
 
 
 def last_agent_runs():
-    """{PR number: local time its latest agent run was recorded}. An order only, so unreadable rows are skipped."""
+    """{PR number: UTC sort key for its latest agent run}. Legacy repeated-hour rows use ledger order to resolve the fold."""
     try:
         lines = LEDGER.read_text().splitlines()
     except (OSError, UnicodeError):
         return {}
-    last = {}
-    for line in lines:
+    events = []
+    for index, line in enumerate(lines):
         if '"agent"' not in line:
             continue
         try:
@@ -911,11 +912,54 @@ def last_agent_runs():
         ):
             continue
         try:
-            parsed = time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
-        except ValueError:
+            parsed = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S%z")
+            if parsed.utcoffset() is None:
+                raise ValueError("timestamp has no offset")
+            at = parsed.timestamp()
+            events.append({"index": index, "pr": row["pr"], "at": at})
             continue
-        timestamp = time.strftime("%Y-%m-%dT%H:%M:%S", parsed)
-        last[row["pr"]] = max(last.get(row["pr"], ""), timestamp)
+        except (ValueError, OverflowError, OSError):
+            pass
+        try:
+            parsed = time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
+            choices = {}
+            for isdst in (0, 1):
+                candidate = time.mktime(tuple(parsed[:8]) + (isdst,))
+                if time.localtime(candidate)[:6] == parsed[:6]:
+                    choices[isdst] = candidate
+            at = time.mktime(parsed)
+        except (ValueError, OverflowError, OSError):
+            continue
+        events.append({
+            "index": index,
+            "pr": row["pr"],
+            "date": parsed[:3],
+            "wall": parsed[:6],
+            "choices": choices,
+            "at": at,
+        })
+
+    fold_after = {}
+    previous_ambiguous = {}
+    for event in events:
+        choices = event.get("choices", {})
+        date = event.get("date")
+        if len(choices) != 2:
+            continue
+        previous = previous_ambiguous.get(date)
+        if previous and event["wall"] < previous["wall"]:
+            fold_after.setdefault(date, event["index"])
+        previous_ambiguous[date] = event
+
+    last = {}
+    for event in events:
+        choices = event.get("choices", {})
+        date = event.get("date")
+        if len(choices) == 2 and date in fold_after:
+            isdst = 0 if event["index"] >= fold_after[date] else 1
+            event["at"] = choices[isdst]
+        timestamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(event["at"]))
+        last[event["pr"]] = max(last.get(event["pr"], ""), timestamp)
     return last
 
 
