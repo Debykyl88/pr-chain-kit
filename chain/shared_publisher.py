@@ -9,6 +9,9 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
+import github
+from shared_authority import PendingEffect as AuthorityPendingEffect
+
 
 class PendingEffect(RuntimeError):
     """This operation requires authoritative reconciliation before another write."""
@@ -22,6 +25,8 @@ class Confirmed:
 
 
 Unknown = object()
+TIMELINE_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
+Absent = object()  # a complete read of the provider found no trace of the write; Unknown says nothing about it
 
 
 class Publisher:
@@ -41,12 +46,21 @@ class Publisher:
             return self._perform_locked(operation_id, kind, details, send, reconcile)
 
     def _perform_locked(self, operation_id, kind, details, send, reconcile):
-        status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        try:
+            status = self.authority.begin_effect(self.snapshot, operation_id, kind, details)
+        except AuthorityPendingEffect as exc:
+            if kind != "github-timeline":
+                raise
+            raise PendingEffect(str(exc)) from exc
         if status.completed:
             return status.result
         if status.started:
             try:
                 value = send()
+            except github.Limited:
+                if kind == "stage-comment":  # one request, and a refused request was not carried out (#729)
+                    self.authority.drop_effect(self.snapshot, operation_id)
+                raise
             except Exception as exc:
                 if reconcile is None:
                     raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
@@ -58,6 +72,16 @@ class Publisher:
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if (kind == "github-timeline"
+                    and self.authority.retry_pending_timeline_effect(
+                        self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
+                    )):
+                try:
+                    value = send()
+                except Exception as exc:
+                    raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
+                self.authority.finish_effect(self.snapshot, operation_id, value)
+                return value
         raise PendingEffect(f"{kind} is pending reconciliation")
 
     def command(self, argv, run, *, operation_id, reconcile=None):
@@ -114,12 +138,14 @@ def _find_created_pr(details):
     repo, branch = details["repository"], details["head"]
     query = urlencode({"state": "all", "head": repo.split("/")[0] + ":" + branch, "base": details["base"], "per_page": 100})
     response = github.run(["api", f"repos/{repo}/pulls?{query}", "--paginate", "--slurp"], check=True)
-    matches = [pr for page in json.loads(response.stdout) for pr in page
+    rows = [pr for page in json.loads(response.stdout) for pr in page]
+    matches = [pr for pr in rows
                if matches_publisher(pr, details) and details["marker"] in (pr.get("body") or "").splitlines()
                and pr["base"]["ref"] == details["base"] and pr["head"]["ref"] == branch
                and ((pr["head"].get("repo") or {}).get("full_name") or "").lower() == repo.lower()]
     if len(matches) != 1:
-        return Unknown
+        # A row with this marker that does not match in full, such as another account's, is not proof of absence.
+        return Unknown if any(details["marker"] in (pr.get("body") or "") for pr in rows) else Absent
     return _pr_receipt(matches[0].get("html_url"), repo)
 
 
@@ -265,20 +291,28 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
 
 
-def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False):
-    """Resume any supported pending GitHub write by reading the provider's state; ``resend`` may repeat a lost label."""
+def reconcile_pending_publication(authority, snapshot, github_config, *, visibility_request=None, resend=False, own_run=None):
+    """Resume any supported pending GitHub write by reading the provider's state.
+
+    ``resend`` may repeat a lost label and drop a lost comment or batch request once the worker is gone. ``own_run`` lets
+    the run that holds the operation lock do that at once for its own label or status comment (#906).
+    """
     pending = snapshot.record.pending_effect
     if pending and pending["kind"] in {"stage-label", "stage-comment", "issue-fields", "label-definition"}:
         from shared_visibility import reconcile_pending
 
         if visibility_request is not None:
-            return reconcile_pending(authority, snapshot, github_config, request=visibility_request, resend=resend)
-        return reconcile_pending(authority, snapshot, github_config, resend=resend)
-    return reconcile_pending_command(authority, snapshot)
+            return reconcile_pending(authority, snapshot, github_config, request=visibility_request, resend=resend, own_run=own_run)
+        return reconcile_pending(authority, snapshot, github_config, resend=resend, own_run=own_run)
+    return reconcile_pending_command(authority, snapshot, resend=resend)
 
 
-def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr):
-    """Confirm a create by marker, repository, branch and base without sending a second create."""
+def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, resend=False):
+    """Confirm a create by marker, repository, branch and base without sending a second create.
+
+    With ``resend``, a batch request GitHub does not have is dropped once every member's worker is gone, so a later
+    pass plans the batch again (#729).
+    """
     pending = snapshot.record.pending_effect
     if not pending:
         return True
@@ -294,9 +328,14 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr):
         outcome = observe(pending["details"])
     else:
         outcome = lookup(pending["details"])
-    if not isinstance(outcome, Confirmed):
-        return False
-    if group := pending.get("batch"):
+    group = pending.get("batch")
+    lost = outcome is Absent and resend and bool(group)
+    if not isinstance(outcome, Confirmed) and not lost:
+        return (pending["kind"] == "github-timeline"
+                and authority.expire_pending_timeline_effect(
+                    snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
+                ))
+    if group:
         from shared_authority import ResourceIdentity, ResourceKind
         from shared_batch import BatchPublisher
         snapshots = []
@@ -305,6 +344,10 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr):
             if member is None or member.record.generation != generation:
                 return False
             snapshots.append(member)
+        if lost:
+            from shared_visibility import worker_gone
+            return (all(worker_gone(member.record) for member in snapshots)
+                    and BatchPublisher(authority, snapshots).authority.drop_effect(None, pending["operation_id"]))
         BatchPublisher(authority, snapshots).authority.finish_effect(None, pending["operation_id"], outcome.value)
     else:
         authority.finish_effect(snapshot, pending["operation_id"], outcome.value)
