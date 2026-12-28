@@ -263,6 +263,11 @@ class BlockedShot(unittest.TestCase):
         )
         self.assertFalse(self.blocked(finding))
 
+    def test_a_wrapped_second_refusal_outside_an_opened_folder_keeps_the_finding(self):
+        finding = (self.REFUSED + "\n  Second refused write: EROFS: read-only file system, "
+                   "open '/work/web/frontend/src/proof.png'")
+        self.assertFalse(self.blocked(finding))
+
     def test_a_permission_or_missing_file_inside_an_opened_folder_stays_a_finding(self):
         pc = entry.SharedWorkerEntryTest.pc
         with tempfile.TemporaryDirectory() as temporary:
