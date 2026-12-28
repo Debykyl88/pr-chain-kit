@@ -99,5 +99,68 @@ def test_quota_writer_blocks_new_start_while_existing_attempt_finishes(monkeypat
     assert not started_during_pause_handoff, "a new stage started while the quota writer waited for an active run"
 
 
+def test_stage_paused_before_launch_rechecks_after_quota_pause_is_saved(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+
+    later_at_home, release_later = Event(), Event()
+    pause_saved, later_started = Event(), Event()
+    home_calls = [0]
+    starts = []
+
+    def make_home():
+        home_calls[0] += 1
+        if home_calls[0] == 1:
+            later_at_home.set()
+            assert release_later.wait(timeout=3)
+        return tmp_path
+
+    monkeypatch.setattr(pc.config, "make_stage_home", make_home)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+    real_write = pc.write_model_limits
+
+    def record_pause(rows):
+        real_write(rows)
+        if "solo" in rows and rows["solo"].get("next_check", 0) > pc.limit_now():
+            pause_saved.set()
+
+    monkeypatch.setattr(pc, "write_model_limits", record_pause)
+
+    def attempt(_role, _model, _brief, _cwd, outdir, pr, *_args, **_kwargs):
+        starts.append(pr)
+        if pr == "quota":
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1}
+        later_started.set()
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    model = pc.resolve_cmd("cmd:solo")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        later = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "later", "later")
+        assert later_at_home.wait(timeout=3)
+        quota = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "quota", "quota")
+        assert pause_saved.wait(timeout=3), "quota pause was not persisted"
+        release_later.set()
+        started_after_pause = later_started.wait(timeout=2)
+        if started_after_pause:
+            later.result(timeout=3)
+        else:
+            with pytest.raises(pc.ModelLimit):
+                later.result(timeout=3)
+        with pytest.raises(pc.ModelLimit):
+            quota.result(timeout=3)
+
+    assert not started_after_pause, f"a stage started after the quota pause was saved: {starts}"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
