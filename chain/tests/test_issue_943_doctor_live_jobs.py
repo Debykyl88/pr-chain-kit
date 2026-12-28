@@ -94,6 +94,11 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
         self.assertTrue(self.folder.is_dir())
 
+    def test_clean_with_no_work_directory_is_a_noop(self):
+        missing = self.work.parent / "missing-work"
+        with patch.object(pc, "WORK", missing):
+            self.assertEqual(pc.cleanup_pr(PR), 0)
+
     def test_a_job_that_died_is_still_repaired(self):
         entry = self.job()
         record = json.loads(entry.read_text())
