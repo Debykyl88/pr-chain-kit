@@ -3,6 +3,7 @@ import ast
 import importlib
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -249,6 +250,48 @@ def scan(source):
         )
 
     tree = ast.parse(source)
+
+    modules, symbols = {}, {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Import):
+            for imported in statement.names:
+                bound = imported.asname or imported.name.split(".")[0]
+                modules[bound] = imported.name if imported.asname else imported.name.split(".")[0]
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
+            for imported in statement.names:
+                if imported.name != "*":
+                    symbols[imported.asname or imported.name] = f"{statement.module}.{imported.name}"
+
+    def qualified_name(node):
+        if isinstance(node, ast.Name):
+            return symbols.get(node.id, modules.get(node.id))
+        if isinstance(node, ast.Attribute):
+            base = qualified_name(node.value)
+            return f"{base}.{node.attr}" if base else None
+        return None
+
+    def positional_parameters(func):
+        qualified = qualified_name(func)
+        if not qualified:
+            return ()
+        parts = qualified.split(".")
+        for split_at in range(len(parts) - 1, 0, -1):
+            module_name = ".".join(parts[:split_at])
+            if module_name.split(".", 1)[0] not in sys.stdlib_module_names:
+                continue
+            try:
+                obj = importlib.import_module(module_name)
+                for part in parts[split_at:]:
+                    obj = getattr(obj, part)
+                signature = inspect.signature(obj)
+            except (AttributeError, ImportError, TypeError, ValueError):
+                continue
+            return tuple(
+                parameter.name for parameter in signature.parameters.values()
+                if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            )
+        return ()
+
     tuning_values = set()
     for statement in tree.body:
         targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target] if isinstance(statement, ast.AnnAssign) else []
@@ -294,6 +337,11 @@ def scan(source):
                 for arg in node.args:
                     for value in number_parts(arg, include_zero=True, coerced_strings=True):
                         hit(node, fn, value)
+            elif fn not in CALLS:
+                for index, parameter in enumerate(positional_parameters(node.func)[:len(node.args)]):
+                    if TUNING_CONTEXT.search(parameter):
+                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                            hit(node, parameter, value)
             if fn == "range" and node.args:
                 values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
                           else fallback_parts(node.args[-1], include_zero=True, scan_get_defaults=True))
