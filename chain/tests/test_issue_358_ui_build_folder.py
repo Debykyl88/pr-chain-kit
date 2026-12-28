@@ -215,7 +215,7 @@ class BlockedShot(unittest.TestCase):
         pc = entry.SharedWorkerEntryTest.pc
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            work, packages = root / "worktree", root / "private-packages"
+            work, packages = root / "worktree", root / "private-packages" / "worker" / "node_modules"
             cache = packages / ".vite-temp"
             cache.mkdir(parents=True)
             (work / "web").mkdir(parents=True)
@@ -226,6 +226,24 @@ class BlockedShot(unittest.TestCase):
             opened = ("web/node_modules/.vite-temp", str(cache))
             with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=(), ui_frontend_dir="web")):
                 self.assertTrue(pc.shot_blocked_by_sandbox(finding, work, opened))
+
+    def test_a_vite_cache_symlink_cannot_open_an_unrelated_package(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "worktree"
+            entry.make_repo(work)
+            packages = root / "frontend-deps" / "worker-copies" / "worker" / "node_modules"
+            (packages / "kept").mkdir(parents=True)
+            (packages / "kept/index.js").write_text("package\n")
+            (work / "web").mkdir()
+            (work / "web/node_modules").symlink_to(packages, target_is_directory=True)
+            (work / ".git/info/exclude").write_text("/web/node_modules\n")
+            (packages / ".vite-temp").symlink_to("kept", target_is_directory=True)
+            with patch.object(pc, "WORK", root), patch.object(
+                    pc, "CFG", SimpleNamespace(ui_build_dirs=(), ui_frontend_dir="web")):
+                opened = pc.ui_build_folders("ui", work)
+            self.assertNotIn(packages / "kept", opened, f"non-cache package folder made writable: {opened}")
 
     def test_a_rejected_build_directory_does_not_count_as_chain_provided(self):
         pc = entry.SharedWorkerEntryTest.pc
