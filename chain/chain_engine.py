@@ -290,7 +290,10 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             activity.clear()
             at = "CLAIMED"
             continue
-        activity.update(ctx.shared.owner, at)
+        if activity.update(ctx.shared.owner, at) is False:
+            ctx.why = f"could not publish live activity before {at}; retrying this run"
+            at = "RECOVERY-RETRY"
+            continue
         # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.
         # The shared registry contains only the split-manifest handlers, while validation uses the merged registry above.
         handler = chain_steps.STEPS.get(node["do"])

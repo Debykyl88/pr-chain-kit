@@ -43,7 +43,7 @@ class Activity:
     def update(self, owner, node):
         if self.path is None or owner is None or owner.kind not in ("issue", "pr"):
             self.clear()
-            return
+            return True
         if self.record is None or self.record["generation"] != owner.generation:
             pid = os.getpid()
             record = {
@@ -60,13 +60,14 @@ class Activity:
                 write_json_atomic(self.path, record)
             except OSError:
                 if self.path == self.fallback_path or self.fallback_path is None:
-                    return  # board visibility cannot decide claim ownership
+                    return False
                 try:
                     write_json_atomic(self.fallback_path, record)
                 except OSError:
-                    return  # board visibility cannot decide claim ownership
+                    return False
                 self.path = self.fallback_path
             self.record = record
+        return True
 
 
 def _live_runs(work, *, strict):
