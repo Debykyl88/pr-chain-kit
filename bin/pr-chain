@@ -4447,6 +4447,18 @@ def report_section(text, name):
     return m.group(1).strip() if m else ""
 
 
+# a line under "Checks run" that says what was not done, or only names commits; when in doubt the issue stays open
+NO_ATTEMPT = re.compile(r"\W*((no|not|none|nothing|n/?a|(test|fix) commit)\b.*)?\W*", re.I)
+
+
+def reproduction_failed(report):
+    """True when the builder ran something and the problem did not happen (#791). Words after the ending name what it could
+    not run, and a report with no attempt proves nothing: both leave the issue open."""
+    *lines, ending = report.splitlines()
+    return (ending.strip().rstrip(".").casefold() == "blocked cannot reproduce"
+            and any(not NO_ATTEMPT.fullmatch(line) for line in report_section("\n".join(lines), "Checks run").splitlines()))
+
+
 def close_unreproduced(n, report):
     """The builder followed the issue and could not make the problem happen: close the issue as not reproducible with
     what it tried, so it stops coming back to the queue. A person reopens it with more detail, and a reopened issue is
@@ -5007,7 +5019,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                                      retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
             end = issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
             # a generated main-red report stays open: the loop retries it when main moves (OPERATOR.md, issue retries)
-            if (status.casefold().startswith("blocked cannot reproduce")
+            if (text and reproduction_failed(text)
                     and not re.search(r"(?m)^<!-- main-red:[0-9a-f]{40} -->", info.get("body") or "")):
                 close_unreproduced(n, text)
             return end

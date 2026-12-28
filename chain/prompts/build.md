@@ -21,10 +21,11 @@ merge gate rejects, which costs a whole fixer round before any review starts.
 1. Write the acceptance list. In {{DIR}}/accept.md put one line per thing the issue asks for: the input or situation, and what
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code, not by reading it. Find the shortest command or test that shows the wrong behavior on {{BASE_BRANCH}} at {{MAIN}}.
-   If you cannot reproduce it, build nothing: write the report with the commands and their output and end
-   `BLOCKED cannot reproduce`. That ending closes the issue as not reproducible, with your `## Checks run` and `## Not done`
-   as the closing comment, so first follow the issue's own steps to reproduce, on every viewport and input it names, and list
-   each attempt and what you saw under `## Checks run`. Anything you could not try goes under `## Not done`.
+   If you cannot reproduce it, build nothing: write the report with the commands and their output and end it with one of:
+   - `BLOCKED cannot reproduce` (exactly that): you ran the issue's own steps, on every viewport and input it names, and it
+     did not happen. This closes the issue with your `## Checks run` and `## Not done` as the comment: list each attempt there.
+   - `BLOCKED cannot run here: <what is missing>`: a step needs a service you may not start, another system or device, or a
+     change that is not merged. The issue stays open. Reading or searching the code is no attempt.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. Fix every sibling
    you can prove; list the ones you could not prove under `Not done` in the report.
