@@ -2675,6 +2675,8 @@ def cleanup_pr(pr, force=False, quiet=False):
     Leftovers of finished PRs are what fills the disk. Returns how many worktrees went."""
     if DRY:
         return 0
+    if not WORK.is_dir():
+        return 0
     with shared_activity.run_lock(WORK, "pr", int(pr)):
         if job_elsewhere(pr):
             return 0  # a chain is working on it right now
