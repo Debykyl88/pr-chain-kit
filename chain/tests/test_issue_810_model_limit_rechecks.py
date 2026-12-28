@@ -369,6 +369,58 @@ def test_quota_result_blocks_a_new_start_until_the_pause_is_saved(monkeypatch, t
     assert starts == ["quota"], starts
 
 
+def test_new_start_waits_for_quota_pause_after_agent_result(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: tmp_path)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+    result_seen, release_result = Event(), Event()
+    second_started = Event()
+
+    class DelayedQuotaResult(dict):
+        delayed = False
+
+        def get(self, key, default=None):
+            if key == "rc" and not self.delayed:
+                self.delayed = True
+                result_seen.set()
+                assert release_result.wait(timeout=3)
+            return super().get(key, default)
+
+    def attempt(_role, _model, _brief, _cwd, outdir, pr, *_args, **_kwargs):
+        if pr == "quota":
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return DelayedQuotaResult(rc=1)
+        second_started.set()
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    model = SimpleNamespace(name="solo")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        quota = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "quota", "quota")
+        assert result_seen.wait(timeout=3)
+        later = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "later", "later")
+        started_before_save = second_started.wait(timeout=0.5)
+        release_result.set()
+        with pytest.raises(pc.ModelLimit):
+            quota.result(timeout=3)
+        if started_before_save:
+            later.result(timeout=3)
+        else:
+            with pytest.raises(pc.ModelLimit):
+                later.result(timeout=3)
+
+    assert not started_before_save, "new stage started after quota result but before pause save"
+
+
 def test_failed_overlapping_check_does_not_restore_a_cleared_pause(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
