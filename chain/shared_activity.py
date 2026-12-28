@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import socket
+import stat
 import time
 import uuid
 from contextlib import contextmanager, suppress
@@ -20,15 +21,12 @@ def run_lock(work, kind, number, *, allow_unlocked_read=False):
         path.mkdir(exist_ok=True)
     except FileExistsError:
         if not path.is_dir():
-            yield False
+            yield None
             return
     except OSError:
         if not allow_unlocked_read:
             raise
-        if not work.is_dir() or path.exists() or not os.access(work, os.R_OK | os.X_OK):
-            yield None
-            return
-        yield False
+        yield None
         return
     try:
         handle = (path / f".{kind}-{number}.lock").open("a")
@@ -140,13 +138,28 @@ class Activity:
                     self.path.parent.mkdir(exist_ok=True)
                     write_json_atomic(self.path, record)
             except OSError:
-                return  # board visibility cannot decide claim ownership
+                raise  # don't start a stage that doctor or cleanup cannot see
             self.record = record
 
 
-def live_runs(work):
+def live_runs(work, *, strict=False):
+    activity = work / "active-runs"
+    if strict:
+        try:
+            activity_stat = activity.stat()
+        except FileNotFoundError:
+            activity_stat = None
+        if activity_stat is not None and not stat.S_ISDIR(activity_stat.st_mode):
+            raise OSError("active-runs is not a directory")
+        try:
+            with os.scandir(activity) as entries:
+                paths = [activity / entry.name for entry in entries if entry.name.endswith(".json")]
+        except FileNotFoundError:
+            paths = []
+    else:
+        paths = activity.glob("*.json")
     host = host_session()
-    for path in (work / "active-runs").glob("*.json"):
+    for path in paths:
         try:
             record = json.loads(path.read_text())
             if (isinstance(record, dict) and record.get("kind") in ("issue", "pr")
@@ -158,5 +171,7 @@ def live_runs(work):
                     and isinstance(record.get("process_start"), str)
                     and record["process_start"] == process_start(record["pid"])):
                 yield record
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise OSError("could not inspect an active run") from exc
             continue

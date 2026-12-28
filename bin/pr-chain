@@ -2688,7 +2688,7 @@ def job_elsewhere(pr):
     A process's own job does not count: it tidies up at its end."""
     try:
         return any(run["kind"] == "pr" and run["number"] == int(pr) and run["pid"] != os.getpid()
-                   for run in shared_activity.live_runs(WORK))
+                   for run in shared_activity.live_runs(WORK, strict=True))
     except OSError:
         return None
 
