@@ -374,6 +374,51 @@ class BlockedShot(unittest.TestCase):
                 result = pc.ui_review(7, 1, "h0", SimpleNamespace(ui_model="fixture", no_post=True))
         self.assertEqual(result[0], "FAIL")
 
+    def test_a_sandbox_refusal_is_stack_down_when_the_screenshot_is_missing(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            work = root / "worktree"
+            finding = ("- P2 none: THE shot - cannot be produced (EROFS: read-only file system, "
+                       "open '/repo/web/frontend/dist/assets.js') - proof failed")
+
+            def run_agent(role, model, brief, cwd, outdir, pr):
+                (Path(outdir) / "ui-verdict.md").write_text(
+                    f"FAIL\nhead h0\nFindings:\n{finding}\n", encoding="utf-8")
+                return {"rc": 0, "_ui_sandbox_blocked": True}
+
+            patches = [
+                patch.object(pc, "WORK", root),
+                patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
+                                                           ui_frontend_dir="web/frontend")),
+                patch.object(pc, "UI_STACK", "fixture-stack"),
+                patch.object(pc, "pr_info", return_value={"title": "fixture", "body": "", "author": {"login": "owner"}, "files": []}),
+                patch.object(pc, "fetch", return_value="main"),
+                patch.object(pc, "make_wt", return_value=None),
+                patch.object(pc, "wt_for", return_value=work),
+                patch.object(pc, "drop_wt", return_value=None),
+                patch.object(pc, "read_only_worktree_changed", return_value=False),
+                patch.object(pc, "issues_text", return_value=""),
+                patch.object(pc, "write_open_issues", return_value=None),
+                patch.object(pc, "public_pr_body", return_value=""),
+                patch.object(pc, "pr_body_guidance", return_value=""),
+                patch.object(pc, "render", return_value="fixture"),
+                patch.object(pc, "ui_focus", return_value="fixture"),
+                patch.object(pc, "term_shots", return_value="none"),
+                patch.object(pc, "term_cmd", return_value="fixture"),
+                patch.object(pc, "src_path", return_value="source"),
+                patch.object(pc, "screenshot_problems", return_value={"proof.png": "missing"}),
+                patch.object(pc, "clean_stack", return_value=None),
+                patch.object(pc, "ledger", return_value=None),
+                patch.object(pc, "sh", return_value=SimpleNamespace(returncode=0, stdout="http://127.0.0.1:1\n", stderr="")),
+                patch.object(pc, "run_agent", side_effect=run_agent),
+            ]
+            with ExitStack() as stack:
+                for item in patches:
+                    stack.enter_context(item)
+                result = pc.ui_review(7, 1, "h0", SimpleNamespace(ui_model="fixture", no_post=True))
+        self.assertEqual(result[0], "STACK-DOWN")
+
     def test_a_path_that_the_reviewer_shortened_is_not_assumed_to_be_opened(self):
         full = "EROFS: read-only file system, mkdir 'web/frontend/dist'"
         for short in ("mkdir .../frontend/dist", "mkdir '\u2026/frontend/dist/assets'",
