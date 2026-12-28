@@ -2989,8 +2989,10 @@ def busy_screenshot_timeout_load(shots, limit):
         try:
             attempt = json.loads(path.read_text(encoding="utf-8"))
             load = attempt.get("load_per_core") if isinstance(attempt, dict) else None
+            completed = attempt.get("screenshots_completed", 0) if isinstance(attempt, dict) else None
             if (not isinstance(attempt, dict) or attempt.get("status") != "timeout"
-                    or type(load) not in (int, float) or not math.isfinite(load) or load <= limit):
+                    or type(load) not in (int, float) or not math.isfinite(load) or load <= limit
+                    or type(completed) is not int or completed != 0):
                 return None
         except (OSError, ValueError, TypeError, OverflowError):
             return None

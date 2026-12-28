@@ -27,7 +27,7 @@ a = ap.parse_args()
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
 attempt_path = out / f"screenshot-attempt-{os.getpid()}-{uuid.uuid4().hex}.json"
-attempt_info = {"status": "running", "operation": "", "load_per_core": None}
+attempt_info = {"status": "running", "operation": "", "load_per_core": None, "screenshots_completed": 0}
 
 
 def save_attempt(status, operation="", load=None):
@@ -37,7 +37,11 @@ def save_attempt(status, operation="", load=None):
 
 def page_call(operation, function, *args, **kwargs):
     try:
-        return function(*args, **kwargs)
+        result = function(*args, **kwargs)
+        if operation == "screenshot":
+            attempt_info["screenshots_completed"] += 1
+            save_attempt("running", operation)
+        return result
     except PlaywrightTimeout:
         save_attempt("timeout", operation, one_minute_load_per_core())
         raise
