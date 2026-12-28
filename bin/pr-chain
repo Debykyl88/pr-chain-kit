@@ -5493,30 +5493,24 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
     if not provided_paths:
         return False
     worktree_roots = {worktree_path, worktree_path.resolve()}
-    provided, relative_names, absolute_roots = [], [], []
+    relative_names, absolute_roots = [], []
     for name in provided_paths:
         path = Path(name)
         if path.is_absolute():
             absolute_roots.append(path)
-            provided.append(rf"(?<![\w.-]){re.escape(path.as_posix())}(?![\w.-])")
             continue
         relative_names.append(path)
-        escaped = re.escape(path.as_posix())
-        provided.append(rf"(?<![\w./-])(?:\./)?{escaped}(?![\w.-])")
         for root in worktree_roots:
             opened = root / path
             absolute_roots.append(opened)
-            absolute = re.escape(opened.as_posix())
-            provided.append(rf"(?<![\w.-]){absolute}(?![\w.-])")
-    if not re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*?(?:{'|'.join(provided)})", findings[0]):
-        return False
     target_match = re.search(
-        r"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*?\b(?:mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
+        r"\b(EROFS|EACCES|EPERM)\b[^`]*?\b(mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
         findings[0],
     )
     if not target_match:
         return False
-    target = target_match.group(1) or target_match.group(2)
+    error_code, operation = target_match.group(1), target_match.group(2)
+    target = target_match.group(3) or target_match.group(4)
     candidates = []
     target_path = Path(target)
     if target_path.is_absolute():
@@ -5544,6 +5538,14 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
                 return False
             if resolved.is_file() and resolved.stat().st_nlink > 1:
                 return False
+            if error_code in ("EACCES", "EPERM"):
+                writable = resolved if operation == "open" and resolved.exists() else resolved.parent
+                while not writable.exists() and writable != resolved_opened:
+                    writable = writable.parent
+                if not writable.is_relative_to(resolved_opened):
+                    return False
+                if not writable.stat().st_mode & 0o222 or not os.access(writable, os.W_OK):
+                    return False
         except (OSError, RuntimeError):
             return False
     return True
