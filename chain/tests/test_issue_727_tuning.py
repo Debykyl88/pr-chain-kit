@@ -559,7 +559,7 @@ fixed("chain/shared_steps.py", "lifecycle claim IDs use milliseconds", "stage ad
 fixed("chain/shared_worker.py", POLL, "deadline addend=0.1")
 fixed("chain/chain_engine.py", SENTINEL, "limit_of addend='inf'", "limits addend='inf'")
 fixed("chain/place_log.py", SENTINEL, "limit addend='inf'", "limit='inf'", "limit=-1")
-fixed("chain/shared_steps.py", SENTINEL, "limit_focus addend='inf'", "limit_open addend='inf'")
+fixed("chain/shared_steps.py", SENTINEL, "limit addend='inf'", "limit_focus addend='inf'", "limit_open addend='inf'")
 fixed("chain/shared_worker.py", "None means the worker has no timeout", "deadline addend='inf'")
 fixed("bin/pr-chain-board", SENTINEL, "cap='inf'")
 fixed("bin/worktree-janitor", "the existing environment override for its minimum idle age", "MIN_IDLE_H addend='6'")
