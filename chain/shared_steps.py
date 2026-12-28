@@ -1336,14 +1336,16 @@ def _targets_configured_base(ctx, pr):
     return pr.get("baseRefName") == ctx.pc.CFG.branch and pr.get("isCrossRepository") is False
 
 
-def _stacked_state(ctx, pr):
+def _stacked_state(ctx, pr, *, fresh=False):
     """(why a stacked pull request stays parked or None, the merged pull request that owned its base or None)."""
     branch, base = ctx.pc.CFG.branch, pr.get("baseRefName")
     if base == branch:
         return None, None
     read = getattr(ctx.pc, "base_branch_prs", None)
     try:
-        owners = [row for row in (read(base) if callable(read) and base else []) if isinstance(row, dict)]
+        owners = [
+            row for row in (read(base, fresh=fresh) if callable(read) and base else []) if isinstance(row, dict)
+        ]
     except (RuntimeError, OSError, ValueError) as exc:  # an unread base is never taken for a merged one
         return f"stacked on {base}: its pull request could not be read ({str(exc)[:80]})", None
     for row in owners:
@@ -1370,7 +1372,7 @@ def _retarget_stacked(ctx, number, info):
     branch, base = pc.CFG.branch, info.get("baseRefName")
     if info.get("isCrossRepository") is not False or base == branch:
         return False
-    reason, merged = _stacked_state(ctx, info)
+    reason, merged = _stacked_state(ctx, info, fresh=True)
     if reason or merged is None:
         return False
     try:

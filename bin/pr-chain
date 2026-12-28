@@ -1538,12 +1538,14 @@ def list_prs():
     return gh_client().prs(state="open", max_pages=1, limit=100, files=True, links=True, max_age=GH_LIST_TTL)
 
 
-def base_branch_prs(branch):
+def base_branch_prs(branch, fresh=False):
     """Every pull request whose head is `branch`, in any state: who owns the base of a stacked pull request (#764).
-    Shared for one list window, so a stacked pull request costs one read per window, not one per pick."""
+    Shared for one list window for selection; retargeting asks for a fresh owner because branch names can be reused."""
     key = hashlib.sha256(branch.encode("utf-8")).hexdigest()
-    return gh_cached(f"head-prs-{key}", GH_LIST_TTL, "pr", "list", "-R", REPO, "--head", branch, "--state", "all",
-                     "--json", "number,state,baseRefName") or []
+    args = ("pr", "list", "-R", REPO, "--head", branch, "--state", "all", "--json",
+            "number,state,baseRefName,isCrossRepository")
+    rows = gh_json(*args) if fresh else gh_cached(f"head-prs-v2-{key}", GH_LIST_TTL, *args)
+    return [row for row in (rows or []) if isinstance(row, dict) and row.get("isCrossRepository") is False]
 
 
 def move_pr_base(pr):
