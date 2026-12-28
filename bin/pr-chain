@@ -5503,12 +5503,14 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
         for root in worktree_roots:
             opened = root / path
             absolute_roots.append(opened)
-    target_match = re.search(
+    refusal_codes = re.findall(r"\b(?:EROFS|EACCES|EPERM)\b", findings[0])
+    target_matches = list(re.finditer(
         r"\b(EROFS|EACCES|EPERM)\b[^`]*?\b(mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
         findings[0],
-    )
-    if not target_match:
+    ))
+    if len(refusal_codes) != 1 or len(target_matches) != 1:
         return False
+    target_match = target_matches[0]
     error_code, operation = target_match.group(1), target_match.group(2)
     target = target_match.group(3) or target_match.group(4)
     candidates = []
