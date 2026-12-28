@@ -408,12 +408,14 @@ def _worker_container_mounts():
     if listed.returncode:
         return None
 
+    # Docker Desktop shows /Users/x as /host_mnt/Users/x. Where that folder really exists, the name is a real path.
+    desktop = "" if os.path.isdir("/host_mnt") else "/host_mnt"
     containers = []
     for line in listed.stdout.splitlines():
         container_id, _, mounts = line.partition("\t")
         # A bind mount shows its source path, a volume its name. ponytail: a comma in the temp folder's own path splits
         # the source, and that container stays; `inspect` for such a line if it ever matters.
-        sources = [source for source in mounts.split(",") if source.startswith("/")]
+        sources = [source.removeprefix(desktop) for source in mounts.split(",") if source.startswith("/")]
         if container_id and sources:
             containers.append((container_id, sources))
     return runtime, env, containers
