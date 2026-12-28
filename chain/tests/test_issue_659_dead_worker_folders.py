@@ -6,6 +6,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,12 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         home = self.base / "docker-home"
         home.mkdir()
         state_path = home / "containers.json"
-        state_path.write_text(json.dumps({"containers": containers, "hang": hang}), encoding="utf-8")
+        docker_socket = self.base / "d"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(docker_socket))
+        state_path.write_text(json.dumps({
+            "containers": containers, "hang": hang, "context_host": f"unix://{docker_socket}",
+        }), encoding="utf-8")
         fake_bin = self.base / "fake-bin"
         fake_bin.mkdir()
         docker = fake_bin / "docker"
@@ -60,6 +66,8 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "    log.write(args[0] + '\\n')\n"
             "if state.get('hang') is True or state.get('hang') == args[0]:\n"
             "    time.sleep(30)\n"
+            "elif len(args) >= 3 and args[:3] == ['context', 'inspect', '--format']:\n"
+            "    print(state['context_host'])\n"
             "elif args == ['ps', '-aq']:\n"
             "    print('\\n'.join(state['containers']))\n"
             "elif len(args) >= 4 and args[:3] == ['inspect', '--format', '{{.Id}}\\t{{json .Mounts}}']:\n"
@@ -85,6 +93,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         patcher = patch.dict(os.environ, {
             "HOME": str(home),
             "PATH": os.pathsep.join((str(fake_bin), os.environ.get("PATH", ""))),
+            "DOCKER_HOST": f"unix://{docker_socket}",
         })
         patcher.start()
         self.addCleanup(patcher.stop)

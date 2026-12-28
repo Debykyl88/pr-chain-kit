@@ -406,6 +406,45 @@ def _worker_container_mounts():
     if runtime is None:
         return None
     env = _docker_runtime_environment(runtime)
+    host_override = env.get("DOCKER_HOST")
+    selected_context = env.get("DOCKER_CONTEXT")
+    if host_override is not None:
+        try:
+            _local_docker_socket(host_override)
+        except WorkerIsolationError:
+            return None
+    if selected_context is not None:
+        if (not selected_context or selected_context.startswith("-")
+                or any(character.isspace() for character in selected_context)):
+            return None
+        context_args = [selected_context]
+    elif host_override is None:
+        context_args = []
+    else:
+        context_args = None
+    if context_args is None:
+        host = host_override
+    else:
+        context_env = dict(env)
+        context_env.pop("DOCKER_HOST", None)
+        context_env.pop("DOCKER_CONTEXT", None)
+        try:
+            inspected_context = subprocess.run(
+                [runtime, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", *context_args],
+                env=context_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        host = inspected_context.stdout.strip() if inspected_context.returncode == 0 else ""
+    if not host:
+        return None
+    try:
+        _local_docker_socket(host)
+    except WorkerIsolationError:
+        return None
+    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_HOST"] = host
     try:
         listed = subprocess.run(
             [runtime, "ps", "-aq"], env=env, stdin=subprocess.DEVNULL,
