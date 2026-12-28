@@ -284,6 +284,37 @@ def test_concurrent_quota_pauses_keep_distinct_commands(monkeypatch, tmp_path):
     assert set(json.loads(limits_path.read_text())) == {"alpha", "beta"}
 
 
+def test_same_command_agent_attempts_can_overlap(monkeypatch, tmp_path):
+    monkeypatch.setattr(pc, "WORK", tmp_path)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", tmp_path / "model-limits.json")
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    active = [0]
+    peak = [0]
+    mutex = Lock()
+    second_entered = Event()
+
+    def attempt(*_args, **_kwargs):
+        with mutex:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+            if active[0] > 1:
+                second_entered.set()
+        second_entered.wait(timeout=0.25)
+        time.sleep(0.03)
+        with mutex:
+            active[0] -= 1
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    model = pc.resolve_cmd("cmd:solo")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(pc.run_agent, "review", model, "brief", tmp_path,
+                               tmp_path / f"run-{index}", index) for index in (1, 2)]
+        [future.result(timeout=2) for future in futures]
+    assert peak[0] == 2, f"same-command stages serialized: peak active attempts={peak[0]}"
+
+
 def test_failed_overlapping_check_does_not_restore_a_cleared_pause(monkeypatch, tmp_path):
     limits_path = tmp_path / "model-limits.json"
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
