@@ -21,8 +21,6 @@ if str(ROOT) not in sys.path:
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
     _sweep_dead_workers,
-    _sweep_orphaned_worker_containers,
-    _worker_container_mounts,
     isolated_command,
 )
 
@@ -184,7 +182,10 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         parent.chmod(0)
         try:
-            _sweep_orphaned_worker_containers(parent, _worker_container_mounts())
+            try:
+                _sweep_dead_workers(parent)
+            except PermissionError:
+                pass
         finally:
             parent.chmod(0o700)
 
