@@ -442,9 +442,15 @@ def _worker_container_mounts():
                 continue
             if not isinstance(mounts, list):
                 continue
-            sources = [mount["Source"].removeprefix(desktop) for mount in mounts
-                       if isinstance(mount, dict) and mount.get("Type") == "bind"
-                       and isinstance(mount.get("Source"), str)]
+            sources = []
+            for mount in mounts:
+                if not (isinstance(mount, dict) and mount.get("Type") == "bind"
+                        and isinstance(mount.get("Source"), str)):
+                    continue
+                source = mount["Source"]
+                if desktop and source.startswith(f"{desktop}/"):
+                    source = source[len(desktop):]
+                sources.append(source)
             if sources:
                 containers.append((container_id, sources))
     return runtime, env, containers
