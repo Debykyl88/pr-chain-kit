@@ -2730,6 +2730,10 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         if sandbox is not None:
             sandbox.close()
         raise
+    except ModelLimit:
+        if sandbox is not None:
+            sandbox.close()
+        raise
     except Exception as exc:
         if sandbox is not None:
             sandbox.close()
