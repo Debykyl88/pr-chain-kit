@@ -979,7 +979,8 @@ with section("M2: a land that keeps failing"):
 
 with section("M3: skipped and neutral checks pass"):
     for result in ("SKIPPED", "NEUTRAL"):
-        w = World(); w.pr(1, {"f1.py": "1\n"})
+        w = World()
+        w.pr(1, {"f1.py": "1\n"})
         pc.batch_step(ARGS); w.prs[900]["checks"] = result
         pc.batch_step(ARGS)
         check(f"M3 ({result}): the batch lands", ([p for p, _, _ in w.lands], st(1)["status"]), ([900], "MERGED"))
