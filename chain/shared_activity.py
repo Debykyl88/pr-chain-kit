@@ -21,7 +21,9 @@ def host_session():
 
 class Activity:
     def __init__(self, work):
-        self.path = work / "active-runs" / f"{uuid.uuid4().hex}.json" if work is not None else None
+        marker = uuid.uuid4().hex
+        self.path = work / "active-runs" / f"{marker}.json" if work is not None else None
+        self.fallback_path = work / f"active-run-{marker}.json" if work is not None else None
         self.record = None
 
     def __enter__(self):
@@ -31,9 +33,11 @@ class Activity:
         self.clear()
 
     def clear(self):
-        if self.path is not None and self.record is not None:
-            with suppress(OSError):
-                self.path.unlink(missing_ok=True)
+        if self.record is not None:
+            for path in (self.path, self.fallback_path):
+                if path is not None:
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
         self.record = None
 
     def update(self, owner, node):
@@ -55,13 +59,20 @@ class Activity:
                 self.path.parent.mkdir(exist_ok=True)
                 write_json_atomic(self.path, record)
             except OSError:
-                return  # board visibility cannot decide claim ownership
+                if self.path == self.fallback_path or self.fallback_path is None:
+                    return  # board visibility cannot decide claim ownership
+                try:
+                    write_json_atomic(self.fallback_path, record)
+                except OSError:
+                    return  # board visibility cannot decide claim ownership
+                self.path = self.fallback_path
             self.record = record
 
 
 def live_runs(work):
     host = host_session()
-    for path in (work / "active-runs").glob("*.json"):
+    paths = list((work / "active-runs").glob("*.json")) + list(work.glob("active-run-*.json"))
+    for path in paths:
         try:
             record = json.loads(path.read_text())
             if (isinstance(record, dict) and record.get("kind") in ("issue", "pr")
