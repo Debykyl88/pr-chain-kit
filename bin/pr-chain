@@ -3403,6 +3403,9 @@ def missing_optional_check_reviews(verdict, attention, issue_text=""):
     for item in attention:
         if item["state"] != "red":
             continue
+        if not accepts_section:
+            missing.append(item["name"])
+            continue
         expected = f"`{item['name']}`".casefold()
         rows = [line.casefold() for line in lines if expected in line.casefold()]
         if not rows:
