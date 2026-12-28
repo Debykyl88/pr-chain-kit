@@ -132,6 +132,14 @@ class SourceGuard(unittest.TestCase):
         source = "def fetch(timeout):\n    return timeout\nfetch(30)\n"
         self.assertIn((3, "timeout=30"), scan(source))
 
+    def test_nested_imported_timeout_call_is_reported(self):
+        source = (
+            "def fetch_page(url):\n"
+            "    from urllib.request import urlopen as fetch_url\n"
+            "    fetch_url(url, None, 30)\n"
+        )
+        self.assertIn((3, "timeout=30"), scan(source))
+
     def test_positional_concurrency_capacity_literals_are_reported(self):
         cases = (
             ("concurrent.futures.ThreadPoolExecutor(30)\n", (1, "ThreadPoolExecutor=30")),
