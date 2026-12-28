@@ -128,4 +128,40 @@ assert result["rc"] == 0, result
 result = pc.run_agent("fix", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-next", 21)
 assert result["rc"] == 0 and result["provider"] == "backup", result
 assert calls == ["primary", "backup", "backup"], calls  # do not retry the paused primary; use its healthy fallback
+
+# A paused first backup cannot hide a later healthy backup, whether the primary just failed or was already paused.
+pc.PROVIDERS_FILE.write_text(json.dumps({
+    "primary": {"command": "cmd:primary", "fallbacks": ["paused", "healthy"]},
+    "paused": {"command": "cmd:paused", "fallbacks": []},
+    "healthy": {"command": "cmd:healthy", "fallbacks": []},
+}))
+models["commands"].update({name: f"fake-{name} <brief.md>" for name in ("paused", "healthy")})
+pc.COMMANDS_FILE.write_text(json.dumps(models))
+now = pc.limit_now()
+pc.MODEL_LIMITS.write_text(json.dumps({"paused": {"since": now - 60, "next_check": now + 600}}))
+calls.clear()
+
+
+def quota_with_paused_first_backup(role, model, brief, cwd, outdir, pr, _home):
+    selected = getattr(model, "name", "")
+    calls.append(selected)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n" if selected == "primary" else "")
+    return {"rc": 1 if selected == "primary" else 0}
+
+
+pc._run_agent = quota_with_paused_first_backup
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "healthy-later-backup", 22)
+assert result["rc"] == 0 and result["provider"] == "healthy", result
+assert calls == ["primary", "healthy"], calls
+
+now = pc.limit_now()
+pc.MODEL_LIMITS.write_text(json.dumps({
+    "primary": {"since": now - 600, "next_check": now + 600},
+    "paused": {"since": now - 60, "next_check": now + 600},
+}))
+calls.clear()
+result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "healthy-later-start", 23)
+assert result["rc"] == 0 and result["provider"] == "healthy", result
+assert calls == ["healthy"], calls
 print("PASS")
