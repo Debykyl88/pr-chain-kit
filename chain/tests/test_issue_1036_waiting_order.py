@@ -64,6 +64,10 @@ class WaitingOrder(unittest.TestCase):
         self.record("{", "[]", {"pr": 5, "stage": "agent"}, {"stage": "agent", "issue": 7, "ts": "2026-01-01T01:00:00"})
         self.assertEqual(self.order(*rows), [3, 5, 9])
 
+    def test_invalid_utf8_ledger_uses_numeric_fallback(self):
+        self.ledger.write_bytes(b"\xff")
+        self.assertEqual(self.order((9, "priority/p1", "BEHIND"), (3, "priority/p1", "BEHIND")), [3, 9])
+
 
 if __name__ == "__main__":
     unittest.main()
