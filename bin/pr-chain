@@ -5485,7 +5485,7 @@ def ui_review(pr, rnd, head, a, extra=None):
         return "COMPUTER-BUSY", vp, head
     if d.exists():
         retire_wt(d)
-        d.rename(d.with_name(d.name + f".old{int(time.time())}"))
+        d.rename(d.with_name(d.name + f".old{time.time_ns()}"))  # two checks can start within one second
     d.mkdir(parents=True)
     wt, shots, stack = wt_for(d), d / "shots", d / "stack"
     make_wt(wt, head)
