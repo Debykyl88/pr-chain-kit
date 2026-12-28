@@ -85,6 +85,11 @@ class RedesignAfterFails(unittest.TestCase):
         rows += [dict(pr=PR, stage="redesign", head=HEAD, pushed=False), dict(FAIL, head=HEAD)]
         self.assertEqual(self.after(rows), "redesign")
 
+    def test_legacy_body_only_redesign_does_not_reset_the_failure_streak(self):
+        rows = [dict(FAIL, head=HEAD) for _ in range(8)]
+        rows += [dict(pr=PR, stage="redesign", head=HEAD), dict(FAIL, head=HEAD)]
+        self.assertEqual(self.after(rows), "redesign")
+
     def test_body_only_redesign_is_logged_as_unpushed(self):
         ctx = self.context()
         logged = []
