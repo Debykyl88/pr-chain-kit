@@ -167,8 +167,8 @@ def failed_in_a_row(pc, pr):
         lines = pc.LEDGER.read_text(errors="replace").splitlines()
     except OSError:
         return 0
-    fails = 0
-    for line in reversed(lines):
+    rows = []
+    for line in lines:
         if str(pr) not in line:
             continue
         try:
@@ -177,11 +177,23 @@ def failed_in_a_row(pc, pr):
             continue
         if not isinstance(row, dict) or row.get("pr") != pr:
             continue
+        rows.append(row)
+    fails = 0
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
         stage = row.get("stage")
         if stage == "verdict" and row.get("verdict") == "FAIL":
             fails += 1
-        elif (stage == "verdict" and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released")
-              or stage == "redesign" and row.get("pushed", row.get("head") not in (None, "DISPUTE", "FETCH-FAILED"))):
+        elif stage == "redesign":
+            pushed = row.get("pushed")
+            if pushed is None:
+                prior = next((candidate for candidate in reversed(rows[:i]) if candidate.get("stage") == "verdict"), {})
+                old_head = prior.get("head") if prior.get("verdict") == "FAIL" else None
+                head = row.get("head")
+                pushed = head not in (None, "DISPUTE", "FETCH-FAILED") and old_head is not None and head != old_head
+            if pushed:
+                break
+        elif stage == "verdict" and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released"):
             break
     return fails
 
