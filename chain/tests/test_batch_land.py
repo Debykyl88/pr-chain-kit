@@ -761,9 +761,10 @@ with section("A: fixer and main"):
         vp = tmp / verdict_name; vp.write_text(f"FAIL\nhead {head}\nFindings:\n- P1 x:1 - y\n")
         pc.fix(1, 1, "fix", vp, head, None)
         return seen
-    check("A: the fixer merges main only for a conflict, a batch-red seed or pr mode (not a clean recent head in batch mode)",
-          (fixed_on("verdict.md"), fixed_on("batch-red-1.md"), fixed_on("verdict.md", {"a.py": "pr\n"}), fixed_on("verdict.md", mode="pr")),
-          ([False], [True], [True], [True]))
+    check("A: the fixer merges main only for a conflict, a batch-red seed, a red merge check or pr mode (not a clean recent head in batch mode)",
+          (fixed_on("verdict.md"), fixed_on("batch-red-1.md"), fixed_on("r1-fold-red.md"), fixed_on("verdict.md", {"a.py": "pr\n"}),
+           fixed_on("verdict.md", mode="pr")),
+          ([False], [True], [True], [True], [True]))
 
 with section("B: config values"):
     def refused(land):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fcntl
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -122,7 +123,18 @@ def _copy_tree(source: Path, destination: Path, *, ignore_git: bool = False,
         elif child.is_dir():
             _copy_tree(child, target, ignore_git=ignore_git, exclude_controller=exclude_controller)
         elif child.is_file():
-            shutil.copy2(child, target, follow_symlinks=False)
+            # Not copy2: it sets the old read time too, and macOS deletes such files from its temporary folder every night (#929).
+            shutil.copy(child, target, follow_symlinks=False)
+            source_stat = child.stat()
+            # Keep the metadata copy2 preserves without restoring its stale access time.
+            shutil._copyxattr(child, target, follow_symlinks=False)
+            os.utime(target, ns=(time.time_ns(), source_stat.st_mtime_ns))
+            if hasattr(os, "chflags") and hasattr(source_stat, "st_flags"):
+                try:
+                    os.chflags(target, source_stat.st_flags)
+                except OSError as error:
+                    if error.errno not in (errno.EOPNOTSUPP, errno.ENOTSUP):
+                        raise
         else:
             raise WorkerIsolationError(f"unsupported special file in worker input: {child}")
 
@@ -1192,15 +1204,13 @@ class IsolatedCommand:
                 if source.exists() or source.is_symlink():
                     _sync_one(source, root / path, overwrite=overwrite, destination_root=root)
 
-    def changed_outputs(self, original: str | os.PathLike[str], *,
-                        scratch_dirs: Iterable[str] = ()) -> tuple[str, ...]:
-        """List changed/new regular files, ignoring links inside designated scratch directories."""
+    def changed_outputs(self, original: str | os.PathLike[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """List changed/new regular files, and apart from them the links, which are never followed or copied (#882)."""
         root = Path(original).expanduser().resolve()
         mount = next((item for item in self.mounts if item.writable and item.original == root), None)
         if mount is None:
             raise WorkerIsolationError(f"no writable worker mount for {root}")
-        changed = []
-        scratch_dirs = frozenset(scratch_dirs)
+        changed, links = [], []
         for path in mount.copied.rglob("*"):
             rel = path.relative_to(mount.copied)
             # pytest's own temporary tree is never a stage output (#541).
@@ -1209,9 +1219,8 @@ class IsolatedCommand:
             if "node_modules" in rel.parts:  # an agent's own package install is never a stage output either
                 continue
             if path.is_symlink():
-                if len(rel.parts) > 1 and rel.parts[0] in scratch_dirs:
-                    continue
-                raise WorkerIsolationError(f"worker wrote a symlink in output: {rel}")
+                links.append(rel.as_posix())
+                continue
             if not path.is_file():
                 continue
             previous = root / rel
@@ -1220,7 +1229,7 @@ class IsolatedCommand:
             else:
                 if _file_digest(path) != _file_digest(previous):
                     changed.append(rel.as_posix())
-        return tuple(sorted(changed))
+        return tuple(sorted(changed)), tuple(sorted(links))
 
     @property
     def pass_fds(self) -> tuple[int, ...]:

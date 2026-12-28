@@ -260,6 +260,8 @@ def _run_nodes(ctx, a, start, nodes, ends, activity, startup_owner=None):
             ctx.why, at = f"flow ran {steps - 1} nodes without reaching an end state; last node {at}", "ERROR"
             continue
         node, ctx.node = nodes[at], at
+        if ctx.shared.owner is not None:
+            shared_activity.looking(False)  # the PR is claimed: from here to the end of the run this pass holds its thread (#953)
         if node.get("settings", {}).get("enabled") is False:
             ctx.why, at = f"workflow step {at} is disabled in the shared configuration", "STOPPED"
             continue
