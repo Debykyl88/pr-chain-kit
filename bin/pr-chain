@@ -2036,8 +2036,8 @@ def _limit_message(outdir):
 
 
 @contextmanager
-def model_start_lock(model):
-    """Order a command's quota pause writes against new starts of that command."""
+def model_start_lock(model, *, exclusive=False):
+    """Order quota pause writes against starts while allowing same-command runs to overlap."""
     name = model_key(model)
     digest = hashlib.sha256(name.encode("utf-8")).hexdigest()
     path = WORK / "locks" / "model-starts" / digest
@@ -2045,7 +2045,7 @@ def model_start_lock(model):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         lk = open(path, "a")
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        fcntl.flock(lk, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
     except OSError as exc:
         if lk is not None:
             lk.close()
@@ -2104,7 +2104,7 @@ def model_limit_stop(model, role, pr, outdir=None, *, cwd=None, raise_stop=True,
     name, now = model_key(model), limit_now()
     if outdir is not None and not start_lock_held:
         try:
-            with model_start_lock(model):
+            with model_start_lock(model, exclusive=True):
                 return model_limit_stop(
                     model, role, pr, outdir, cwd=cwd, raise_stop=raise_stop, start_lock_held=True
                 )
@@ -2256,7 +2256,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         return model, None
 
     def gated_attempt(selected, check_cap=False):
-        """Keep quota writes and starts of one command in a single order."""
+        """Keep pause writes behind admitted runs while allowing those runs to overlap."""
         if DRY:
             return one_attempt(selected, check_cap=check_cap), False
         with model_start_lock(selected):
@@ -2271,11 +2271,9 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             if check_due and LIM["daily_token_cap"] != math.inf:
                 check_daily_token_cap()
             result = one_attempt(selected, check_cap=check_cap)
-            if isinstance(result, dict) and result.get("rc") and _quota_output(outdir):
-                model_limit_stop(
-                    selected, role, pr, outdir, raise_stop=False, start_lock_held=True
-                )
-            return result, False
+        if isinstance(result, dict) and result.get("rc") and _quota_output(outdir):
+            model_limit_stop(selected, role, pr, outdir, raise_stop=False)
+        return result, False
 
     def invoke(selected_model, initial_provider=None):
         nonlocal last_model
