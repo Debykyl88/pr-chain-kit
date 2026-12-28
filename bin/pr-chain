@@ -4448,7 +4448,14 @@ def report_section(text, name):
 
 
 # a line under "Checks run" that says what was not done, or only names commits; when in doubt the issue stays open
-NO_ATTEMPT = re.compile(r"\W*((no|not|none|nothing|n/?a|(test|fix) commit)\b.*)?\W*", re.I)
+NO_ATTEMPT = re.compile(
+    r"\W*(?:(?:none|nothing|n/?a|(test|fix) commit)\b.*"
+    r"|no\s+(?:commands?|checks?|tests?|attempts?|steps?|reproductions?)\b.*"
+    r"|not\s+(?:run|executed|attempted|tested|performed|possible|able)\b.*"
+    r"|(?:could(?:\s+not|n't)|can(?:\s+not|not|n't)|unable\s+to)\s+"
+    r"(?:run|execute|attempt|test|perform|start|launch|open)\b.*)?\W*",
+    re.I,
+)
 
 
 def reproduction_failed(report):
