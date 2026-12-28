@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = tempfile.TemporaryDirectory(prefix="repro-mark-")
@@ -114,6 +114,27 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
                 self.labels, self.writes, self.reads = set(labels), [], []
                 self.assertEqual(self.passes(2), [None] * 2)
                 self.assertEqual((self.writes, self.reads, self.labels), ([], [], labels))
+
+    def test_unavailable_claim_does_not_read_or_clear_a_complete_mark(self):
+        self.labels.add(MARK)
+        self.body = "## Root cause\nThe cache key is stale."
+        with patch.object(shared_steps, "_read_candidate_claim", return_value=("unavailable", None, "issue:1")):
+            self.assertEqual(self.passes(1), [None])
+        self.assertEqual((self.reads, self.writes, self.labels), ([], [], {"ready", "bug", MARK}))
+
+    def test_unavailable_claim_does_not_mark_an_incomplete_bug(self):
+        self.body = "No reproduction steps or named cause."
+        with patch.object(shared_steps, "_read_candidate_claim", return_value=("unavailable", None, "issue:1")):
+            self.assertEqual(self.passes(1), [None])
+        self.assertEqual((self.reads, self.writes, self.labels), ([], [], {"ready", "bug"}))
+
+    def test_pick_fallback_checks_claim_before_reading_or_changing_the_mark(self):
+        self.labels.add(MARK)
+        self.body = "## Root cause\nThe cache key is stale."
+        self.ctx.shared.candidate_pr = None
+        with patch.object(shared_steps, "_read_candidate_claim", return_value=("unavailable", None, "issue:1")):
+            shared_steps.shared_pick_issue(self.ctx, {})
+        self.assertEqual((self.reads, self.writes, self.labels), ([], [], {"ready", "bug", MARK}))
 
 
 if __name__ == "__main__":
