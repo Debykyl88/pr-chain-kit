@@ -217,6 +217,23 @@ class SourceGuard(unittest.TestCase):
                   "runner.run(\"cmd\", \".\", {}, 30)\n")
         self.assertIn((3, "timeout=30"), scan(source))
 
+    def test_statistically_resolved_getattr_timeout_calls_are_reported(self):
+        source = (
+            "import asyncio\n"
+            "wait = getattr(asyncio, 'wait_for')\n"
+            "wait(task, 30)\n"
+            "getattr(asyncio, 'wait_for')(task, 45)\n"
+        )
+        found = set(scan(source))
+        self.assertIn((3, "timeout=30"), found)
+        self.assertIn((4, "timeout=45"), found)
+
+    def test_numeric_tuning_expression_factors_are_reported(self):
+        source = "timeout = 30 * TUNING_UNIT\nrun(timeout=45 * TUNING_UNIT)\n"
+        found = set(scan(source))
+        self.assertIn((1, "timeout addend=30"), found)
+        self.assertIn((2, "timeout=45"), found)
+
     def test_timeout_in_embedded_python_command_is_reported(self):
         source = '''probe = ["python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), timeout=30)"]\n'''
         self.assertIn((1, "timeout=30"), scan(source))
@@ -242,6 +259,10 @@ class SourceGuard(unittest.TestCase):
         for source, expected in cases:
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
+
+    def test_executable_timeout_in_concatenated_argv_is_reported(self):
+        source = 'command = ["timeout"] + ["30", "true"]\nsubprocess.run(command)\n'
+        self.assertIn((2, "timeout=30"), scan(source))
 
     def test_fixed_literal_allowance_does_not_move_to_an_unrelated_site(self):
         with tempfile.TemporaryDirectory() as temporary:
