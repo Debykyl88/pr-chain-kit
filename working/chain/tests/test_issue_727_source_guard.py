@@ -1,0 +1,212 @@
+"""The hardcoded-value guard catches deadline arithmetic and zero-valued limits."""
+import ast
+import importlib
+import sys
+import tempfile
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain" / "tests"))
+tuning = importlib.import_module("test_issue_727_tuning")
+scan = tuning.scan
+
+
+class SourceGuard(unittest.TestCase):
+    def test_deadline_addend_is_reported(self):
+        source = "def wait_for_result():\n    deadline = time.monotonic() + 120\n"
+        self.assertIn((2, "deadline addend=120"), scan(source))
+
+    def test_zero_valued_cap_is_reported(self):
+        self.assertIn((1, "TRANSIENT_CAP=0"), scan("TRANSIENT_CAP = 0\n"))
+
+    def test_nested_fallback_timeout_and_deadline_literals_are_reported(self):
+        source = (
+            "def fetch(timeout=None):\n"
+            "    run(timeout=timeout or 30)\n"
+            "def wait_for_result(timeout=None):\n"
+            "    deadline = time.monotonic() + (timeout or 120)\n"
+        )
+        found = scan(source)
+        self.assertIn((2, "timeout=30"), found)
+        self.assertIn((4, "deadline addend=120"), found)
+
+    def test_nested_zero_cap_fallback_is_reported(self):
+        source = "TRANSIENT_CAP = configured_cap or 0\n"
+        self.assertIn((1, "TRANSIENT_CAP addend=0"), scan(source))
+
+    def test_numeric_values_in_nested_tuning_mappings_are_reported(self):
+        source = (
+            'TIMEOUTS = {"api": 30, "nested": {"write": configured or 45}}\n'
+            'TRANSIENT_CAPS = {"default": configured_cap or 0}\n'
+        )
+        found = set(scan(source))
+        self.assertIn((1, "TIMEOUTS addend=30"), found)
+        self.assertIn((1, "TIMEOUTS addend=45"), found)
+        self.assertIn((2, "TRANSIENT_CAPS addend=0"), found)
+
+    def test_tuning_named_mapping_keys_and_subscripts_are_reported(self):
+        source = 'settings = {"timeout": 30, "retry_cap": 0}\nsettings["wait_seconds"] = 45\n'
+        found = set(scan(source))
+        self.assertIn((1, "timeout=30"), found)
+        self.assertIn((1, "retry_cap=0"), found)
+        self.assertIn((2, "wait_seconds=45"), found)
+
+    def test_literals_inside_wrappers_are_reported_in_tuning_contexts(self):
+        source = (
+            "time.sleep(float(30))\n"
+            "run(timeout=int(45))\n"
+            "deadline = time.monotonic() + float(120)\n"
+            "TRANSIENT_CAP = int(5)\n"
+        )
+        found = set(scan(source))
+        self.assertIn((1, "sleep=30"), found)
+        self.assertIn((2, "timeout=45"), found)
+        self.assertIn((3, "deadline addend=120"), found)
+        self.assertIn((4, "TRANSIENT_CAP addend=5"), found)
+
+    def test_numeric_strings_inside_wrappers_are_reported(self):
+        cases = (
+            ('run(timeout=int("30"))\n', "timeout"),
+            ('time.sleep(float("45"))\n', "sleep"),
+            ('deadline = time.monotonic() + int("120")\n', "deadline addend"),
+            ('TRANSIENT_CAP = int("0")\n', "TRANSIENT_CAP addend"),
+            ('timeout = settings.get("timeout", int("60"))\n', "timeout addend"),
+        )
+        for source, label in cases:
+            with self.subTest(label=label):
+                self.assertTrue(any(what.startswith(f"{label}=") for _, what in scan(source)), scan(source))
+
+    def test_numeric_strings_inside_nested_calls_are_reported(self):
+        cases = (
+            ('run(timeout=coerce("70"))\n', "timeout"),
+            ('deadline = time.monotonic() + coerce("150")\n', "deadline addend"),
+            ('timeout = settings.get("timeout", coerce("60"))\n', "timeout addend"),
+        )
+        for source, label in cases:
+            with self.subTest(label=label):
+                self.assertTrue(any(what.startswith(f"{label}=") for _, what in scan(source)), scan(source))
+
+    def test_mapping_defaults_are_reported_in_tuning_contexts(self):
+        cases = (
+            (
+                'def fetch(settings):\n    timeout = settings.get("timeout", 30)\n',
+                (2, "timeout addend=30"),
+            ),
+            (
+                'def fetch(settings):\n    run(timeout=settings.get("timeout", 30))\n',
+                (2, "timeout=30"),
+            ),
+            (
+                'def wait(settings):\n    deadline = time.monotonic() + settings.get("timeout", 120)\n',
+                (2, "deadline addend=120"),
+            ),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
+    def test_positional_timing_call_literals_are_reported(self):
+        cases = (
+            ("asyncio.wait_for(fetch(), 30)\n", (1, "wait_for=30")),
+            ("threading.Timer(45, callback)\n", (1, "Timer=45")),
+            ("asyncio.timeout(60)\n", (1, "timeout=60")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
+    def test_imported_standard_library_timeout_positions_are_reported(self):
+        source = (
+            "import socket as net\n"
+            "import select\n"
+            "from urllib.request import urlopen as fetch_url\n"
+            "net.create_connection(address, 30)\n"
+            "select.select(readers, writers, errors, 45)\n"
+            "fetch_url(url, None, 60)\n"
+        )
+        found = set(scan(source))
+        self.assertIn((4, "timeout=30"), found)
+        self.assertIn((5, "timeout=45"), found)
+        self.assertIn((6, "timeout=60"), found)
+
+    def test_imported_project_timeout_parameter_is_reported(self):
+        source = "from github import run as run_gh\nrun_gh(['api'], None, None, False, 30)\n"
+        self.assertIn((2, "timeout=30"), scan(source))
+
+    def test_a_fixed_literal_only_exempts_its_existing_occurrence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "chain" / "container_egress.py"
+            path.parent.mkdir()
+            path.write_text(
+                "def known_safe_stop():\n    client.call(timeout=2)\n"
+                "def new_network_limit():\n    client.call(timeout=2)\n",
+                encoding="utf-8",
+            )
+            count_patch = patch.object(tuning, "FIXED_COUNTS", {}) \
+                if hasattr(tuning, "FIXED_COUNTS") else nullcontext()
+            with (patch.object(tuning, "ROOT", root), patch.object(tuning, "SCANNED", ("chain/*.py",)),
+                  patch.object(tuning, "FIXED", {("chain/container_egress.py", "timeout=2"): "known safe stop wait"}),
+                  count_patch, self.assertRaises(AssertionError)):
+                tuning.EveryNumberIsASetting().test_source_holds_no_hidden_number()
+
+    def test_local_timeout_parameter_positional_literal_is_reported(self):
+        source = "def fetch(timeout):\n    return timeout\nfetch(30)\n"
+        self.assertIn((3, "timeout=30"), scan(source))
+
+    def test_nested_imported_timeout_call_is_reported(self):
+        source = (
+            "def fetch_page(url):\n"
+            "    from urllib.request import urlopen as fetch_url\n"
+            "    fetch_url(url, None, 30)\n"
+        )
+        self.assertIn((3, "timeout=30"), scan(source))
+
+    def test_local_method_timeout_parameter_positional_literal_is_reported(self):
+        source = (
+            "class Client:\n"
+            "    def fetch(self, timeout):\n"
+            "        return timeout\n"
+            "    def run(self):\n"
+            "        self.fetch(30)\n"
+        )
+        self.assertIn((5, "timeout=30"), scan(source))
+
+    def test_positional_concurrency_capacity_literals_are_reported(self):
+        cases = (
+            ("concurrent.futures.ThreadPoolExecutor(30)\n", (1, "ThreadPoolExecutor=30")),
+            ("asyncio.Semaphore(8)\n", (1, "Semaphore=8")),
+            ("asyncio.Queue(25)\n", (1, "Queue=25")),
+            ("threading.Barrier(4)\n", (1, "Barrier=4")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
+    def test_aliased_positional_concurrency_capacity_literals_are_reported(self):
+        cases = (
+            ("from asyncio import Semaphore as Limit\nLimit(8)\n", (2, "Limit=8")),
+            ("from queue import Queue as WorkQueue\nWorkQueue(25)\n", (2, "WorkQueue=25")),
+            ("from asyncio import Semaphore\nCapacity = Semaphore\nCapacity(9)\n", (3, "Capacity=9")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
+    def test_container_controller_grace_uses_worker_stop_setting(self):
+        tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
+        assignment = next(node for node in ast.walk(tree)
+                          if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == "controller_wait_timeout"
+                                  for target in node.targets))
+        setting_names = [ast.literal_eval(node.args[0]) for node in ast.walk(assignment.value)
+                         if isinstance(node, ast.Call) and ast.unparse(node.func) == "config.tune"
+                         and node.args and isinstance(node.args[0], ast.Constant)]
+        self.assertIn("worker_stop_timeout_seconds", setting_names)
+
+
+if __name__ == "__main__":
+    unittest.main()
