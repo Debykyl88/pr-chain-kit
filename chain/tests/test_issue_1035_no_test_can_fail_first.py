@@ -17,13 +17,22 @@ class NoTestCanFailFirst(unittest.TestCase):
         self.assertIn("No test can fail first (the defect is a weak test, or what it asserts holds today)? Build it", rule)
         self.assertIn("`## Checks run` says why", rule)
         self.assertIn("break the code it covers: the old test passes, yours fails", rule)
+        self.assertIn("restore code; commit only the test", rule)
+        self.assertIn("report and commit message name proof", rule)
+        self.assertIn("record the test passing before and after", rule)
+        self.assertIn("commit the value change with the test", rule)
+        self.assertIn("commit message explain why it could not fail first", rule)
+        self.assertIn("Never block", rule)
         report = step("build.md", "`## Checks run` each command", "`## Not done` anything")
         self.assertIn("the failing line of the test before the fix, or why none can fail", report)
+        self.assertIn("relevant commit ids", report)
 
     def test_the_reviewer_repeats_the_proof_instead_of_restoring_the_old_code(self):
         rule = step("review.md", "6. Red-first for a bug fix:", "7. Check the repo rules")
-        self.assertIn("When only tests change, break the code they cover: the old test passes, the new one fails", rule)
-        self.assertIn("is a P2, unless the PR text says why no test can fail first and you proved it true", rule)
+        self.assertIn("old test passes, new one fails; restore code and record both results", rule)
+        self.assertIn("run the exact test on base and head versions", rule)
+        self.assertIn("record both outputs", rule)
+        self.assertIn("Missing proof is P2", rule)
 
     def test_every_other_bug_fix_still_needs_a_test_that_fails_first(self):
         self.assertIn("it must fail for the reason the issue describes", step("build.md", "4. Red-first:", "5. Break your own work"))
