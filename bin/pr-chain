@@ -6061,20 +6061,26 @@ def shared_resume_all(a, workers=None):
     by_number = {}
     for state_file in pr_state_files():
         try:
+            number = int(state_file.parent.name)
+        except ValueError:
+            continue
+        try:
             state = json.loads(state_file.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError) as exc:
+            log(f"#{number} resume skipped: saved work could not be read: {str(exc)[:140]}")
             continue
         if not isinstance(state, dict):
+            log(f"#{number} resume skipped: saved work is not an object")
+            continue
+        if state.get("status") is not None and not isinstance(state.get("status"), str):
+            log(f"#{number} resume skipped: saved status is not a string")
             continue
         if state.get("status") in owned:
-            try:
-                number = int(state_file.parent.name)
-            except ValueError:
-                continue
             by_number[number] = state
     # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
-    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    # A malformed local cache is logged above; the shared checkpoint scan can still recover its PR.
     results = []
+    seen = {}
     for number in list(by_number):
         if why := exclusion(number, ""):  # held in exclude.txt: resume leaves it alone, open or not (#390)
             log(f"#{number} resume skipped: {why}")
@@ -6094,6 +6100,8 @@ def shared_resume_all(a, workers=None):
             ended = "MERGED" if state == "MERGED" else "CLOSED"
             place_log.closed(chain_engine.Live(globals()), number, f"PR is {state}")
             results.append((number, ended if DRY else die(number, ended, f"PR is {state}")))  # a dry run records nothing
+        else:
+            seen[number] = info
     # Local state is a convenience cache, not the resume index. Query open PRs
     # against the shared claim/checkpoint authority so a fresh host can recover
     # a parked continuation that exists only in remote refs.
@@ -6167,6 +6175,24 @@ def shared_resume_all(a, workers=None):
     worker_limit = resume_worker_limit()
     if count is None and worker_limit > 1 and not DRY:  # with one thread, or by hand with --count, the review runs here
         for number, state in sorted(by_number.items()):
+            if state.get("status") == "AWAIT-HUMAN":
+                try:
+                    info = seen.get(number) or pr_info(number)  # not seen: only the shared state knows of it
+                    head = info.get("headRefOid") if isinstance(info, dict) else None
+                    if not isinstance(head, str) or not head:
+                        log(f"#{number} resume skipped: current PR head is missing or malformed")
+                        del by_number[number]
+                        continue
+                    moved = shared_steps.moved_since_the_gate(info, state)
+                except Exception as exc:  # noqa: BLE001 -- an unreadable head cannot safely restart a review in this pass
+                    log(f"#{number} resume skipped: current PR head could not be read: {str(exc)[:140]}")
+                    del by_number[number]
+                    continue
+                if moved:
+                    # A whole new review takes hours, and everything after it in this pass would wait for it (#902).
+                    results.append((number, "new commit: free for the next thread"))
+                    del by_number[number]
+                continue
             if (state.get("status"), state.get("ci_wait")) != ("WAITING-CI", "review") or STOPFILE.exists():
                 continue
             if (outcome := leave_settled_to_a_thread(number, state)) is not None:
@@ -6234,7 +6260,8 @@ def shared_resume_all(a, workers=None):
             clear_shared_operation_scope()
         return number, result
 
-    candidates = sorted(by_number.items())
+    # What is finished only lands. An interrupted run or a batch fixer can take hours, so it comes last (#902).
+    candidates = sorted(by_number.items(), key=lambda item: (item[1].get("status") == "RECOVERY-RETRY" or item[0] in batch_work, item[0]))
     if count is not None:
         for number, _state in candidates[count:]:
             if number in confirmed_resume_numbers:
