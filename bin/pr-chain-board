@@ -555,13 +555,15 @@ def _apply_config(body):
         hist = f.parent / ".history"
         hist.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        history = hist / f"{name}.{stamp}"
-        suffix = 1
-        while history.exists():
-            history = hist / f"{name}.{stamp}-{suffix}"
-            suffix += 1
         try:
-            history.write_text(old)
+            while True:
+                history = hist / f"{name}.{stamp}-{uuid.uuid4().hex}"
+                try:
+                    with history.open("x") as saved:
+                        saved.write(old)
+                    break
+                except FileExistsError:
+                    continue
             write_atomic(f, text if text.endswith("\n") else text + "\n")
         except OSError:
             history.unlink(missing_ok=True)
