@@ -265,7 +265,10 @@ def _safe_saved_state(ctx):
             else ctx.pc.WORK / "issues" / str(number) / "STATE.json"
         )
         state = json.loads(path.read_text()) if path.exists() else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError) as exc:
+        _passed_over(ctx, number, "saved work", exc)
+        return {}
+    if not _valid_saved_state(ctx, number, state):
         return {}
     keep = (
         "status",
@@ -903,11 +906,23 @@ def _approved_landing(ctx, snapshot, number):
     A moved head needs a review again, and READY needs its audit first, so neither passes. Unreadable is never approved.
     """
     try:
-        path = ctx.pc.state_path(number)
-        state = json.loads(path.read_text()) if path.exists() else {}
+        state = _local_save(ctx, number)
+        if state is None:
+            return False
         if not state:  # another computer parked it: only the shared save knows
             remote = _read_remote_checkpoint(ctx, snapshot.record.resource)
-            state = ((remote.manifest.get("workflow_state") or {}).get("saved_state") if remote else None) or {}
+            workflow_state = remote.manifest.get("workflow_state") if remote else None
+            if workflow_state is None:
+                workflow_state = {}
+            if not isinstance(workflow_state, dict):
+                return _passed_over(
+                    ctx, number, "saved work", TypeError("checkpoint workflow state is not an object")
+                )
+            state = workflow_state.get("saved_state")
+            if state is None:
+                state = {}
+            if not _valid_saved_state(ctx, number, state):
+                return False
         landing = state.get("status") in ("AWAIT-HUMAN", "LAND-STOPPED") or (
             state.get("status") == "WAITING-CI" and state.get("ci_wait") != "review")
         return bool(
@@ -1519,16 +1534,25 @@ def _passed_over(ctx, number, what, exc):
     return False
 
 
+def _valid_saved_state(ctx, number, state):
+    """A saved workflow is an object with a string status when one is present."""
+    if not isinstance(state, dict):
+        return _passed_over(ctx, number, "saved work", TypeError("saved state is not an object"))
+    status = state.get("status")
+    if status is not None and not isinstance(status, str):
+        return _passed_over(ctx, number, "saved work", TypeError("saved status is not a string"))
+    return True
+
+
 def _local_save(ctx, number):
-    """This host's save of a pull request: {} without one, None when unreadable or not an object."""
+    """This host's PR save: {} without one, None when unreadable or malformed."""
     try:
         path = ctx.pc.state_path(number)
         state = json.loads(path.read_text()) if path.exists() else {}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _passed_over(ctx, number, "saved work", exc)
         return None
-    if not isinstance(state, dict):
-        _passed_over(ctx, number, "saved work", ValueError("saved state is not an object"))
+    if not _valid_saved_state(ctx, number, state):
         return None
     return state
 
@@ -1586,7 +1610,9 @@ def _approved_here(ctx, pr):
     if not _has_approval_label(ctx, pr):
         return False
     try:
-        state = json.loads(ctx.pc.state_path(pr["number"]).read_text())
+        state = _local_save(ctx, pr["number"])
+        if state is None:
+            return False
         current_head = pr.get("headRefOid")
         if (
             state.get("status") != "AWAIT-HUMAN"
@@ -1790,8 +1816,15 @@ def remote_resume_candidates(ctx):
         ):
             continue
         _clear_checkpoint_mismatch_reason(ctx, resource)
-        workflow_state = remote.manifest.get("workflow_state") or {}
-        state = workflow_state.get("saved_state") if isinstance(workflow_state, dict) else None
+        workflow_state = remote.manifest.get("workflow_state")
+        if workflow_state is None:
+            workflow_state = {}
+        if not isinstance(workflow_state, dict):
+            _passed_over(ctx, number, "saved work", TypeError("checkpoint workflow state is not an object"))
+            continue
+        state = workflow_state.get("saved_state")
+        if state is not None and not _valid_saved_state(ctx, number, state):
+            continue
         if isinstance(state, dict) and (
             state.get("status") in statuses
             or (_limit_park(ctx, current) and state.get("status") not in _HELD)
@@ -1818,8 +1851,7 @@ def _resume_candidates(ctx):
         except (OSError, ValueError, TypeError) as exc:
             _passed_over(ctx, number, "saved work", exc)
             continue
-        if not isinstance(state, dict):
-            _passed_over(ctx, number, "saved work", TypeError("saved state is not an object"))
+        if not _valid_saved_state(ctx, number, state):
             continue
         if state.get("status") in ctx.pc.RESUME_OWNED:
             candidates[number] = state
@@ -2525,12 +2557,20 @@ def _wake_satisfied(ctx, selected, snapshot):
             ):
                 return True, False
             _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
-            workflow_state = remote.manifest.get("workflow_state") or {}
-            if isinstance(workflow_state, dict):
-                saved = workflow_state.get("saved_state")
-                if isinstance(saved, dict):
-                    state = saved
-                    remote_state = True
+            workflow_state = remote.manifest.get("workflow_state")
+            if workflow_state is None:
+                workflow_state = {}
+            if not isinstance(workflow_state, dict):
+                return True, _passed_over(
+                    ctx, snapshot.record.resource.number, "saved work",
+                    TypeError("checkpoint workflow state is not an object"),
+                )
+            saved = workflow_state.get("saved_state")
+            if saved is not None:
+                if not _valid_saved_state(ctx, snapshot.record.resource.number, saved):
+                    return True, False
+                state = saved
+                remote_state = True
     except Exception as exc:  # noqa: BLE001 -- unknown remote checkpoint cannot fall back to stale local state
         if isinstance(exc, CheckpointConfigurationMismatch):
             resource = snapshot.record.resource
@@ -2553,13 +2593,9 @@ def _wake_satisfied(ctx, selected, snapshot):
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
     if state is None:
-        try:
-            state_path = ctx.pc.state_path(selected["number"])
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
-            if not isinstance(state, dict):
-                raise TypeError("saved state is not an object")
-        except (OSError, ValueError, TypeError) as exc:
-            return True, _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
+        state = _local_save(ctx, selected["number"])
+        if state is None:
+            return True, False
     if mismatch := claim_status_mismatch(
         snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
     ):
@@ -2847,9 +2883,8 @@ def shared_select(ctx, args):
     skip_candidate = status == "unavailable"
     if snapshot is not None and _claim_lifecycle(snapshot) == "waiting":
         try:
-            saved_path = ctx.pc.state_path(number)
-            saved_state = json.loads(saved_path.read_text()) if saved_path.exists() else {}
-        except (AttributeError, OSError, ValueError):
+            saved_state = _local_save(ctx, number) or {}
+        except AttributeError:
             saved_state = {}
         if mismatch := claim_status_mismatch(
             snapshot, saved_state, number, getattr(ctx.pc, "FLOW", None)
@@ -4069,6 +4104,9 @@ def shared_resume_dispatch(ctx, args):
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}
     restored_saved = restored.get("saved_state")
+    if restored_saved is not None and not _valid_saved_state(ctx, ctx.pr, restored_saved):
+        ctx.why = "shared checkpoint contains malformed saved PR state"
+        return "unknown"
     restart_statuses = ("RESTING", *getattr(ctx.pc, "RETRYABLE", ()))
     if isinstance(restored_saved, dict) and (
         not state or restored_saved.get("status") in restart_statuses
