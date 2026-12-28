@@ -140,6 +140,16 @@ class SourceGuard(unittest.TestCase):
         )
         self.assertIn((3, "timeout=30"), scan(source))
 
+    def test_local_method_timeout_parameter_positional_literal_is_reported(self):
+        source = (
+            "class Client:\n"
+            "    def fetch(self, timeout):\n"
+            "        return timeout\n"
+            "    def run(self):\n"
+            "        self.fetch(30)\n"
+        )
+        self.assertIn((5, "timeout=30"), scan(source))
+
     def test_positional_concurrency_capacity_literals_are_reported(self):
         cases = (
             ("concurrent.futures.ThreadPoolExecutor(30)\n", (1, "ThreadPoolExecutor=30")),
