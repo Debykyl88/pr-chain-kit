@@ -2045,15 +2045,29 @@ def model_start_lock(model, *, exclusive=False):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         lk = open(path, "a")
-        fcntl.flock(lk, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        locked_exclusive = exclusive
+        fcntl.flock(lk, fcntl.LOCK_EX if locked_exclusive else fcntl.LOCK_SH)
     except OSError as exc:
         if lk is not None:
             lk.close()
         stop = ModelLimit(f"model command {name} start check could not be synchronized")
         stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
         raise stop from exc
+
+    def acquire_exclusive():
+        nonlocal locked_exclusive
+        if locked_exclusive:
+            return
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+        except OSError as exc:
+            stop = ModelLimit(f"model command {name} start check could not be synchronized")
+            stop.until = limit_now() + LIM["model_limit_pause_minutes"] * 60
+            raise stop from exc
+        locked_exclusive = True
+
     try:
-        yield
+        yield acquire_exclusive
     finally:
         try:
             fcntl.flock(lk, fcntl.LOCK_UN)
@@ -2259,7 +2273,7 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         """Keep pause writes behind admitted runs while allowing those runs to overlap."""
         if DRY:
             return one_attempt(selected, check_cap=check_cap), False
-        with model_start_lock(selected):
+        with model_start_lock(selected) as acquire_exclusive:
             row = model_limits().get(model_key(selected))
             next_check = row.get("next_check", row.get("until")) if isinstance(row, dict) else None
             check_due = type(next_check) in (int, float) and next_check <= limit_now()
@@ -2271,11 +2285,11 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             if check_due and LIM["daily_token_cap"] != math.inf:
                 check_daily_token_cap()
             result = one_attempt(selected, check_cap=check_cap)
-        if isinstance(result, dict) and result.get("rc"):
-            # Queue the pause write against starts before inspecting output. The start lock is
-            # exclusive here, so a later stage cannot pass its gate in the detection/write gap.
-            with model_start_lock(selected, exclusive=True):
-                if _quota_output(outdir):
+            if isinstance(result, dict):
+                # Finish result inspection and a possible pause write before releasing the
+                # start gate. The shared-to-exclusive conversion leaves overlapping attempts intact.
+                acquire_exclusive()
+                if result.get("rc") and _quota_output(outdir):
                     model_limit_stop(selected, role, pr, outdir, raise_stop=False, start_lock_held=True)
         return result, False
 
