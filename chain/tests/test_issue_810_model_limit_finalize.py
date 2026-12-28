@@ -1,6 +1,5 @@
 """Shared finalization errors must not turn an account pause into a PR retry (#810)."""
 import importlib
-import importlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
