@@ -139,6 +139,10 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    statuses, `land` posts `review/independent` as the merger account instead. The approver still approves
    the PR, and the merger account must have write access. If GitHub CLI refuses the final merge because
    the head is behind the base, the run treats that as main moving and folds the base in before retrying.
+   After the turn of a merge bot (`[land] merge_bot_wait_seconds`), a temporary `UNKNOWN` merge state is
+   retried every five seconds for up to two minutes. `BEHIND` and `DIRTY` return through the base-move path; `CLEAN` and `UNSTABLE`
+   continue landing. If it remains `UNKNOWN` for two minutes, landing stops with the existing not-ready
+   message. A changed head, closed PR or completed merge ends the wait immediately.
    If a merge reply is lost, reconciliation clears its pending request when GitHub reports the PR open at
    a different head; `--match-head-commit` means the old request cannot merge that head. Disconnects and
    server errors stay pending until GitHub confirms an outcome.
@@ -205,6 +209,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
+| `STOPPED` | the chain stopped; `why` names the cause. A stop caused by the STOP file stays parked | remove `STOP` from the work folder and run `pr-chain run <n> --land` for a STOP-file stop; for another cause, follow `why` |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
@@ -231,6 +236,26 @@ When a cached PR list does not show `chain/needs-person`, the picker checks the 
 Folder names under `prs/<n>/`: `r2-review` = round 2 review, `r1a1-gate` = round 1 audit 1, `r2-ui` =
 round 2 vision review, `r1c-addendum` = the merge-only addendum that stood in for round 1's review and
 audit. Suffixes `.old<digits>` / `.stale<digits>` are earlier tries kept for the record.
+
+## Why is the chain stuck? The place log
+
+A place is one of the `[limits] prs_at_once` slots. Open `<work>/places.log` and search for the number, for example
+`grep "PR #31 " <work>/places.log`. The last line for a number is its current story:
+
+```
+2026-01-05 14:05:11 | PR #31 | could not start | all places are taken | places 12 of 12 | held by: PR #7 (being worked on), PR #9 (waiting for CI checks)
+```
+
+The parts are time, number, what happened, why, and places used of the limit. What happened is one of: took a place,
+gave its place back, parked and keeps its place, parked and gave its place back, taken over from a dead run, could not
+start, not tried by the retry pass, still holds its place, place outcome unconfirmed. The last wording means a shared-state
+write may have completed without its response reaching this run; the count remains the last one this host confirmed.
+
+- A line is written only when what happened or the reason changed for that number, so an old last line still applies.
+- The count is what this host saw at its last reservation, adjusted by its own changes since. Another host's changes show
+  at the next reservation.
+- A line for `all waiting PRs` means that a retry pass was started with `--count 0`. It looked at none, so it names none.
+- Issues are numbered `issue #N`. Batch landing and the scout take no place and write no line.
 
 ## Commands
 
@@ -377,6 +402,8 @@ When a fixer advances the PR head before a run parks, final parking snapshots th
 
 Pre-node visibility checks wait for a same-resource checkpoint or heartbeat post already in progress. A write left pending by another controller still needs provider reconciliation before the chain continues.
 
+Comments and issue posts with unconfirmed outcomes stay pending for 24 hours. Recovery checks their marker first; after that limit, work can resume while the marker and replayable body remain saved. The next publisher pass confirms a late post or retries it. While a post is pending, `pr-chain status` names its PR and says it is waiting on an unconfirmed GitHub post.
+
 In the generated `github.json`, map the claim time, worker, heartbeat, checkpoint and PR number to issue field IDs belonging to the repository owner. The run ID and working branch have optional mappings. Use a `text` field for UTC millisecond timestamps to preserve every digit. The live sandbox recovered all 13 digits from its Text field. Its Number field accepted 42 but returned an error for the same kind of millisecond timestamp. The authoritative claim keeps its integer timestamp. Use `number` or `text` for PR numbers and `text` for the other values. A null ID skips that field. The controller updates only the mapped fields. After handoff the issue keeps its original claim timestamp and receives updates from the active PR. [Manage issue fields](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-and-managing-issue-fields) and [issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#add-issue-field-values-to-an-issue).
 
 Run `pr-chain validate-config DIR/config.json --github-fields` with the controller’s GitHub credentials before rollout. It lists the fields visible on the configured repository, including their numeric IDs and types. Run it once to find the IDs, enter them in `github.json`, and run it again to verify the mappings. A configured field ID must be a positive integer; booleans are invalid. A missing ID, a type mismatch, or an unreadable repository fails validation. The command only reads GitHub. To verify write access, run the sandbox rehearsal and check the values on its issue after handoff. [Issue field values API](https://docs.github.com/en/rest/issues/issue-field-values#list-issue-field-values-for-an-issue)
@@ -448,7 +475,7 @@ is missing from this page or the README.
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
 | | `term_shots_script` | unset | terminal-screenshot helper for PRs that add tmux specs |
 | | `playwright_browsers_path` | unset | browser cache for agents with a scratch HOME; unset = Playwright finds it |
-| `[land]` | `mode`, `max_base_age_hours`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative |
+| `[land]` | `mode`, `max_base_age_hours`, `merge_bot_wait_seconds`, `batch_branch_prefix` | see README, Batch landing | `"pr"` or `"batch"` landing; `max_base_age_hours` must be finite and nonnegative; `merge_bot_wait_seconds` is 0 to 900 and only for a repository whose own bot merges approved PRs |
 | `[agent]` | `env` | `{}` | extra variables every stage agent gets |
 | | `env_deny_prefixes` | `[]` | additional prefixes excluded from inherited child environments |
 | | `env_allowlist` | unset | a list of names; when set, an agent sees only these names plus `env`; token-like values are dropped. Other types cause a configuration error |
@@ -666,7 +693,8 @@ read cache is `<work>/gh-cache/<account digest>/`; it never holds a diff or a pa
   `pr-chain doctor` reports when system temp usage is above 80%.
 - `<work>/exclude.txt` lists PRs that `pick`, `resume`, and batch landing skip, one per line as `<pr> <reason>` or
   `branch:<prefix> <reason>` to skip every PR whose head branch starts with that prefix. Resume logs the exclusion and
-  leaves the PR's waiting state unchanged.
+  leaves the PR's waiting state unchanged. A listed PR that only waits for its CI checks also
+  gives up its `prs_at_once` place, and asks for one again when the line is removed.
 - A finished chain removes its worktrees and code indexes; `pr-chain doctor` runs the same sweep by hand.
 
 ### Recovering a stage after a controller crash
