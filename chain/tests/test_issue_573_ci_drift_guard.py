@@ -24,7 +24,7 @@ class CiInventoryGuardTests(unittest.TestCase):
             workflow = fixture / ".github/workflows/ci.yml"
             text = workflow.read_text(encoding="utf-8")
             self.assertIn("starter-pack/tests", text)
-            workflow.write_text(text.replace("starter-pack/tests", "starter-pack/no-tests", 1), encoding="utf-8")
+            workflow.write_text(text.replace("starter-pack/tests", "starter-pack/no-tests"), encoding="utf-8")
             subprocess.run(["git", "init", "--quiet"], cwd=fixture, env=env, check=True)
             subprocess.run(["git", "add", "-A"], cwd=fixture, env=env, check=True)
 
