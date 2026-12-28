@@ -100,6 +100,26 @@ class LookingPass(unittest.TestCase):
         self.assertEqual(started.count("auto"), 3, started)
         self.assertEqual(started.count("resume"), 1, f"no second pass without a live run: {started}")
 
+    def test_a_working_pass_stays_visible_when_the_activity_directory_is_blocked(self):
+        with tempfile.TemporaryDirectory(prefix="blocked-activity-") as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            (work / "active-runs").write_text("blocks directory creation")
+            with patch.dict(os.environ, {"PR_CHAIN_CONFIG": fixture_config.path(), "KIT_WORK": str(work),
+                                         "PR_CHAIN_WT_ROOT": str(root / "wt"), "KIT_REPO": "org/app"}):
+                loader = importlib.machinery.SourceFileLoader("loop953_blocked", str(ROOT / "bin/pr-chain-loop"))
+                loop = importlib.util.module_from_spec(importlib.util.spec_from_loader("loop953_blocked", loader))
+                loader.exec_module(loop)
+            loop.WORK = work
+            activity = loop.shared_activity.Activity(work)
+            activity.update(types.SimpleNamespace(kind="pr", number=7, generation="working"), "build")
+            child = types.SimpleNamespace(pid=os.getpid())
+            looking, working = loop.resume_activity({"resume": (child, None, 0)})
+            self.assertNotIn(child.pid, looking, f"a working pass was counted as looking: {looking}")
+            self.assertIn(child.pid, working, f"a working pass must keep its thread: {working}")
+            activity.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
