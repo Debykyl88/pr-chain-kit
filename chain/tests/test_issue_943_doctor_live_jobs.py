@@ -83,6 +83,23 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
         self.assertEqual([r for r in rows if r["kind"] == "dead-chain"], [])
 
+    def test_doctor_does_not_stop_a_job_registered_after_its_liveness_snapshot(self):
+        original = pc.job_elsewhere
+        registered = False
+
+        def register_after_snapshot(number):
+            nonlocal registered
+            live = original(number)
+            if not live and not registered:
+                self.job()
+                registered = True
+            return live
+
+        with patch.object(pc, "job_elsewhere", register_after_snapshot):
+            pc.doctor()
+        self.assertEqual(self.status(), "running")
+        self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
+
     def test_doctor_keeps_the_folder_while_a_job_begins_on_an_ended_pull_request(self):
         self.state("NO-VERDICT")  # a new job has its claim and its folder before it writes `running`
         self.job()
