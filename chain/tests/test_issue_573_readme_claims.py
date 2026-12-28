@@ -65,9 +65,13 @@ class ReadmeClaims(unittest.TestCase):
 
     def test_readme_test_inventory_covers_ci_targets(self):
         tests = re.search(r"^## Tests\n(.*?)(?=^## )", README, re.MULTILINE | re.DOTALL).group(1)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        test_job = re.search(r"^  tests:\n(.*?)(?=^  [a-z][a-z0-9_-]*:\n|\Z)", ci,
+                             re.MULTILINE | re.DOTALL).group(1)
         for claim in ("chain/tests/test_*.py", "chain/check_test_discovery.py", "starter-pack/tests"):
             with self.subTest(claim=claim):
                 self.assertIn(claim, tests)
+                self.assertEqual(claim in tests, claim in test_job)
         self.assertIn("pytest-only modules", tests)
 
     def test_require_sandbox_comments_match_the_host_only_guard(self):
