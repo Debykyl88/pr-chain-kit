@@ -3341,9 +3341,15 @@ def ci_evidence(head, *, include_attention=False):
         rows.append(row)
     active_states = {"QUEUED", "IN_PROGRESS", "PENDING", "REQUESTED", "WAITING", "EXPECTED"}
     for raw_name, check in kit.latest_checks(rollup or []).items():
-        if raw_name in required_names or check is None:
+        if raw_name in required_names:
             continue
         name = ci_public_text(raw_name)
+        if check is None:
+            check = next((candidate for candidate in reversed(rollup or [])
+                          if (candidate.get("name") or candidate.get("context")) == raw_name
+                          and str(candidate.get("status") or candidate.get("state") or "").upper() in active_states), None)
+            if check is None:
+                continue
         status = str(check.get("status") or check.get("state") or "UNKNOWN").upper()
         result = str(check.get("conclusion") or check.get("state") or "PENDING").upper()
         if result in kit.RED_RESULTS:
