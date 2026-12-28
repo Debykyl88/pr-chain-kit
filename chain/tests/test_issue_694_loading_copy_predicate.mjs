@@ -59,4 +59,12 @@ assert.equal(
   "ordinary explanatory copy ending in an ellipsis must not block capture",
 );
 assert.equal(isReady("More options…"), true, "a static ellipsis button must not block capture");
+assert.deepEqual(
+  [
+    isReady("Loading files into a project starts with choosing a folder"),
+    isReady("Loading your workspace. Please wait…"),
+  ],
+  [true, false],
+  "static copy must not block capture, and a punctuated loading status must",
+);
 console.log("Issue #694 loading copy predicate: PASS");
