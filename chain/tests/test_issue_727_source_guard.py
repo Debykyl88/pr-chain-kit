@@ -224,6 +224,8 @@ class SourceGuard(unittest.TestCase):
     def test_executable_timeout_arguments_are_reported(self):
         cases = (
             ('subprocess.run(["timeout", "30", "true"])\n', (1, "timeout=30")),
+            ('from subprocess import run as execute\nexecute(["timeout", "40", "true"])\n',
+             (2, "timeout=40")),
             ('subprocess.run("timeout --signal=TERM 45s true", shell=True)\n', (1, "timeout=45s")),
             ('command = ["timeout", str(30), "true"]\nsubprocess.run(command)\n', (2, "timeout=30")),
             ('import shlex\ncommand = shlex.split("timeout 35 true")\nsubprocess.run(command)\n',
