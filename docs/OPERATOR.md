@@ -207,6 +207,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | Status | Meaning | Next action |
 |---|---|---|
 | `running` | a chain process owns it now | wait; read the newest round folder |
+| `STOPPED` | the chain stopped; `why` names the cause. A stop caused by the STOP file stays parked | remove `STOP` from the work folder and run `pr-chain run <n> --land` for a STOP-file stop; for another cause, follow `why` |
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
@@ -530,6 +531,10 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   `run <PR> --land` for free PRs up to the thread count, and starts `auto` if a slot is free and issue building is on.
   When no chain is running,
   the loop looks again after 20 seconds. When a PR runs again is decided by its rest back-off and per-head retry caps.
+- When `[limits] max_open_prs` is reached for open PRs by configured chain authors, automatic selection skips new issues
+  and uses a free slot for an eligible PR. Open PRs by unrelated authors do not count toward this limit. Existing
+  issue-to-PR handoff retries remain eligible because they reuse an existing PR; the atomic reservation check still
+  enforces the limit when schedulers select at the same time.
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
   while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
@@ -557,6 +562,8 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   On `/issues`, Build Failed filters failed builds, and search includes chain build status and its reason. Failed-build details explain the automatic retry triggers, retries remaining, and the `pr-chain issue N` manual command.
   Save Prompt on `/wiki` writes your copy in `prompts/` beside your config (old text in `prompts/.history/`);
   from a clone it edits `chain/prompts/` directly.
+- While `/prs` and `/issues` load, the top line says when the data on the screen was read from GitHub, for example “Showing
+  cached list from 5:03 PM while updating…”. Data from another day shows its date too.
 - On `/prs`, a pull request with a live lock or claim owner shows “Locked” in the list and “PR lock active”
   in its details. This is a status snapshot; the board leaves locks and claims to the chain that owns them.
   To enable supervised stop, save-and-stop, and custom-message controls on Linux, set
