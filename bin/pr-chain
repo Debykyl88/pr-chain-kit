@@ -1849,7 +1849,8 @@ def ui_build_folders(role, workspace):
         resolved = folder.resolve()
         guard_name = name
         if resolved != folder:
-            if not cache_path or not resolved.is_relative_to(private_dependencies):
+            if (not cache_path or not resolved.is_relative_to(private_dependencies)
+                    or resolved.name not in (".vite-temp", ".vite") or resolved.parent.name != "node_modules"):
                 continue
             folder = resolved
             guard_name = str(Path(name).parent)  # git cannot inspect a path beneath a symlink
