@@ -172,6 +172,12 @@ except SystemExit:
         self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
         self.assertFalse(self.folder.exists())
 
+    def test_cleanup_leaves_a_live_job_alone_when_lock_path_is_a_directory(self):
+        self.job()
+        (self.work / "active-runs" / f".pr-{PR}.lock").mkdir(parents=True)
+        self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+        self.assertTrue(self.folder.exists())
+
     def test_a_job_that_died_is_still_repaired(self):
         entry = self.job()
         record = json.loads(entry.read_text())
