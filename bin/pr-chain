@@ -3004,16 +3004,23 @@ def busy_screenshot_timeout_load(shots, limit):
 
 
 def screenshot_only_failure(path):
-    """Recognize the legacy FAIL that says the screenshot itself could not be produced."""
+    """Recognize a FAIL that reports only that the screenshot could not be produced."""
     try:
         text = path.read_text(encoding="utf-8").lower()
     except OSError:
         return False
     normalized = " ".join(text.split())
-    return "findings:" not in text and any(phrase in normalized for phrase in (
-        "shot could not be produced", "screenshot could not be produced", "could not produce the shot",
-        "could not produce the screenshot", "shot cannot be produced", "screenshot cannot be produced",
+    playwright_timeout = bool(re.search(
+        r"(?im)^\s*summary:\s*(?:page\.[a-z][\w.]*:\s*)?timeout\s+\d+(?:\.\d+)?\s*"
+        r"(?:ms|msec|seconds?|secs?)\s+exceeded\b",
+        text,
     ))
+    return "findings:" not in text and (
+        playwright_timeout or any(phrase in normalized for phrase in (
+            "shot could not be produced", "screenshot could not be produced", "could not produce the shot",
+            "could not produce the screenshot", "shot cannot be produced", "screenshot cannot be produced",
+        ))
+    )
 
 
 def computer_busy_reason(load, limit, detail):
