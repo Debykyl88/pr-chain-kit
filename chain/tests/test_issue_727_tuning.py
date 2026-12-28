@@ -583,10 +583,11 @@ def scan(source, *, include_context=False, scan_embedded=True):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id in {"str", "int", "float"} and len(node.args) == 1 and not node.keywords):
             return literal_text(node.args[0], seen)
-        if isinstance(node, ast.Call) and node.args and not node.keywords:
-            if ast.unparse(node.func) == "shlex.split":
+        if isinstance(node, ast.Call) and not node.keywords:
+            if node.args and ast.unparse(node.func) == "shlex.split":
                 return literal_text(node.args[0], seen)
-            if isinstance(node.func, ast.Attribute) and node.func.attr == "split":
+            if (isinstance(node.func, ast.Attribute) and node.func.attr == "split"
+                    and not node.args):
                 return literal_text(node.func.value, seen)
         return None
 
@@ -597,7 +598,12 @@ def scan(source, *, include_context=False, scan_embedded=True):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             words = command_words(node.left, seen) + command_words(node.right, seen)
         elif isinstance(node, (ast.List, ast.Tuple)):
-            words = [literal_text(value, seen) for value in node.elts]
+            words = []
+            for value in node.elts:
+                if isinstance(value, ast.Starred):
+                    words.extend(command_words(value.value, seen))
+                else:
+                    words.append(literal_text(value, seen))
         else:
             text = literal_text(node, seen)
             if text is None:
