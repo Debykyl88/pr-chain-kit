@@ -1,4 +1,6 @@
 """Shared finalization errors must not turn an account pause into a PR retry (#810)."""
+import importlib
+import importlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 
 def _context(authority, pc, *, owner=None):
