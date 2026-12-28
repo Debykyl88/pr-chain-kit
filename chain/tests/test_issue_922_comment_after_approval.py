@@ -36,7 +36,7 @@ class CommentAfterApproval(unittest.TestCase):
                             ("STOPFILE", self.work / "STOP"), ("LEDGER", self.work / "ledger.jsonl"),
                             ("TRUSTED", {"trusted"}), ("gh_events", self.events), ("branch_head", lambda info: info["headRefOid"])):
             self.patch(name, value)
-        self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr: self.info))
+        self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr, max_age=15: self.info))
 
     def patch(self, name, value):
         patcher = patch.object(pc, name, value)
