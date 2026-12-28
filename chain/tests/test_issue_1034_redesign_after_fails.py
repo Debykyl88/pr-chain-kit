@@ -85,6 +85,14 @@ class RedesignAfterFails(unittest.TestCase):
         rows += [dict(pr=PR, stage="redesign", head=HEAD, pushed=False), dict(FAIL, head=HEAD)]
         self.assertEqual(self.after(rows), "redesign")
 
+    def test_body_only_redesign_is_logged_as_unpushed(self):
+        ctx = self.context()
+        logged = []
+        ctx.pc.ledger = lambda **row: logged.append(row)
+        ctx.pc.fix = lambda *_args, **_kwargs: (HEAD, "body-only fix posted")
+        self.assertEqual(chain_steps.agent_redesign(ctx, {}), "landed")
+        self.assertIs(logged[0].get("pushed"), False)
+
     def test_after_the_last_redesign_the_pull_request_is_stuck(self):
         self.assertEqual(self.after([FAIL] * 8, redesigns=2), "stuck")
 
