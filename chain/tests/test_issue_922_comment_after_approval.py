@@ -99,6 +99,19 @@ class CommentAfterApproval(unittest.TestCase):
         pc._batch_step_body(types.SimpleNamespace())
         self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
+    def test_await_human_resume_reuses_feedback_from_the_batch_check(self):
+        self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
+        saved = {**STATE, "status": "AWAIT-HUMAN"}
+        (self.work / "prs" / str(PR) / "STATE.json").write_text(json.dumps(saved))
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
+            external_context={}, shared=types.SimpleNamespace(
+                verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
+                restored_state={"saved_state": saved}))
+        with patch.object(pc, "prepare_shared_human_seed", lambda *_args: str(self.work / "seed"), create=True):
+            self.assertEqual(pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {}), "resume_seed_check")
+        self.assertEqual(self.reads, 4)
+
     def test_a_landing_that_waited_routes_feedback_through_the_human_gate_path(self):
         for status in ("WAITING-CI", "LAND-STOPPED"):
             with self.subTest(status=status):
