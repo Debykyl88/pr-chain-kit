@@ -77,5 +77,58 @@ def test_old_required_job_over_cap_is_not_masked_by_newer_running_job():
     assert f"checks did not finish in {cap} min" in comments[0]
 
 
+def test_running_required_job_uses_shorter_cap_before_idle_wait(monkeypatch):
+    monkeypatch.setitem(pc.LIM, "ci_wait_max_minutes", 60)
+    monkeypatch.setitem(pc.LIM, "batch_ci_max_minutes", 30)
+    member_head = "c" * 40
+    base = "e" * 40
+    batch = {
+        "pr": 900,
+        "commit": "a" * 40,
+        "base": base,
+        "branch": "merge-flow/batch",
+        "opened": stamp(40),
+        "heads": {"1": member_head},
+        "queue": [],
+        "held": [],
+    }
+    rollup = [{"name": next(iter(pc.kit.CHECKS)), "status": "IN_PROGRESS", "startedAt": stamp(35)}]
+    view = {
+        "state": "OPEN",
+        "isDraft": False,
+        "headRefOid": batch["commit"],
+        "baseRefName": pc.CFG.branch,
+        "statusCheckRollup": rollup,
+    }
+    monkeypatch.setattr(pc, "gh_json", lambda *args, **kwargs: view)
+    monkeypatch.setattr(
+        pc,
+        "sh",
+        lambda *args, **kwargs: types.SimpleNamespace(
+            stdout=f"{base}\n" if "rev-parse" in args else "", returncode=0
+        ),
+    )
+    comments = []
+    monkeypatch.setattr(pc, "batch_strikes", lambda *args: {"strikes": []})
+    monkeypatch.setattr(
+        pc,
+        "batch_end",
+        lambda current, comment, rows, red=None: (comments.append(comment), dict(current, pr=None))[1],
+    )
+
+    after, may_plan = pc.batch_open_step(
+        batch,
+        {1: member_head},
+        {1: {"gate_head": member_head}},
+        [],
+        {},
+        set(),
+    )
+
+    assert after["pr"] is None
+    assert may_plan is False
+    assert comments == ["Closed: checks did not finish in 30 min (" + ", ".join(pc.kit.CHECKS) + "); planning again."]
+
+
 if __name__ == "__main__":
     raise SystemExit(__import__("pytest").main([__file__, "-q"]))
