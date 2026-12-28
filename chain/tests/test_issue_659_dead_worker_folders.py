@@ -57,8 +57,14 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "state_path = Path.home() / 'containers.json'\n"
             "state = json.loads(state_path.read_text(encoding='utf-8'))\n"
             "args = sys.argv[1:]\n"
-            "if state.get('hang') and args == ['ps', '-aq']:\n"
+            "with (Path.home() / 'calls').open('a') as log:\n"
+            "    log.write(args[0] + '\\n')\n"
+            "if state.get('hang') is True or state.get('hang') == args[0]:\n"
             "    time.sleep(30)\n"
+            "elif args == ['ps', '-a', '--no-trunc', '--format', '{{.ID}}\\t{{.Mounts}}']:\n"
+            "    for key, container in state['containers'].items():\n"
+            "        names = [m.get('Name') or m.get('Source') or '' for m in container['mounts']]\n"
+            "        print(key + '\\t' + ','.join(names))\n"
             "elif args == ['ps', '-aq']:\n"
             "    print('\\n'.join(state['containers']))\n"
             "elif len(args) == 4 and args[0] == 'inspect' and args[1] == '--format':\n"
@@ -104,7 +110,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "live": {"mounts": [{"Type": "bind", "Source": str(live_root / "workspace")}]},
             "unmounted": {"mounts": []},
             "prefix-only": {"mounts": [{"Type": "bind", "Source": str(sibling / "workspace")}]},
-            "volume": {"mounts": [{"Type": "volume", "Source": str(worker.root / "workspace")}]},
+            "volume": {"mounts": [{"Type": "volume", "Name": "data", "Source": str(worker.root / "workspace")}]},
         }
         self.write_fake_docker_state(state)
 
@@ -168,6 +174,54 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         self.assertTrue(calls)
         self.assertFalse(worker.root.exists())
+
+    def docker_calls(self):
+        return (self.docker_state_path.parent / "calls").read_text(encoding="utf-8").split()
+
+    def test_scan_asks_docker_once_for_any_number_of_containers(self):
+        self.install_fake_docker({
+            f"other-{index}": {"mounts": [{"Type": "bind", "Source": f"/srv/{index}"}]} for index in range(6)
+        })
+        self.assertEqual(len(_worker_container_mounts()[2]), 6)
+        self.assertEqual(self.docker_calls(), ["ps"])
+
+    def test_close_scans_docker_once_for_the_root_and_the_dependency_copy(self):
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        private = self.tmp / "copies" / worker.root.name
+        private.mkdir(parents=True)
+        worker.dependency_copy = (private, _hold_folder(private))
+        self.install_fake_docker({
+            "in-root": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+            "in-copy": {"mounts": [{"Type": "bind", "Source": "/srv/x"},
+                                   {"Type": "bind", "Source": str(private / "node_modules")}]},
+            "other": {"mounts": [{"Type": "bind", "Source": "/srv/x"}]},
+        })
+        worker.close()
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"other"})
+        self.assertEqual(self.docker_calls().count("ps"), 1)
+        self.assertFalse(private.exists())
+
+    def test_removal_without_an_answer_is_tried_once_and_again_at_the_next_sweep(self):
+        parent = self.tmp / "hung-removal"
+        parent.mkdir()
+        containers = {}
+        for index in range(3):
+            folder = parent / f"pr-chain-worker-stale-{index}"
+            folder.mkdir()
+            (folder / "lock").touch()
+            containers[f"stale-{index}"] = {"mounts": [{"Type": "bind", "Source": str(folder / "workspace")}]}
+        self.install_fake_docker(containers)
+        state = self.fake_docker_state()
+        self.write_fake_docker_state(state | {"hang": "rm"})
+        with patch("chain.shared_worker._WORKER_DOCKER_CLEANUP_TIMEOUT", 1):
+            _sweep_dead_workers(parent)
+        self.assertEqual(self.docker_calls().count("rm"), 1)
+        self.assertEqual(list(parent.iterdir()), [])
+
+        self.write_fake_docker_state(state)
+        _sweep_dead_workers(parent)
+        self.assertEqual(self.fake_docker_state()["containers"], {})
 
     def test_startup_sweep_scans_docker_once_when_unavailable(self):
         parent = self.tmp / "startup-sweep"
