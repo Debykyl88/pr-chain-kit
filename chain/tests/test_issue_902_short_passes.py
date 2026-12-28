@@ -70,6 +70,75 @@ class ShortPasses(unittest.TestCase):
     def test_with_one_thread_the_pass_runs_it_itself(self):
         self.assertEqual(self.resume(threads=1)[0], [12, 13, 14, 11])
 
+    def test_free_thread_trusts_exact_head_settled_mark_during_selection(self):
+        head = "a" * 40
+        with tempfile.TemporaryDirectory() as folder:
+            saved = Path(folder) / "STATE.json"
+            saved.write_text(json.dumps({
+                "status": "WAITING-CI", "ci_wait": "review", "head": head, "ci_settled": head,
+            }))
+            snapshot = types.SimpleNamespace(
+                oid="o",
+                record=types.SimpleNamespace(
+                    lifecycle="waiting",
+                    wake_condition="status:WAITING-CI",
+                    pending_effect=None,
+                    resource=types.SimpleNamespace(
+                        kind=types.SimpleNamespace(value="pr"), number=81,
+                    ),
+                ),
+            )
+            row = {
+                "number": 81, "headRefOid": head, "headRefName": "topic", "labels": [],
+                "author": {"login": "owner"},
+            }
+            with (
+                patch.object(pc, "STOPFILE", types.SimpleNamespace(exists=lambda: False)),
+                patch.object(pc, "NO_BUILD", types.SimpleNamespace(exists=lambda: True)),
+                patch.object(pc, "DRY", False),
+                patch.object(pc, "state_path", return_value=saved),
+                patch.object(pc, "is_our_author", return_value=True),
+                patch.object(pc, "exclusion", return_value=None),
+                patch.object(pc, "batch_pr_reason", return_value=None),
+                patch.object(pc, "pr_info", return_value={"headRefOid": head}),
+                patch.object(pc, "branch_head", side_effect=lambda info: info["headRefOid"]),
+                patch.object(pc, "ci_pending", side_effect=TimeoutError("check API timeout")) as ci_pending,
+                patch.object(pc, "log"),
+                patch.object(pc, "CFG", types.SimpleNamespace(land_mode="pr")),
+                patch.object(pc, "shared_validate_runner", None),
+            ):
+                ctx = types.SimpleNamespace(
+                    pc=pc, shared=types.SimpleNamespace(), external_entry="auto", external_context={}, why="",
+                )
+
+                def route(context, _kind, _number):
+                    context.shared.pr_snapshot = snapshot
+                    return "ready"
+
+                with patch.multiple(
+                    pc.chain_engine.shared_steps,
+                    _register_environment=lambda *_args: None,
+                    _open_prs=lambda *_args: [row],
+                    _open_issues=lambda *_args: [],
+                    _settings=lambda *_args: {"priority_order": []},
+                    _rank_open_prs=lambda *_args: None,
+                    _route_candidate=route,
+                    _read_candidate_claim=lambda *_args: ("ready", snapshot, None),
+                    _targets_configured_base=lambda *_args: True,
+                    _limit_park=lambda *_args: False,
+                    _read_remote_checkpoint=lambda *_args: None,
+                    claim_status_mismatch=lambda *_args: None,
+                    _clear_checkpoint_mismatch_reason=lambda *_args: None,
+                    _machine_park_wakes=lambda *_args: None,
+                ):
+                    outcome = pc.chain_engine.shared_steps.shared_select(ctx, None)
+
+            self.assertEqual(
+                outcome, "pr",
+                f"saved settled PR was passed over after {ci_pending.call_count} check read(s); got {outcome!r}",
+            )
+            ci_pending.assert_not_called()
+
     def test_a_newer_shared_state_decides(self):
         ran, _ = self.resume(threads=3, claims=[(12, {"status": "LAND-STOPPED", "head": NEW})])
         self.assertIn(12, ran)
