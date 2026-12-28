@@ -2192,16 +2192,22 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             return model, None
         provider_name, provider = provider_for_model(model)
         fallbacks = provider.get("fallbacks") if allow_fallback and provider else None
-        fallback = next((name for name in fallbacks or () if name != provider_name), None)
-        candidate = configured_providers().get(fallback) if fallback else None
-        if isinstance(candidate, dict):
+        for fallback in fallbacks or ():
+            if fallback == provider_name:
+                continue
+            candidate = configured_providers().get(fallback)
+            if not isinstance(candidate, dict):
+                break
             try:
                 selected = resolve_cmd(candidate.get("command", ""))
             except (SystemExit, ValueError):
-                selected = None
-            if selected is not None:
-                model_limit_stop(selected, role, pr, cwd=cwd)
-                return selected, fallback
+                break
+            model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+            if LIM["daily_token_cap"] != math.inf:
+                check_daily_token_cap()
+            if model_limit_until(model_key(selected)):
+                continue
+            return selected, fallback
         model_limit_stop(model, role, pr, cwd=cwd)
         return model, None
 
@@ -2216,25 +2222,31 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
         while allow_fallback and provider and result.get("rc") and _quota_output(outdir) and provider.get("fallbacks"):
             if not DRY:
                 model_limit_stop(last_model, role, pr, outdir, raise_stop=False)
-            fallback = next((name for name in provider["fallbacks"] if name not in visited), None)
+            fallback = candidate = selected = None
+            for fallback_name in provider["fallbacks"]:
+                if fallback_name in visited:
+                    continue
+                candidate = configured_providers().get(fallback_name)
+                if not isinstance(candidate, dict):
+                    break
+                try:
+                    selected = resolve_cmd(candidate.get("command", ""))
+                except (SystemExit, ValueError):
+                    break
+                visited.add(fallback_name)
+                if not DRY:
+                    if LIM["daily_token_cap"] != math.inf:
+                        check_daily_token_cap()
+                    model_limit_stop(selected, role, pr, cwd=cwd, raise_stop=False)
+                    if LIM["daily_token_cap"] != math.inf:
+                        check_daily_token_cap()
+                    if model_limit_until(model_key(selected)):
+                        continue
+                fallback = fallback_name
+                break
             if fallback is None:
                 break
-            candidate = configured_providers().get(fallback)
-            if not isinstance(candidate, dict):
-                break
-            command = candidate.get("command", "")
-            try:
-                selected = resolve_cmd(command)
-            except (SystemExit, ValueError):
-                break
             log(f"#{pr} {role} quota fallback: {provider_name} -> {fallback}")
-            visited.add(fallback)
-            if not DRY:
-                if LIM["daily_token_cap"] != math.inf:
-                    check_daily_token_cap()
-                model_limit_stop(selected, role, pr, cwd=cwd)
-                if LIM["daily_token_cap"] != math.inf:
-                    check_daily_token_cap()
             last_model = selected
             result = one_attempt(selected, check_cap=True)
             provider_name, provider = fallback, candidate
