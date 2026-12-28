@@ -114,6 +114,20 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
 
+    def test_imported_standard_library_timeout_positions_are_reported(self):
+        source = (
+            "import socket as net\n"
+            "import select\n"
+            "from urllib.request import urlopen as fetch_url\n"
+            "net.create_connection(address, 30)\n"
+            "select.select(readers, writers, errors, 45)\n"
+            "fetch_url(url, None, 60)\n"
+        )
+        found = set(scan(source))
+        self.assertIn((4, "timeout=30"), found)
+        self.assertIn((5, "timeout=45"), found)
+        self.assertIn((6, "timeout=60"), found)
+
     def test_positional_concurrency_capacity_literals_are_reported(self):
         cases = (
             ("concurrent.futures.ThreadPoolExecutor(30)\n", (1, "ThreadPoolExecutor=30")),
