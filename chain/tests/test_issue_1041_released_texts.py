@@ -203,6 +203,37 @@ class ReleasedTexts(unittest.TestCase):
             self.assertTrue(all(len(text) == 64 for text in texts), name)
             self.assertEqual(len(texts), len(set(texts)), name)
 
+    def test_unshipped_prompt_texts_do_not_count_as_released(self):
+        released = json.loads((ROOT / "chain/prompts-released.json").read_text())
+        unshipped = {
+            "addendum.md": {"9017186d92781001817dee0527f14b13e1f3375200212933263471182e113a24"},
+            "build.md": {"bc90924751414b3f42e2ddb96fe03bd481162838bd108c47a001233512f9c183"},
+            "field-guide.md": {"7e7a26d73576b5d35b14e9a753c58f8e89f9510859254a8c03ea0b3e3dce0a3a"},
+            "fix.md": {
+                "00e2927bf04d22ce44225ba43e66ca99a3a92e2080132f7489cab2c94f687199",
+                "319e8f3699dfac8318c325521db96a5f9011a5b6df681e30816585fa4a75b5f7",
+            },
+            "redesign.md": {
+                "1308357bf21c4495bb8470b311407dbf3bbd5d263854d7d5e3bf327ac1b1d36f",
+                "7af9f21da841400f84ca6d551403fa2e1eabc26c13eec593a91e3ae12b534f9c",
+                "f3c4be2cbe9fbff6641d29a5fca119a12c90d61bda17680bc066a71d8077cb4e",
+            },
+            "review.md": {
+                "08877783e87863b931e91c289b4e3aa03f6ae8911d72a11e58db0338cd35009c",
+                "35fb4cb43b2f61f6376c3ce07ccf3217d2a1f5c88f56e9fa84da772f65f06197",
+                "86d83201e5768c2ffc0218719e689a63a6d32253e220874acfb0c2303f8e5614",
+                "a226e16bd79df399eccf7a18be6bdcfef8980969de6223904253ee9a5ac7833f",
+                "afe898ea06d1c4c4e5b186ebe683821e041b40b3282edd984d27fb5c1008962e",
+            },
+            "ui-review.md": {
+                "18d1db14804ab6f14e23786de8c14c16d0b7a2de35c147c4dbe144f3ef35e214",
+                "4823993283b0a5a226e185ba43c3b5e325264a2a2c64a38d0b0c623dfd4f35af",
+                "96076b8f688585f5ba12c2826b70d084b51bc84fdc25403c746a8a669b54410c",
+            },
+        }
+        for name, digests in unshipped.items():
+            self.assertFalse(digests.intersection(released[name]), name)
+
 
 if __name__ == "__main__":
     unittest.main()
