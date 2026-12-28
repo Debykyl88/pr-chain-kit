@@ -2035,7 +2035,12 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_woken=False
     """
     fallback = refused = None
     for row in rows:
-        elsewhere = kind == "pr" and _has_approval_label(ctx, row) and not ctx.pc.state_path(row["number"]).exists()
+        elsewhere = False
+        if kind == "pr" and _has_approval_label(ctx, row):
+            try:
+                elsewhere = not ctx.pc.state_path(row["number"]).exists()
+            except Exception as exc:  # noqa: BLE001 -- an unreadable local save cannot prove only shared state knows
+                _passed_over(ctx, row["number"], "saved work", exc)
         if refused and row["number"] not in (preferred_numbers or ()) and not elsewhere:
             continue  # only one that has finished can still go first; each look at a claim costs reads
         if kind == "issue" and not _has_repro(ctx, row):
