@@ -5,7 +5,6 @@ import os
 import socket
 import time
 import uuid
-import fcntl
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -24,13 +23,19 @@ def run_lock(work, kind, number, *, allow_unlocked_read=False):
             return
     try:
         handle = (path / f".{kind}-{number}.lock").open("a")
-    except PermissionError:
+    except OSError:
         if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
             raise
         yield
         return
     with handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError:
+            if not allow_unlocked_read or not os.access(path, os.R_OK | os.X_OK):
+                raise
+            yield
+            return
         try:
             yield
         finally:

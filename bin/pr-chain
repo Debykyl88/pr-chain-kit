@@ -111,7 +111,6 @@ import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 import place_log  # noqa: E402  one line per change of a chain place (#728)
 import shared_activity  # noqa: E402  whether a resume pass works or only looks (#953)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
-import shared_activity  # noqa: E402  which jobs run on this computer
 
 
 class IssueBudgetStop(Exception):
