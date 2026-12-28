@@ -186,6 +186,16 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
 
+    def test_aliased_positional_concurrency_capacity_literals_are_reported(self):
+        cases = (
+            ("from asyncio import Semaphore as Limit\nLimit(8)\n", (2, "Limit=8")),
+            ("from queue import Queue as WorkQueue\nWorkQueue(25)\n", (2, "WorkQueue=25")),
+            ("from asyncio import Semaphore\nCapacity = Semaphore\nCapacity(9)\n", (3, "Capacity=9")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
     def test_container_controller_grace_uses_worker_stop_setting(self):
         tree = ast.parse((ROOT / "bin" / "pr-chain").read_text(encoding="utf-8"))
         assignment = next(node for node in ast.walk(tree)
