@@ -126,6 +126,11 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         finally:
             active.chmod(0o755)
 
+    def test_cleanup_removes_leftovers_when_activity_path_is_a_file(self):
+        (self.work / "active-runs").write_text("stale data")
+        self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+        self.assertFalse(self.folder.exists())
+
     def test_a_job_that_died_is_still_repaired(self):
         entry = self.job()
         record = json.loads(entry.read_text())
