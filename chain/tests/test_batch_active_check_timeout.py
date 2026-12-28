@@ -72,7 +72,8 @@ def test_old_required_job_over_cap_is_not_masked_by_newer_running_job():
     assert after["pr"] is None
     assert may_plan is False
     assert len(comments) == 1
-    assert f"checks did not finish in {pc.LIM['batch_ci_max_minutes']} min" in comments[0]
+    cap = pc.LIM.get("batch_ci_max_minutes", 360)
+    assert f"checks did not finish in {cap} min" in comments[0]
 
 
 if __name__ == "__main__":
