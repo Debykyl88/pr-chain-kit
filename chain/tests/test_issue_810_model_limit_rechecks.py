@@ -397,6 +397,57 @@ def test_stale_successful_check_cannot_clear_a_new_quota_pause(monkeypatch, tmp_
     assert "solo" in pc.model_limits(), "a stale successful check cleared a new quota pause"
 
 
+def test_quota_pause_write_waits_for_an_agent_start_in_progress(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: tmp_path)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    attempt_entered, release_attempt = Event(), Event()
+    pause_started, pause_saved = Event(), Event()
+    order = []
+
+    def attempt(_role, _model, _brief, _cwd, _outdir, _pr, *_args, **_kwargs):
+        attempt_entered.set()
+        assert release_attempt.wait(timeout=3)
+        order.append("agent started")
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    outdir = tmp_path / "concurrent-quota"
+    outdir.mkdir()
+    (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+
+    def record_quota():
+        pause_started.set()
+        try:
+            pc.model_limit_stop(SimpleNamespace(name="solo"), "review", "other-pr", outdir)
+        except pc.ModelLimit:
+            pass
+        order.append("pause saved")
+        pause_saved.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = pool.submit(
+            pc.run_agent, "review", SimpleNamespace(name="solo"), "brief", tmp_path, tmp_path / "run", 811
+        )
+        assert attempt_entered.wait(timeout=3)
+        paused = pool.submit(record_quota)
+        assert pause_started.wait(timeout=3)
+        assert not pause_saved.wait(timeout=1), "the pause was saved before the pending agent started"
+        release_attempt.set()
+        assert running.result(timeout=3)["rc"] == 0
+        paused.result(timeout=3)
+
+    assert order == ["agent started", "pause saved"], order
+
+
 def test_lock_open_failure_still_stops_quota_limited_agent(monkeypatch, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
