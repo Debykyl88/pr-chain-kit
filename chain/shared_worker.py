@@ -478,25 +478,25 @@ def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id:
         pass
 
 
-def _remove_worker_containers(folder: Path) -> None:
-    result = _worker_container_mounts()
+def _remove_worker_containers(folder: Path, result) -> None:
     if result is None:
         return
     runtime, env, containers = result
-    for container_id, sources in containers:
+    for container_id, sources in list(containers):
         if any(_path_is_within(source, folder) for source in sources):
             _remove_worker_container(runtime, env, container_id)
+            containers.remove((container_id, sources))
 
 
-def _sweep_orphaned_worker_containers(parent: Path) -> None:
-    result = _worker_container_mounts()
+def _sweep_orphaned_worker_containers(parent: Path, result) -> None:
     if result is None:
         return
     runtime, env, containers = result
-    for container_id, sources in containers:
+    for container_id, sources in list(containers):
         roots = (_worker_root_from_source(source, parent) for source in sources)
         if any(root is not None and not root.exists() for root in roots):
             _remove_worker_container(runtime, env, container_id)
+            containers.remove((container_id, sources))
 
 
 def _sweep_dead_workers(parent: Path) -> None:
@@ -504,7 +504,8 @@ def _sweep_dead_workers(parent: Path) -> None:
 
     A folder without a lock is still being made, or an older version made it: it goes after a day without a change inside.
     """
-    _sweep_orphaned_worker_containers(parent)
+    container_mounts = _worker_container_mounts()
+    _sweep_orphaned_worker_containers(parent, container_mounts)
     for old in parent.glob("pr-chain-worker-*"):
         try:
             info = old.lstat()
@@ -524,12 +525,12 @@ def _sweep_dead_workers(parent: Path) -> None:
                             pending.append(entry)
                 if (time.time() - latest_change > 24 * 60 * 60
                         and not _legacy_worker_active(old)):
-                    _remove_worker_containers(old)
+                    _remove_worker_containers(old, container_mounts)
                     shutil.rmtree(old, ignore_errors=True)
                 continue
             with handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                _remove_worker_containers(old)
+                _remove_worker_containers(old, container_mounts)
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:  # held by a live worker, or another sweep got there first
             continue
@@ -1347,10 +1348,10 @@ class IsolatedCommand:
             self._closed = True
             if self.dependency_copy is not None:
                 private, lock = self.dependency_copy
-                _remove_worker_containers(private)
+                _remove_worker_containers(private, _worker_container_mounts())
                 shutil.rmtree(private, ignore_errors=True)
                 lock.close()
-            _remove_worker_containers(self.root)
+            _remove_worker_containers(self.root, _worker_container_mounts())
             shutil.rmtree(self.root, ignore_errors=True)
             self._root_lock.close()
 
