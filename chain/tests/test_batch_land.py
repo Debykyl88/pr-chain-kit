@@ -496,7 +496,8 @@ with section("batch branch: dropped when closed by hand"):
 with section("land refused"):
     for msg, closed in (("LAND-FAILED: STOP: #900 is BEHIND", True),
                         ("LAND-FAILED: GraphQL: the head branch is not up to date with the base branch", True), ("LAND-FAILED: STOP: approval refused", False)):
-        w = World(); w.pr(1, {"f1.py": "1\n"})
+        w = World()
+        w.pr(1, {"f1.py": "1\n"})
         pc.batch_step(ARGS); w.prs[900]["checks"] = "SUCCESS"
         pc.land = lambda pr, head, reviewer, approve_only=False, m=msg: m
         pc.batch_step(ARGS)
@@ -1036,7 +1037,8 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
         if status == "COMPLETED":  # one job is done, the aggregate has not started yet
             rollup = [dict(rollup[0], name="a job", conclusion="SUCCESS")]
         w.prs[900]["rollup"] = rollup
-        age_batch(w, age); pc.batch_step(ARGS)
+        age_batch(w, age)
+        pc.batch_step(ARGS)
         check(f"M3 (#1001, {name}): batch is {state}, strikes only when closed",
               (w.prs[900]["state"], bool(st(1).get("batch_strikes"))), (state, state == "CLOSED"))
 
@@ -1052,7 +1054,9 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
           (w.prs[900]["state"], bool(st(1).get("batch_strikes"))), ("CLOSED", True))
 
 with section("M3: land() marks the batch land"):
-    w = World(); w.pr(1, {"f1.py": "1\n"}); pc.land = ORIG["land"]
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.land = ORIG["land"]
     pc.SHARED_BATCH_PUBLISHER = guard(w, [1])
     pc.batch_save(dict(pr=900, heads={}, queue=[], held=[]))
     ran = []
