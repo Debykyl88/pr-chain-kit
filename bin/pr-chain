@@ -5452,7 +5452,8 @@ def shot_blocked_by_sandbox(text, worktree=None):
     provided_paths = [Path(name).as_posix() for name in CFG.ui_build_dirs]
     frontend_dir = getattr(CFG, "ui_frontend_dir", "")
     if frontend_dir:
-        provided_paths.append((Path(frontend_dir) / "node_modules").as_posix())
+        provided_paths.extend(((Path(frontend_dir) / "node_modules/.vite-temp").as_posix(),
+                               (Path(frontend_dir) / "node_modules/.vite").as_posix()))
     if not provided_paths:
         return False
     provided = []
