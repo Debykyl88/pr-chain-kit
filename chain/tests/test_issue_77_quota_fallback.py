@@ -125,11 +125,7 @@ def quota_then_fallback(role, model, brief, cwd, outdir, pr, _home):
 pc._run_agent = quota_then_fallback
 result = pc.run_agent("review", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-first", 21)
 assert result["rc"] == 0, result
-try:
-    pc.run_agent("fix", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-next", 21)
-except pc.ModelLimit:
-    pass
-else:
-    raise AssertionError("a quota-limited command must not start in a later stage")
-assert calls == ["primary", "backup"], calls
+result = pc.run_agent("fix", pc.resolve_cmd("cmd:primary"), "brief", TMP, TMP / "quota-fallback-next", 21)
+assert result["rc"] == 0 and result["provider"] == "backup", result
+assert calls == ["primary", "backup", "backup"], calls  # do not retry the paused primary; use its healthy fallback
 print("PASS")
