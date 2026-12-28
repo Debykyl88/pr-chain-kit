@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -436,15 +437,23 @@ def _reconcile_pending_effect(ctx, snapshot):
     if not pending:
         return True
     authority = _authority(ctx)
+    owner = getattr(ctx.shared, "owner", None)
+    observer = _read_only_observer(ctx)
+    own_run = None if observer else getattr(owner, "run_id", None)
+    own = own_run is not None and own_run == _record_value(snapshot, "run_id")
     try:
         from shared_publisher import reconcile_pending_publication
-        if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
-                                             resend=not _read_only_observer(ctx)):
-            return False
+        with authority.serialize_operation(snapshot) if own else nullcontext():
+            if own:  # its request may have ended, or another run may have taken over, while this waited for the lock
+                generation, snapshot = snapshot.record.generation, authority.read(snapshot.record.resource)
+                if snapshot is None or (snapshot.record.generation, snapshot.record.run_id) != (generation, own_run):
+                    return False
+            if not reconcile_pending_publication(authority, snapshot, ctx.shared.config.get("github", {}),
+                                                 resend=not observer, own_run=own_run):
+                return False
         latest = authority.read(snapshot.record.resource)
         if latest is None or latest.record.generation != snapshot.record.generation:
             return False
-        owner = ctx.shared.owner
         if owner is not None and owner.resource == latest.record.resource:
             owner.snapshot = latest
             owner.publisher = _publisher(ctx, latest)
@@ -493,6 +502,7 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
     if owner.kind == "repository" or ctx.pc.DRY:
         return False
     try:
+        from shared_publisher import PendingEffect
         from shared_visibility import Visibility
     except ImportError:
         return False
@@ -507,7 +517,10 @@ def _visibility(ctx, owner, event_id, *, stage=None, message=None, fields=None):
             message = None
     visibility = Visibility(owner.authority, owner.snapshot, github)
     try:
-        visibility.event(event_id, stage=stage, message=message, fields=fields)
+        try:
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
+        except PendingEffect:  # one lost answer: asked again, the run first settles its open write (#906)
+            visibility.event(event_id, stage=stage, message=message, fields=fields)
     except Limited as exc:
         # A BaseException: finish() and before_node() catch only Exception, so a pause here left the claim
         # WORKING with no heartbeat. The event is best-effort; the step that needs GitHub stops LIMITED (#513).
@@ -727,8 +740,8 @@ def _own_write_is_finished(ctx, owner, seconds):
                 return True
         elif (latest.record.generation, latest.record.run_id) != (owner.generation, owner.run_id):
             return False  # another run's claim: its open write is not ours to wait for or to settle
-        elif latest.record.pending_effect.get("kind") not in ("stage-comment", "issue-fields"):
-            return False  # not the heartbeat's: this run sent it itself, so nobody finishes it while we wait
+        elif latest.record.pending_effect.get("kind") not in ("stage-comment", "stage-label", "issue-fields"):
+            return False  # a merge or a pull request: this run sent it itself, so nobody finishes it while we wait
         if time.monotonic() >= deadline:
             return bool(latest.record.pending_effect) and _reconcile_pending_effect(ctx, latest)
         time.sleep(config.tune("pending_effect_poll_seconds"))
@@ -921,13 +934,23 @@ def _verify(ctx, kind, *, delay=True):
                 limit_focus = ctx.limits.get("prs_at_once", ctx.pc.LIM.get("prs_at_once", float("inf")))
                 limit_open = ctx.limits.get("max_open_prs", ctx.pc.LIM.get("max_open_prs", float("inf")))
 
+                branches = {}
+
                 def open_chain_prs():
-                    return {
-                        row["number"]
+                    branches.update(
+                        (row["number"], row.get("headRefName") or "")
                         for row in _open_prs(ctx, links=False)
                         if type(row.get("number")) is int
                         and ctx.pc.is_our_author((row.get("author") or {}).get("login"))
-                    }
+                    )
+                    return set(branches)
+
+                def on_hold_list(pr):
+                    try:
+                        numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+                    except (OSError, UnicodeError):
+                        return False  # an unreadable list frees nothing: count as before
+                    return pr in numbered or any(branches.get(pr, "").startswith(p) for p in prefixes)
 
                 capacity = shared_capacity.reserve(
                     authority,
@@ -935,6 +958,7 @@ def _verify(ctx, kind, *, delay=True):
                     max_focus=limit_focus,
                     max_open_prs=limit_open,
                     open_pr_count=open_chain_prs,
+                    held=on_hold_list,
                     report=counted,
                 )
                 for released_kind, released_number in counted.get("released", ()):
@@ -946,6 +970,9 @@ def _verify(ctx, kind, *, delay=True):
                         "the PR is no longer counted as an open chain PR while waiting for CI checks",
                         report=counted,
                     )
+                for held_kind, held_number in counted.get("on_hold", ()):
+                    place_log.note(ctx.pc, held_kind, held_number, place_log.GAVE_BACK,
+                                   "it is on the hold list and only waits for CI checks", report=counted)
             except Exception as exc:  # noqa: BLE001 -- capacity needs confirmed authority and GitHub reads
                 ctx.why = f"repository capacity could not be verified: {str(exc)[:150]}"
                 for released_kind, released_number in counted.get("released", ()):
@@ -1604,6 +1631,22 @@ def remote_resume_candidates(ctx):
         if snapshot is None or _claim_lifecycle(snapshot) != "waiting":
             continue
         if why := ctx.pc.exclusion(number, pr.get("headRefName") or ""):
+            branch = pr.get("headRefName") or ""
+            try:
+                numbered, prefixes = ctx.pc.excluded(), ctx.pc.excluded_branches()
+            except (AttributeError, OSError, UnicodeError):
+                numbered, prefixes = {}, {}
+            if (number in numbered or any(branch.startswith(prefix) for prefix in prefixes)):
+                import shared_capacity
+
+                try:
+                    released = shared_capacity.release_held_ci_wait(authority, snapshot)
+                except Exception as exc:  # noqa: BLE001 -- a failed cleanup must not block other resume candidates
+                    ctx.pc.log(f"#{number} held CI place cleanup failed: {str(exc)[:140]}")
+                else:
+                    if released:
+                        place_log.note(ctx.pc, "pr", number, place_log.GAVE_BACK,
+                                       "it is on the hold list and only waits for CI checks", echo=False)
             place_log.note(ctx.pc, "pr", number, place_log.NOT_TRIED, why, echo=False)
             continue
         try:
