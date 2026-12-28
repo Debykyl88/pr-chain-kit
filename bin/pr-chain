@@ -4784,17 +4784,18 @@ def preflight_issue(n, a, directory, main, *, model_role="review"):
     )
 
     def get_issue(number):
-        if number == n:
-            remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
-                        f"refs/heads/{CFG.branch}", check=True).stdout.split()
-            if not remote or remote[0] != main:
-                raise issue_preflight.InvalidDecision("base branch changed during pre-build review")
         return gh_json("issue", "view", str(number), "-R", REPO, "--json", "number,state,updatedAt")
 
     def get_pr(number):
         return gh_json("pr", "view", str(number), "-R", REPO, "--json", "number,state")
 
     def post_comment(number, body):
+        # Only a close comments, right before it closes, and only a close rests on what main contains: a merge since the
+        # review began stops it. A build starts from the commit the review read, so a merge does not matter to it (#1030).
+        remote = sh("git", "-C", str(CHECKOUT), "ls-remote", "origin",
+                    f"refs/heads/{CFG.branch}", check=True).stdout.split()
+        if not remote or remote[0] != main:
+            raise issue_preflight.InvalidDecision("base branch changed during pre-build review")
         sh("gh", "issue", "comment", str(number), "-R", REPO, "--body", scrub(body), check=True)
 
     def close_issue(number):
