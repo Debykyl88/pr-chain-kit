@@ -792,6 +792,10 @@ class Loading(unittest.TestCase):
         self.assertEqual(self.load({"ci_poll_seconds": 5, "ci_minutes_estimate": 9}).tuning,
                          {"ci_poll_seconds": 5, "ci_minutes_estimate": 9})
 
+    def test_fractional_pending_effect_poll_interval_is_accepted(self):
+        self.assertEqual(self.load({"pending_effect_poll_seconds": 0.5}).tuning,
+                         {"pending_effect_poll_seconds": 0.5})
+
     def test_bad_values_are_refused_by_name(self):
         for name, value in (("ci_poll_seconds", "60"), ("ci_poll_seconds", True), ("ci_poll_seconds", 1.5),
                             ("ci_poll_seconds", -1), ("resume_prs_per_pass", -2), ("github_low_water_fraction", 2),
