@@ -48,7 +48,7 @@ class Reconsideration(unittest.TestCase):
             def make_wt(path, ref, branch=None):
                 pass
             def agent(role, model, brief, wt, directory, key):
-                (directory / "build-report.md").write_text("BLOCKED cannot reproduce")
+                (directory / "build-report.md").write_text("## Checks run\npressed Save: it was saved\n\nBLOCKED cannot reproduce")
                 return {"rc": 0, "secs": 100}
             with (patch.multiple(pc, WORK=work, WT_ROOT=root / "wt", CHECKOUT=root / "checkout",
                                  STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
