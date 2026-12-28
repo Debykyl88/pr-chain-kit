@@ -192,7 +192,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
             or wrapped_number(arg, include_zero=include_zero)
         ))
 
-    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False, coerced_strings=False):
+    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False,
+                       scan_arithmetic_factors=False, coerced_strings=False):
         coerced_strings = coerced_strings or scan_get_defaults
         if inside and _number(node, include_zero=include_zero):
             yield node
@@ -206,6 +207,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
             children, inside = (node.test, node.body, node.orelse), True
         elif isinstance(node, ast.Dict) and scan_get_defaults:
             children, inside = (value for value in node.values if value is not None), True
+        elif isinstance(node, ast.BinOp) and scan_arithmetic_factors:
+            children, inside = (node.left, node.right), True
         elif numeric_conversion(node):
             if numeric_string(node.args[0], include_zero=include_zero):
                 children, inside = (node.args[0],), True
@@ -221,21 +224,23 @@ def scan(source, *, include_context=False, scan_embedded=True):
         for child in children:
             yield from fallback_parts(
                 child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults,
-                coerced_strings=coerced_strings,
+                scan_arithmetic_factors=scan_arithmetic_factors, coerced_strings=coerced_strings,
             )
 
-    def addends(node, *, include_zero=False, scan_get_defaults=False):
+    def addends(node, *, include_zero=False, scan_get_defaults=False, scan_arithmetic_factors=False):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             for operand in (node.left, node.right):
                 if _number(operand, include_zero=include_zero):
                     yield operand
                 else:
                     yield from addends(
-                        operand, include_zero=include_zero, scan_get_defaults=scan_get_defaults
+                        operand, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
+                        scan_arithmetic_factors=scan_arithmetic_factors,
                     )
         else:
             yield from fallback_parts(
-                node, include_zero=include_zero, scan_get_defaults=scan_get_defaults
+                node, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
+                scan_arithmetic_factors=scan_arithmetic_factors,
             )
 
     def deadline_addends(node):
@@ -304,6 +309,11 @@ def scan(source, *, include_context=False, scan_embedded=True):
         if isinstance(node, ast.Attribute):
             base = qualified_name(node.value)
             return f"{base}.{node.attr}" if base else None
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)):
+            base = qualified_name(node.args[0])
+            return f"{base}.{node.args[1].value}" if base else None
         return None
 
     assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
@@ -425,7 +435,9 @@ def scan(source, *, include_context=False, scan_embedded=True):
         seen = set() if seen is None else seen
         if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
             return command_words(command_values[node.id], seen | {node.id})
-        if isinstance(node, (ast.List, ast.Tuple)):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            words = command_words(node.left, seen) + command_words(node.right, seen)
+        elif isinstance(node, (ast.List, ast.Tuple)):
             words = [literal_text(value, seen) for value in node.elts]
         else:
             text = literal_text(node, seen)
@@ -452,6 +464,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
             return True
         if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
             return is_argv_command(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return is_argv_command(node.left, seen) and is_argv_command(node.right, seen)
         if isinstance(node, ast.Call) and node.args and not node.keywords:
             return (ast.unparse(node.func) == "shlex.split"
                     or isinstance(node.func, ast.Attribute) and node.func.attr == "split")
@@ -571,7 +585,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                             hit(node, kw.arg, value)
                     else:
                         for value in fallback_parts(
-                            kw.value, include_zero=True, scan_get_defaults=tuning_kw
+                            kw.value, include_zero=True, scan_get_defaults=tuning_kw,
+                            scan_arithmetic_factors=tuning_kw,
                         ):
                             hit(node, kw.arg, value)
             if fn in CALLS and node.args:
@@ -580,6 +595,10 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 elif not text_join:
                     for value in number_parts(node.args[0], coerced_strings=True):
                         hit(node, fn, value)
+                for index, parameter in enumerate(positional_parameters(node.func)[1:len(node.args)], start=1):
+                    if TUNING_CONTEXT.search(parameter):
+                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                            hit(node, parameter, value)
             elif POSITIONAL_TIME_CALL.search(fn) or positional_cap_call:
                 for arg in node.args:
                     for value in number_parts(arg, include_zero=True, coerced_strings=True):
@@ -625,7 +644,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                             hit(node, f"{name} addend", value)
                     else:
                         for addend in addends(
-                            node.value, include_zero=True, scan_get_defaults=setting_context
+                            node.value, include_zero=True, scan_get_defaults=setting_context,
+                            scan_arithmetic_factors=setting_context,
                         ):
                             hit(node, f"{name} addend", addend)
         elif isinstance(node, ast.AugAssign):
@@ -635,7 +655,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                     hit(node, name, node.value)
                 else:
                     for value in fallback_parts(
-                        node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name))
+                        node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name)),
+                        scan_arithmetic_factors=bool(TUNING_CONTEXT.search(name)),
                     ):
                         hit(node, f"{name} addend", value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -648,7 +669,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                         hit(node, f"{node.name}({arg.arg})", default)
                     else:
                         for value in fallback_parts(
-                            default, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(arg.arg))
+                            default, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(arg.arg)),
+                            scan_arithmetic_factors=bool(TUNING_CONTEXT.search(arg.arg)),
                         ):
                             hit(node, f"{node.name}({arg.arg})", value)
             if RETURN_NAME.search(node.name) or node.name in RETURN_NAMES:
@@ -658,7 +680,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                             hit(child, f"{node.name} return", child.value)
                         else:
                             for addend in addends(
-                                child.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(node.name))
+                                child.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(node.name)),
+                                scan_arithmetic_factors=bool(TUNING_CONTEXT.search(node.name)),
                             ):
                                 hit(child, f"{node.name} addend", addend)
     if scan_embedded:
@@ -852,6 +875,21 @@ fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the 
       "retry_capped addend=0", "first addend=0", "first addend=80", "stale_counts addend=0")
 fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
 fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
+fixed("chain/config.py", "converts the existing update interval from hours to seconds",
+      "updates_check_interval_seconds addend=3600")
+fixed("chain/github.py", "increments the GitHub limited-event counter once", "limited=1")
+fixed("chain/merge_flow.py", "advances to the next merge-flow root", "waiting addend=1")
+fixed("chain/shared_publisher.py", "converts the configured retry window from hours to milliseconds",
+      "timeline_retry_after_ms addend=3600000")
+fixed("chain/spend_simulate.py", "indexes the lower and upper seconds estimates", "secs addend=0", "secs addend=1")
+fixed("bin/pr-chain", "clamps the calculated fold timeout at zero", "fold_timeout addend=0")
+fixed("bin/pr-chain", "rounds calculated retry seconds up and converts the legacy window to seconds",
+      "cooldown_seconds addend=0.999", "window_hours addend=3600")
+fixed("bin/pr-chain", "converts the configured CI wait from minutes to seconds", "limit addend=60")
+fixed("bin/pr-chain-board", "converts the existing update interval from seconds to hours",
+      "_updates_interval_hours addend=3600")
+fixed("bin/pr-chain-board", "converts hours to seconds for activity-chart buckets", "hours addend=3600")
+fixed("bin/worktree-janitor", "converts an idle duration from seconds to hours", "idle_hours addend=3600")
 
 # (file, expression): exact safe statement context and occurrence count.
 FIXED_CONTEXTS = {
@@ -1077,6 +1115,21 @@ FIXED_CONTEXTS = {
     ('chain/spend_simulate.py', 'MIN_SAMPLES=3'): {'<module>|a9481991a0e9': 1},
     ('chain/spend_simulate.py', 'compare=20'): {'estimate|5e3702aa48e2': 1},
     ('chain/ui_shoot.py', 'compare=5'): {'<module>|174540269f12': 1},
+    ('chain/config.py', 'updates_check_interval_seconds addend=3600'): {'updates_check_interval_seconds|0f09cfe419ab': 1},
+    ('chain/github.py', 'limited=1'): {'Guard.trip.f|154e70a004ae': 1},
+    ('chain/merge_flow.py', 'waiting addend=1'): {'plan|42e011e5143e': 1},
+    ('chain/shared_publisher.py', 'timeline_retry_after_ms addend=3600000'): {'timeline_retry_after_ms|5b9e49882518': 1},
+    ('chain/spend_simulate.py', 'secs addend=0'): {'estimate|49b0cdd9d1ad': 1},
+    ('chain/spend_simulate.py', 'secs addend=1'): {'estimate|49b0cdd9d1ad': 1},
+    ('bin/pr-chain', 'fold_timeout addend=0'): {'fold_timeout|1b368405daa9': 1},
+    ('bin/pr-chain', 'cooldown_seconds addend=0.999'): {
+        'issue_retry_policy|bece839c4685': 1, 'issue_retry_policy|89028960e026': 1},
+    ('bin/pr-chain', 'limit addend=60'): {
+        'batch_runner_retry_pending|f5a9b563c73f': 1, 'batch_retry_runner|f5a9b563c73f': 1},
+    ('bin/pr-chain', 'window_hours addend=3600'): {'issue_retry_policy|820e1b8195fc': 1},
+    ('bin/pr-chain-board', '_updates_interval_hours addend=3600'): {'_updates_interval_hours|2909ed90e536': 1},
+    ('bin/pr-chain-board', 'hours addend=3600'): {'activity_view|d71430d3fd10': 1},
+    ('bin/worktree-janitor', 'idle_hours addend=3600'): {'idle_hours|648e9be73c79': 1},
 }
 
 
