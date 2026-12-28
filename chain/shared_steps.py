@@ -2698,6 +2698,9 @@ def _resting_claim_wake_satisfied(ctx, selected, snapshot):
         or _record_value(snapshot, "pending_effect")
     ):
         return False
+    pr = selected.get("pr")
+    if condition == "WAITING-CI" and isinstance(pr, dict) and _checks_finished_here(ctx, pr):
+        return True
     allowed, satisfied = _wake_satisfied(ctx, selected, snapshot)
     return allowed and satisfied
 
