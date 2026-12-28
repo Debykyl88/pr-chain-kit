@@ -278,6 +278,7 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 scopes.append(current.name)
         scope = ".".join(reversed(scopes)) or "<module>"
         anchor = ast.dump(statement or node, include_attributes=False)
+        anchor = re.sub(r", ctx=Load\(\)", "", anchor)
         return f"{scope}|{hashlib.sha256(anchor.encode()).hexdigest()[:12]}"
 
     local_parameters = {}
@@ -1236,6 +1237,11 @@ class EveryNumberIsASetting(unittest.TestCase):
             scan("def wait_for_result(timeout=1):\n    return timeout\n", include_context=True),
             [(1, "wait_for_result(timeout)=1", "wait_for_result|07eb75a63da9")],
         )
+
+    def test_context_hash_is_stable_for_empty_tuple_expressions(self):
+        source = "def wait_for_result():\n    return wait_for_result((), timeout=1)\n"
+        self.assertEqual(scan(source, include_context=True),
+                         [(2, "timeout=1", "wait_for_result|7d4b1579db46")])
 
     def test_source_holds_no_hidden_number(self):
         found, used = [], Counter()
