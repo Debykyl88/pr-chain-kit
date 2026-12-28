@@ -141,6 +141,18 @@ class OptionalCheckReview(unittest.TestCase):
         self.assertEqual(len(briefs), 2)
         self.assertIn("complete", briefs[1].casefold())
 
+    def test_verdict_missing_generic_issue_acceptance_is_sent_back_once(self):
+        self.pc.issues_text = lambda *_: "Acceptance: include the exact failed step for each red check."
+        first = (f"PASS\nhead {HEAD}\nOptional check decisions:\n"
+                 f"- `{OPTIONAL}` — unrelated: this workflow only checks fixture assets.\n"
+                 "Commands:\n- focused review\nNot read: none\nFindings:\nnone\nFollow-up: none\n")
+        second = (f"PASS\nhead {HEAD}\nAccepts:\n- failed step evidence - met by bin/pr-chain:1 - proven by this test\n"
+                  f"Optional check decisions:\n- `{OPTIONAL}` — unrelated: this workflow only checks fixture assets.\n"
+                  "Commands:\n- focused review\nNot read: none\nFindings:\nnone\nFollow-up: none\n")
+        _result, briefs = self.review_brief([first, second])
+        self.assertEqual(len(briefs), 2)
+        self.assertIn("incomplete verdict", briefs[1].casefold())
+
     def test_pr_caused_issue_named_check_without_finding_is_retried(self):
         first = (f"PASS\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - proven by test\n"
                  f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
