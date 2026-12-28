@@ -10,7 +10,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shared_capacity
 import shared_steps
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority
+from shared_authority import (
+    GitPushRefStore,
+    ResourceIdentity,
+    ResourceKind,
+    SharedAuthority,
+)
 
 
 class HeldPlace(unittest.TestCase):
@@ -98,6 +103,35 @@ class HeldPlace(unittest.TestCase):
         self.assertIs(self.take(7)[0], True)
         self.numbered = {7: "owner holds it"}
         self.assertEqual(self.take(8)[0], "capacity_full")
+
+    def test_held_pr_still_counts_toward_max_open_prs(self):
+        self.park_first()
+        self.numbered = {7: "owner holds it"}
+        issue = self.authority.acquire(ResourceIdentity("o/r", ResourceKind.ISSUE, 9), "host", "run-9")
+        self.assertFalse(shared_capacity.reserve(
+            self.authority, issue, max_focus=4, max_open_prs=1,
+            open_pr_count=lambda: {7}, held=lambda number: number in self.numbered,
+        ))
+
+    def test_removed_hold_allows_waiting_pr_to_reserve_again(self):
+        self.park_first()
+        resource = ResourceIdentity("o/r", ResourceKind.PR, 7)
+        self.numbered = {7: "owner holds it"}
+        saved = self.authority.read(resource)
+        self.assertTrue(shared_capacity.release_held_ci_wait(self.authority, saved))
+        self.numbered.clear()
+        current = self.authority.read(resource)
+        resumed = self.authority.acquire(resource, "host", "run-7-again", expected_oid=current.oid,
+                                         wake_condition_satisfied=True)
+        self.assertTrue(shared_capacity.reserve(
+            self.authority, resumed, max_focus=1, max_open_prs=-1,
+            open_pr_count=lambda: {7}, held=lambda number: number in self.numbered,
+        ))
+        oid = self.authority.store.read_ref(shared_capacity.REF)
+        registry = self.authority.store.read_json(oid, shared_capacity.FILE)
+        self.assertEqual(registry["slots"], [{
+            "resource": resource.to_dict(), "generation": resumed.record.generation,
+        }])
 
 
 if __name__ == "__main__":
