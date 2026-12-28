@@ -80,6 +80,17 @@ class ReleasedTexts(unittest.TestCase):
         self.assertEqual((self.kit / "fix.md").read_text(), kit_text, "the release's file is never written")
         self.assertEqual(self.in_use("fix.md"), self.copies / "fix.md")
 
+    def test_a_failed_save_does_not_pin_an_unedited_copy(self):
+        sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
+        prompts["fix.md"] = self.kit / "fix.md"
+        text = (self.kit / "fix.md").read_text() + "Saved line.\n"
+        with (patch.object(config, "SHARED_CONFIG", sections), patch.object(config, "SHARED_PROMPTS", prompts),
+              patch.object(config, "CFG_PATH", self.manifest), patch.object(board, "PROMPT_DIR", self.copies),
+              patch.object(board, "write_atomic", side_effect=OSError("simulated full disk"))):
+            with self.assertRaisesRegex(OSError, "full disk"):
+                board.apply_config({"save_prompt": {"name": "fix.md", "text": text}})
+        self.assertEqual(self.in_use("fix.md"), self.kit / "fix.md")
+
     def test_an_old_text_that_a_person_put_back_on_the_board_stays(self):
         old = (self.copies / "fix.md").read_text()
         (self.copies / ".history").mkdir()
