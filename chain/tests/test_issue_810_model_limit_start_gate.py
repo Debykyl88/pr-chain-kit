@@ -162,5 +162,66 @@ def test_stage_paused_before_launch_rechecks_after_quota_pause_is_saved(monkeypa
     assert not started_after_pause, f"a stage started after the quota pause was saved: {starts}"
 
 
+def test_native_agent_path_checks_pause_at_shared_worker_launch(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: tmp_path)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+    monkeypatch.setattr(pc, "runner", lambda _model: ("fixture", "fixture"))
+    monkeypatch.setattr(pc, "stage_tmp_env", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(pc.config, "stage_env", lambda **_kwargs: {})
+
+    later_ready, release_later = Event(), Event()
+    pause_saved, later_started = Event(), Event()
+
+    def record_pause(rows):
+        pc.write_json_atomic(pc.MODEL_LIMITS, rows, indent=1)
+        if "solo" in rows and rows["solo"].get("next_check", 0) > pc.limit_now():
+            pause_saved.set()
+
+    monkeypatch.setattr(pc, "write_model_limits", record_pause)
+
+    def shared_run(_role, _model, _brief, _cwd, outdir, pr, _home, _profile, _env, _prompt,
+                   *, start_guard=None, **_options):
+        if pr == "later":
+            later_ready.set()
+            assert release_later.wait(timeout=3)
+        release_start = start_guard() if start_guard is not None else None
+        if release_start is not None:
+            release_start()
+        if pr == "quota":
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1}
+        later_started.set()
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_shared_agent", shared_run)
+    model = pc.resolve_cmd("cmd:solo")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        later = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "later", "later")
+        assert later_ready.wait(timeout=3)
+        quota = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, tmp_path / "quota", "quota")
+        assert pause_saved.wait(timeout=3), "quota pause was not persisted"
+        release_later.set()
+        started_after_pause = later_started.wait(timeout=2)
+        if started_after_pause:
+            later.result(timeout=3)
+        else:
+            with pytest.raises(pc.ModelLimit):
+                later.result(timeout=3)
+        with pytest.raises(pc.ModelLimit):
+            quota.result(timeout=3)
+
+    assert not started_after_pause, "the native shared-worker path launched after the pause was saved"
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
