@@ -2,6 +2,7 @@
 
 Real git and a real second process; GitHub, the loop check and the janitor are stand-ins."""
 import fixture_config  # noqa: I001
+import importlib
 import importlib.machinery
 import importlib.util
 import json
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_activity  # noqa: E402  the repo module is not on pytest's import path
+shared_activity = importlib.import_module("shared_activity")
 
 loader = importlib.machinery.SourceFileLoader("issue943_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
