@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 import time
@@ -306,6 +307,12 @@ def scan(source, *, include_context=False, scan_embedded=True):
         return None
 
     assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    command_values = {}
+    for assignment in assignments:
+        targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                command_values[target.id] = assignment.value
     for _ in range(len(assignments) + 1):
         changed = False
         for assignment in assignments:
@@ -385,6 +392,145 @@ def scan(source, *, include_context=False, scan_embedded=True):
             )
         return project_parameters(qualified)
 
+    def literal_text(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, ast.Constant) and type(node.value) in (str, int, float):
+            return str(node.value)
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return literal_text(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                elif isinstance(value, ast.FormattedValue):
+                    part = literal_text(value.value, seen)
+                    if part is None:
+                        return None
+                    parts.append(part)
+                else:
+                    return None
+            return "".join(parts)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"str", "int", "float"} and len(node.args) == 1 and not node.keywords):
+            return literal_text(node.args[0], seen)
+        if isinstance(node, ast.Call) and node.args and not node.keywords:
+            if ast.unparse(node.func) == "shlex.split":
+                return literal_text(node.args[0], seen)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "split":
+                return literal_text(node.func.value, seen)
+        return None
+
+    def command_words(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return command_words(command_values[node.id], seen | {node.id})
+        if isinstance(node, (ast.List, ast.Tuple)):
+            words = [literal_text(value, seen) for value in node.elts]
+        else:
+            text = literal_text(node, seen)
+            if text is None:
+                return []
+            try:
+                words = shlex.split(text)
+            except ValueError:
+                return []
+        index = 0
+        while index + 1 < len(words):
+            if words[index] in {"-c", "-e", "--command"} and words[index + 1]:
+                try:
+                    nested = shlex.split(words[index + 1])
+                except ValueError:
+                    nested = []
+                words[index + 1:index + 2] = nested
+            index += 1
+        return words
+
+    def is_argv_command(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return True
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return is_argv_command(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.Call) and node.args and not node.keywords:
+            return (ast.unparse(node.func) == "shlex.split"
+                    or isinstance(node.func, ast.Attribute) and node.func.attr == "split")
+        return False
+
+    shell_calls = {"os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput",
+                   "asyncio.create_subprocess_shell"}
+    argv_calls = {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
+                  "subprocess.check_output"}
+    executable_calls = shell_calls | argv_calls | {"asyncio.create_subprocess_exec"}
+    duration = re.compile(r"^(?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?$", re.IGNORECASE)
+    option = re.compile(
+        r"^-{1,2}([\w-]*(?:timeout|(?:max|connect|read|write|request|total)-time|wait|sleep|delay|interval|after|time-limit)[\w-]*)$",
+        re.IGNORECASE,
+    )
+    option_value = re.compile(
+        r"^-{1,2}([\w-]*(?:timeout|(?:max|connect|read|write|request|total)-time|wait|sleep|delay|interval|after|time-limit)[\w-]*)="
+        r"((?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?)$", re.IGNORECASE,
+    )
+
+    def executable_limits(call, callee):
+        if callee not in executable_calls:
+            return ()
+        if not call.args:
+            return ()
+        if callee in shell_calls:
+            words = command_words(call.args[0])
+        elif callee in argv_calls:
+            command = call.args[0]
+            shell = any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True for keyword in call.keywords)
+            if is_argv_command(command) or shell:
+                words = command_words(command)
+            else:
+                words = []
+        elif callee == "asyncio.create_subprocess_exec":
+            words = [literal_text(argument) for argument in call.args]
+        else:
+            return ()
+
+        found_limits = []
+        for index, word in enumerate(words):
+            if not word:
+                continue
+            match = option_value.fullmatch(word)
+            if match:
+                found_limits.append((match.group(1).lstrip("-"), match.group(2)))
+                continue
+            match = option.fullmatch(word)
+            if match and index + 1 < len(words) and words[index + 1] and duration.fullmatch(words[index + 1]):
+                found_limits.append((match.group(1).lstrip("-"), words[index + 1]))
+                continue
+            command = Path(word).name.lower()
+            if command in {"timeout", "gtimeout"}:
+                index_after = index + 1
+                while index_after < len(words):
+                    value = words[index_after]
+                    if value in {"-k", "--kill-after", "-s", "--signal"}:
+                        index_after += 2
+                    elif value and value.startswith("-"):
+                        index_after += 1
+                    elif value and duration.fullmatch(value):
+                        found_limits.append((command, value))
+                        break
+                    else:
+                        break
+            elif command == "sleep":
+                for value in words[index + 1:]:
+                    if value and duration.fullmatch(value):
+                        found_limits.append((command, value))
+                        break
+        return found_limits
+
+    def hit_text(node, what, value):
+        result = (node.lineno, f"{what}={value}")
+        if include_context:
+            result += (site_context(node),)
+        found.append(result)
+
     tuning_values = set()
     for statement in tree.body:
         targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target] if isinstance(statement, ast.AnnAssign) else []
@@ -404,7 +550,14 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            callee = qualified_name(node.func) or fn
+            qualified = qualified_name(node.func)
+            callee = qualified or fn
+            executable_name = qualified or (
+                f"{node.func.value.id}.{fn}"
+                if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else fn
+            )
+            for what, value in executable_limits(node, executable_name):
+                hit_text(node, what, value)
             positional_cap_call = bool(POSITIONAL_CAP_CALL.search(callee))
             text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
                          and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
