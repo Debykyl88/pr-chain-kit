@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_activity  # noqa: E402
+import shared_activity  # noqa: E402,RUF100
 
 
 class ActivityClear(unittest.TestCase):

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: E402,I001,RUF100
 
 ROOT = Path(__file__).resolve().parents[2]
 

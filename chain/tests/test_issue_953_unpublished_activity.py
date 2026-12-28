@@ -1,18 +1,18 @@
 """A shared workflow step must not run without a live activity marker."""
-from collections import defaultdict
 import os
 import tempfile
 import types
 import unittest
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import patch
 
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: E402,I001,RUF100
 
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 
-import chain_engine  # noqa: E402
-from shared_activity import Activity  # noqa: E402
+import chain_engine  # noqa: E402,RUF100
+from shared_activity import Activity  # noqa: E402,RUF100
 
 
 class UnpublishedActivity(unittest.TestCase):
