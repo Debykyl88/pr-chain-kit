@@ -100,6 +100,41 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.assertEqual(self.status(), "running")
         self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
 
+    def test_doctor_keeps_a_job_during_start_run_before_owner_registration(self):
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(ROOT / "chain/tests") + os.pathsep + str(ROOT / "chain") + os.pathsep + env.get("PYTHONPATH", "")
+        code = """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import test_issue_943_doctor_live_jobs as issue
+
+pc = issue.pc
+pc.WORK = Path(sys.argv[1])
+def start_run(ctx, _args):
+    ctx.pc.set_state(7, status="running", started=ctx.pc.now())
+    print("running", flush=True)
+    sys.stdin.read()
+    raise SystemExit(0)
+pc.chain_engine.chain_steps.STEPS["start_run"] = start_run
+flow = {"start": "start_run", "nodes": {"start_run": {"do": "start_run", "next": {"ok": "DONE"}}}, "end_states": {"DONE": {}}}
+try:
+    pc.chain_engine.run(vars(pc), 7, SimpleNamespace(), flow=flow)
+except SystemExit:
+    pass
+"""
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.work)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True, env=env)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "running")
+            pc.doctor()
+            self.assertEqual(self.status(), "running")
+            self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
+        finally:
+            child.stdin.close()
+            child.wait(timeout=10)
+            child.stdout.close()
+
     def test_doctor_keeps_the_folder_while_a_job_begins_on_an_ended_pull_request(self):
         self.state("NO-VERDICT")  # a new job has its claim and its folder before it writes `running`
         self.job()
