@@ -126,6 +126,33 @@ class CommentAfterApproval(unittest.TestCase):
             self.assertEqual(pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {}), "resume_seed_check")
         self.assertEqual(self.reads, 8)
 
+    def test_unreadable_comments_leave_an_open_batch_untouched_for_the_step(self):
+        batch = {"pr": 900, "heads": {str(PR): HEAD}, "branch": "batch-900", "commit": "b" * 40, "base": "c" * 40}
+        original = json.dumps(batch)
+        pc.BATCH.write_text(original)
+        self.patch("pr_info", lambda _pr: self.info)
+        self.patch("pr_state", lambda _pr: "OPEN")
+        unreadable, open_steps, planned, ended, resumed = [], [], [], [], []
+
+        def events(path):
+            if path.endswith(f"issues/{PR}/comments"):
+                unreadable.append(path)
+                raise RuntimeError("comments unavailable")
+            return self.events(path)
+
+        self.patch("gh_events", events)
+        self.patch("batch_open_step", lambda *args: open_steps.append(args[0]) or (args[0], False))
+        self.patch("batch_plan", lambda *args: planned.append(args))
+        self.patch("die", lambda *args: ended.append(args))
+        self.patch("run_chain", lambda *args, **kwargs: resumed.append(args))
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        rows = pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual(len(unreadable), 1)
+        self.assertEqual((rows, open_steps, planned, ended, resumed), ([], [], [], [], []))
+        self.assertEqual(pc.BATCH.read_text(), original)
+
 
 if __name__ == "__main__":
     unittest.main()
