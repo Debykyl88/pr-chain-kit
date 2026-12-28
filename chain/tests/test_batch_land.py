@@ -1032,7 +1032,8 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
             ("a job finished just now", "COMPLETED", 1, limit + 5, "OPEN"),
             ("queued, never started", "QUEUED", limit + 5, limit + 5, "CLOSED"),
             ("running past the most", "IN_PROGRESS", most + 5, most + 5, "CLOSED")):
-        w = World(); w.pr(1, {"f1.py": "1\n"})
+        w = World()
+        w.pr(1, {"f1.py": "1\n"})
         pc.batch_step(ARGS)
         rollup = checks(status, ago)
         if status == "COMPLETED":  # one job is done, the aggregate has not started yet
