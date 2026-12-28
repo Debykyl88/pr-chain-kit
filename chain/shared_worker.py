@@ -431,9 +431,7 @@ def _worker_container_mounts():
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        if inspected.returncode:
-            return None
-
+        # Docker fails when one of them has just been removed, and still prints all the others.
         for line in inspected.stdout.splitlines():
             container_id, separator, mounts_json = line.partition("\t")
             if not container_id or not separator:
