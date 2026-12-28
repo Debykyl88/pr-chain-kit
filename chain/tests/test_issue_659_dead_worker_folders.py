@@ -185,6 +185,19 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         self.assertEqual(len(_worker_container_mounts()[2]), 6)
         self.assertEqual(self.docker_calls(), ["ps"])
 
+    def test_docker_desktop_names_a_mount_with_its_own_prefix(self):
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        state = self.fake_docker_state()
+        state["containers"] = {
+            "own": {"mounts": [{"Type": "bind", "Source": f"/host_mnt{worker.root.resolve()}/workspace"}]},
+            "other": {"mounts": [{"Type": "bind", "Source": "/host_mnt/srv/x"}]},
+        }
+        self.write_fake_docker_state(state)
+        worker.close()
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"other"})
+
     def test_close_scans_docker_once_for_the_root_and_the_dependency_copy(self):
         worker = self.worker()
         self.addCleanup(worker.close)
