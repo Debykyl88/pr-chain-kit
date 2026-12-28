@@ -2271,8 +2271,12 @@ def run_agent(role, model, brief, cwd, outdir, pr, *, allow_fallback=True,
             if check_due and LIM["daily_token_cap"] != math.inf:
                 check_daily_token_cap()
             result = one_attempt(selected, check_cap=check_cap)
-        if isinstance(result, dict) and result.get("rc") and _quota_output(outdir):
-            model_limit_stop(selected, role, pr, outdir, raise_stop=False)
+        if isinstance(result, dict) and result.get("rc"):
+            # Queue the pause write against starts before inspecting output. The start lock is
+            # exclusive here, so a later stage cannot pass its gate in the detection/write gap.
+            with model_start_lock(selected, exclusive=True):
+                if _quota_output(outdir):
+                    model_limit_stop(selected, role, pr, outdir, raise_stop=False, start_lock_held=True)
         return result, False
 
     def invoke(selected_model, initial_provider=None):
