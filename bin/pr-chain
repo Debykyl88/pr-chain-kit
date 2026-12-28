@@ -5474,9 +5474,10 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
     """True when a UI verdict's only finding is THE shot, lost because a write to a folder the chain provides was refused
     (#358): a build folder or the installed packages. A proof that writes anywhere else is the pull request's to fix."""
     findings = re.split(r"(?m)^(?:Earlier findings|Follow-up):", text.split("Findings:", 1)[-1])[0]
-    findings = [line for line in findings.splitlines() if line.startswith("- P")]
-    if len(findings) != 1 or "THE shot - cannot be produced" not in findings[0]:
+    finding_bullets = [line for line in findings.splitlines() if line.startswith("- P")]
+    if len(finding_bullets) != 1 or "THE shot - cannot be produced" not in finding_bullets[0]:
         return False
+    finding = findings[findings.find(finding_bullets[0]):]
     worktree_path = Path(worktree) if worktree is not None else None
     if worktree_path is None or not worktree_path.is_dir():
         return False
@@ -5503,10 +5504,10 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
         for root in worktree_roots:
             opened = root / path
             absolute_roots.append(opened)
-    refusal_codes = re.findall(r"\b(?:EROFS|EACCES|EPERM)\b", findings[0])
+    refusal_codes = re.findall(r"\b(?:EROFS|EACCES|EPERM)\b", finding)
     target_matches = list(re.finditer(
         r"\b(EROFS|EACCES|EPERM)\b[^`]*?\b(mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
-        findings[0],
+        finding,
     ))
     if len(refusal_codes) != 1 or len(target_matches) != 1:
         return False
