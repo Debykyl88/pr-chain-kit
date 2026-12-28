@@ -2,6 +2,7 @@
 """A UI reviewer may build the pull request's frontend, and its sandbox still protects every source file (#358)."""
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,16 @@ report.write_text('PASS\\n' + '\\n'.join([
     step('vite cache', web / 'node_modules/.vite/deps/_metadata.json'),
     through('symlink', lambda link: link.symlink_to('../src/app.tsx')),
     through('hard link', lambda link: os.link(web / 'src/app.tsx', link))]))
+"""
+
+VITE_AGENT = """
+import pathlib, subprocess
+web, report = pathlib.Path({web!r}), pathlib.Path({report!r})
+result = subprocess.run(["node", str(web / "node_modules/vite/bin/vite.js"), "build"],
+                        cwd=web, capture_output=True, text=True)
+page = web / "dist/index.html"
+rendered = result.returncode == 0 and page.is_file() and 'id="app"' in page.read_text()
+report.write_text("PASS\\n" + ("vite rendered page" if rendered else "vite failed\\n" + result.stderr))
 """
 
 
@@ -127,6 +138,35 @@ report.write_text("FAIL\\nhead h0\\nFindings:\\n- P2 none: THE shot - cannot be 
         self.assertEqual(results[5:7], ["vite temp written", "vite cache written"])
         self.assertFalse((packages / ".vite-temp/vite.config.ts").exists())
         self.assertFalse((packages / ".vite/deps/_metadata.json").exists())
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_real_vite_build_runs_in_the_sandbox_and_renders_a_page(self):
+        npm = shutil.which("npm")
+        self.assertIsNotNone(npm, "the UI sandbox regression needs npm")
+        web = self.work / "web"
+        web.mkdir(exist_ok=True)
+        (web / "index.html").write_text('<div id="app"></div><script type="module" src="/src/main.js"></script>\n')
+        (web / "vite.config.mjs").write_text('import { defineConfig } from "vite"; export default defineConfig({});\n')
+        (web / "src/main.js").parent.mkdir(parents=True, exist_ok=True)
+        (web / "src/main.js").write_text('document.querySelector("#app").textContent = "rendered";\n')
+        (self.work / ".git/info/exclude").write_text("/web/node_modules\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "--quiet", "-m", "vite fixture")
+
+        packages = self.helper.root / "installed-packages"
+        packages.mkdir()
+        fixture = Path(__file__).parent / "fixtures/ui-vite"
+        shutil.copy2(fixture / "package.json", packages / "package.json")
+        shutil.copy2(fixture / "package-lock.json", packages / "package-lock.json")
+        install = subprocess.run([npm, "ci", "--prefix", str(packages), "--ignore-scripts", "--no-audit", "--no-fund"],
+                                 capture_output=True, text=True)
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        (web / "node_modules").symlink_to(packages / "node_modules", target_is_directory=True)
+
+        with patch.object(self.pc, "WORK", self.helper.root):
+            results = self.stage("ui", build_dirs=("web/dist",), frontend_dir="web", agent=VITE_AGENT)
+        self.assertEqual(results, ["vite rendered page"])
+        self.assertFalse((web / "dist").exists(), "the build came back into the pull request's folder")
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
 
     def test_other_reviewers_get_no_writable_folder(self):
