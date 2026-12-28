@@ -18,6 +18,7 @@ class NoTestCanFailFirst(unittest.TestCase):
         self.assertIn("`## Checks run` says why", rule)
         self.assertIn("break the code it covers: the old test passes, yours fails", rule)
         self.assertIn("restore code; commit only the test", rule)
+        self.assertIn("restore code; rerun the new test and record it passing", rule)
         self.assertIn("report and commit message name proof", rule)
         self.assertIn("record the test passing before and after", rule)
         self.assertIn("commit the value change with the test", rule)
