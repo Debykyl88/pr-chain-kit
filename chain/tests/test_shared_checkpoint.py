@@ -157,6 +157,7 @@ def make_finish_context(root, repo, authority, resource, policy, info, head, run
         branch_head=lambda value: value["headRefOid"],
         fetch=lambda _info: None,
         log=lambda _message: None,
+        scrub=str,
         ledger=lambda **_fields: None,
         set_shared_owner=lambda _owner: None,
     )
