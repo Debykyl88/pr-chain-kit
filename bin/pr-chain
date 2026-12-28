@@ -3378,12 +3378,17 @@ def ci_evidence(head, *, include_attention=False):
     return (evidence, [{"name": item["name"], "state": item["state"]} for item in attention]) if include_attention else evidence
 
 
-def missing_optional_check_reviews(verdict, attention):
-    """Find attention checks missing a cause assessment in the verdict's dedicated section."""
+def missing_optional_check_reviews(verdict, attention, issue_text=""):
+    """Find red checks without the required cause, acceptance coverage, or finding in the verdict."""
     if not attention:
         return []
     section = re.search(r"(?ims)^(?:Non-required checks|Optional check decisions):\s*\n(.*?)(?=^(?:Commands|Not read|Findings|Follow-up):|\Z)", verdict)
     lines = section.group(1).splitlines() if section else []
+    accepts_section = re.search(r"(?ims)^Accepts:\s*\n(.*?)(?=^(?:Optional check decisions|Non-required checks|Commands|Not read|Findings|Follow-up):|\Z)", verdict)
+    accepts = accepts_section.group(1).splitlines() if accepts_section else []
+    findings_section = re.search(r"(?ims)^Findings:\s*\n(.*?)(?=^Follow-up:|\Z)", verdict)
+    findings = findings_section.group(1).splitlines() if findings_section else []
+    issue_text = issue_text.casefold()
     missing = []
     causes = ("caused by this pull request", "caused by this pr", "also red on the base for another reason",
               "unrelated")
@@ -3404,6 +3409,18 @@ def missing_optional_check_reviews(verdict, attention):
             missing.append(item["name"])
         elif not any(explained(line) for line in rows):
             missing.append(item["name"])
+            continue
+        issue_named = item["name"].casefold() in issue_text
+        if issue_named and not any(expected in line.casefold() for line in accepts):
+            missing.append(item["name"])
+            continue
+        base_failure = any("also red on the base for another reason" in line for line in rows)
+        pr_caused = any("caused by this pull request" in line or "caused by this pr" in line for line in rows)
+        if (issue_named or pr_caused) and not base_failure:
+            failed_with_finding = (verdict.splitlines()[0:1] == ["FAIL"] and any(
+                re.match(r"\s*-\s+P[012]\b", line) and expected in line.casefold() for line in findings))
+            if not failed_with_finding:
+                missing.append(item["name"])
     return missing
 
 
@@ -3435,6 +3452,7 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
         d.rename(d.with_name(d.name + f".old{int(time.time())}"))
     d.mkdir(parents=True, exist_ok=True)
     wt = wt_for(d)
+    issue_text = ""
     if not DRY:
         make_wt(wt, head)
         if read_only and read_only_worktree_changed(wt, head):
@@ -3442,7 +3460,8 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
                    why="review worktree is missing, dirty, or not at the pinned head")
             return None, vp, head
         (d / "pr.md").write_text(public_pr_body(info))
-        (d / "issues.md").write_text(issues_text(info))
+        issue_text = issues_text(info)
+        (d / "issues.md").write_text(issue_text)
         write_open_issues(d)
     caps = CAPS[kind] + (CAPS["fix"] if fix_too else 0)
     attention = []
@@ -3463,19 +3482,21 @@ def review(pr, rnd, kind, model, post, old=None, extra="", fix_too=False):
     res = run_agent(role, model, brief, wt if wt.exists() else d, d, pr)  # start in the pinned worktree; outputs go to DIR
     if not DRY and attention:
         first_verdict = vp.read_text(errors="replace") if vp.exists() else ""
-        missing = missing_optional_check_reviews(first_verdict, attention)
+        missing = missing_optional_check_reviews(first_verdict, attention, issue_text)
         if missing:
             details = ", ".join(f"`{name}`" for name in missing)
             retry = ("\n\n## Incomplete verdict\n"
                      "The verdict is incomplete. It must include one `Optional check decisions:` line for every listed red check. "
                      "For each red check, explain whether it was caused by this pull request, also red on the base for another reason, "
-                     "or unrelated, and why. A running check must be listed as running. Missing entries: " + details + ".\n"
+                     "or unrelated, and why. If the issue names the check, list it under `Accepts:`. A check marked as caused by "
+                     "this pull request or named by the issue needs a finding and a FAIL verdict unless it is also red on the base "
+                     "for another reason. A running check must be listed as running. Missing entries: " + details + ".\n"
                      "Here is the verdict to complete:\n\n" + first_verdict)
             brief.write_text(brief.read_text() + retry)
             vp.unlink(missing_ok=True)
             res = run_agent(role, model, brief, wt if wt.exists() else d, d, pr)
             final_verdict = vp.read_text(errors="replace") if vp.exists() else ""
-            missing = missing_optional_check_reviews(final_verdict, attention)
+            missing = missing_optional_check_reviews(final_verdict, attention, issue_text)
             if missing:
                 vp.write_text("NO-VERDICT\nThe required non-required check assessment remained incomplete after one retry.\n")
     readonly_violation = read_only and not DRY and read_only_worktree_changed(wt, head)
