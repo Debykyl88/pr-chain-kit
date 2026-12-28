@@ -207,6 +207,43 @@ class SourceGuard(unittest.TestCase):
                          and node.args and isinstance(node.args[0], ast.Constant)]
         self.assertIn("worker_stop_timeout_seconds", setting_names)
 
+    def test_imported_project_class_method_timeout_is_reported(self):
+        source = "from chain.runners import SSHRunner as Runner\nRunner.run(None, \"cmd\", \".\", {}, 30)\n"
+        self.assertIn((2, "timeout=30"), scan(source))
+
+    def test_imported_project_instance_method_timeout_is_reported(self):
+        source = ("from chain.runners import SSHRunner as Runner\n"
+                  "runner = Runner([], None)\n"
+                  "runner.run(\"cmd\", \".\", {}, 30)\n")
+        self.assertIn((3, "timeout=30"), scan(source))
+
+    def test_timeout_in_embedded_python_command_is_reported(self):
+        source = '''probe = ["python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), timeout=30)"]\n'''
+        self.assertIn((1, "timeout=30"), scan(source))
+
+    def test_fixed_literal_allowance_does_not_move_to_an_unrelated_site(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "chain" / "container_egress.py"
+            path.parent.mkdir()
+            path.write_text("def new_unrelated_limit():\n    client.call(timeout=2)\n", encoding="utf-8")
+            fixed_sites = {("chain/container_egress.py", "timeout=2"): {"known_safe_stop": 1}}
+            with (patch.object(tuning, "ROOT", root), patch.object(tuning, "SCANNED", ("chain/*.py",)),
+                  patch.object(tuning, "FIXED", {("chain/container_egress.py", "timeout=2"): "known safe stop"}),
+                  patch.object(tuning, "FIXED_COUNTS", {}, create=True),
+                  patch.object(tuning, "FIXED_CONTEXTS", fixed_sites, create=True),
+                  self.assertRaises(AssertionError)):
+                tuning.EveryNumberIsASetting().test_source_holds_no_hidden_number()
+
+    def test_configured_container_probe_timeout_reaches_the_socket_command(self):
+        from container_egress import DockerEgressNetwork
+
+        network = DockerEgressNetwork("docker", "image", "none", [])
+        with patch.dict(tuning.config.CFG.tuning, {"container_probe_timeout_seconds": 4}), \
+                patch.object(network, "_run") as run:
+            network._wait_ready()
+        self.assertIn("timeout=4", run.call_args.args[0][-1])
+
 
 if __name__ == "__main__":
     unittest.main()
