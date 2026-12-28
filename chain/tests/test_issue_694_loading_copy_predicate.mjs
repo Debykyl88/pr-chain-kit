@@ -53,6 +53,8 @@ assert.equal(
   true,
   "ordinary explanatory copy must not block capture",
 );
+assert.equal(isReady("Loading complete"), true, "static completion copy must not block capture");
+assert.equal(isReady("Loading files"), true, "a static heading must not block capture");
 assert.equal(
   isReady("Choose a folder, then wait…"),
   true,
