@@ -29,7 +29,7 @@ SAVES = {
 
 
 class ShortPasses(unittest.TestCase):
-    def resume(self, *, threads, claims=(), malformed=()):
+    def resume(self, *, threads, claims=(), malformed=(), unreadable=()):
         """One pass over the four pull requests; returns those it ran itself, in order, and every outcome."""
         ran = []
         with tempfile.TemporaryDirectory() as folder:
@@ -38,12 +38,18 @@ class ShortPasses(unittest.TestCase):
                 files.append(Path(folder) / "prs" / str(number) / "STATE.json")
                 files[-1].parent.mkdir(parents=True)
                 files[-1].write_text("[]" if number in malformed else json.dumps(state))
+            def pr_info(number):
+                if number in unreadable:
+                    raise TimeoutError("GitHub timeout")
+                return {
+                    "state": "OPEN", "headRefName": "b", "headRefOid": NEW if number in (12, 15) else SEEN,
+                }
+
             with (
                 patch.object(pc, "WORK", Path(folder)), patch.object(pc, "STOPFILE", Path(folder) / "STOP"),
                 patch.object(pc, "DRY", False), patch.object(pc, "pr_state_files", return_value=files),
                 patch.object(pc, "exclusion", return_value=None),
-                patch.object(pc, "pr_info", side_effect=lambda number: {
-                    "state": "OPEN", "headRefName": "b", "headRefOid": NEW if number in (12, 15) else SEEN}),
+                patch.object(pc, "pr_info", side_effect=pr_info),
                 patch.object(pc.chain_engine.shared_steps, "init"),
                 patch.object(pc.chain_engine.shared_steps, "remote_resume_candidates", return_value=list(claims)),
                 patch.object(pc, "resume_worker_limit", return_value=threads),
@@ -54,7 +60,7 @@ class ShortPasses(unittest.TestCase):
             ):
                 results = pc.shared_resume_all(types.SimpleNamespace(count=None), workers=1)
         answer = ran, dict(results)
-        return (*answer, logged.call_args_list) if malformed else answer
+        return (*answer, logged.call_args_list) if malformed or unreadable else answer
 
     def test_a_new_commit_after_the_pictures_is_left_to_a_free_thread(self):
         ran, results = self.resume(threads=3)
@@ -65,6 +71,17 @@ class ShortPasses(unittest.TestCase):
         ran, results = self.resume(threads=3, claims=[(15, {"status": "AWAIT-HUMAN", "head": SEEN, "gate_head": SEEN})])
         self.assertNotIn(15, ran)
         self.assertEqual(results[15], "new commit: free for the next thread")
+
+    def test_an_unreadable_head_keeps_await_human_out_of_the_resume_queue(self):
+        ran, results, logged = self.resume(threads=3, unreadable={12})
+
+        self.assertNotIn(12, ran, f"a head read timeout sent the PR into the resume run: {ran}")
+        self.assertNotIn(12, results)
+        self.assertTrue(
+            any("#12 resume skipped" in call.args[0] and "current PR head could not be read" in call.args[0]
+                for call in logged),
+            logged,
+        )
 
     def test_what_is_finished_lands_before_an_interrupted_run_is_retried(self):
         self.assertEqual(self.resume(threads=3)[0], [13, 14, 11])
