@@ -25,17 +25,16 @@ merge gate rejects.
    `BLOCKED cannot reproduce`. That ending closes the issue as not reproducible, with your `## Checks run` and `## Not done`
    as the closing comment, so first follow the issue's own steps to reproduce, on every viewport and input it names, and list
    each attempt and what you saw under `## Checks run`. Anything you could not try goes under `## Not done`.
-3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
-   and every sibling file with the same pattern, and pick the one place where a change fixes all of them. List
-   the siblings you could not prove under `Not done` in the report.
+3. Find the producer. Trace the wrong value to its source. `grep -rn` every caller of the changed function and each sibling
+   with the same pattern. Fix all provable siblings; list the others under `Not done`.
 4. Red-first:
    a. Write a user-level regression test; run it; it must fail for the reason the issue describes.
    b. Commit only the test: `git commit -m "test(<scope>): <what it proves> (#{{ISSUE}})" -- <test file>`.
    c. Make the smallest complete fix; rerun the unchanged test; it must pass.
    d. Commit the fix: `git commit -m "fix(<scope>): <what changed> (#{{ISSUE}})" -- <paths>`.
    No test can fail first (the defect is a weak test, or what it asserts holds today)? Build it; `## Checks run` says why.
-   For a weak test, break the code it covers: the old test passes, yours fails; restore code; commit only the test in one commit;
-   the report and commit message name proof. For a value, text or default whose test passes already, record the test passing before
+   For a weak test, break the code it covers: the old test passes, yours fails; restore code; rerun the new test and record it passing;
+   commit only the test in one commit; the report and commit message name proof. For a value, text or default whose test passes already, record the test passing before
    and after; commit the value change with the test; the report and commit message explain why it could not fail first. Never block.
    A test file is required; UI-only work needs a vitest unit test or browser proof.
 5. Break your own work before a reviewer does. Run your fix against the cases that apply: empty or missing input, the same
