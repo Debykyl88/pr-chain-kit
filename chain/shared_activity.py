@@ -24,6 +24,7 @@ class Activity:
         marker = uuid.uuid4().hex
         self.path = work / "active-runs" / f"{marker}.json" if work is not None else None
         self.fallback_path = work / f"active-run-{marker}.json" if work is not None else None
+        self.primary_path = self.path
         self.record = None
 
     def __enter__(self):
@@ -34,7 +35,7 @@ class Activity:
 
     def clear(self):
         if self.record is not None:
-            for path in (self.path, self.fallback_path):
+            for path in (self.primary_path, self.fallback_path):
                 if path is not None:
                     with suppress(OSError):
                         path.unlink(missing_ok=True)
