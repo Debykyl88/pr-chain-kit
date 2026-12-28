@@ -553,9 +553,20 @@ def _apply_config(body):
             return False, "the chain fills these slots and they are missing now: " + ", ".join(gone)
         hist = PROMPT_DIR / ".history"
         hist.mkdir(parents=True, exist_ok=True)
-        (hist / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}").write_text(old)
-        f = config.SHARED_PROMPTS[name] = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
-        write_atomic(f, text if text.endswith("\n") else text + "\n")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        history = hist / f"{name}.{stamp}"
+        suffix = 1
+        while history.exists():
+            history = hist / f"{name}.{stamp}-{suffix}"
+            suffix += 1
+        f = config.prompt_copy(name)  # the user's copy from now on; the kit's stays as shipped
+        try:
+            history.write_text(old)
+            write_atomic(f, text if text.endswith("\n") else text + "\n")
+        except OSError:
+            history.unlink(missing_ok=True)
+            raise
+        config.SHARED_PROMPTS[name] = f
         return True, f"prompt saved: {name} (old copy in prompts/.history)"
     if "save_command" in body:
         c = body["save_command"] if isinstance(body["save_command"], dict) else {}
