@@ -81,12 +81,19 @@ class BuildFolder(unittest.TestCase):
                 role, "fixture:model", self.outdir / "brief.md", self.outdir if role == "ui" else self.work, self.outdir,
                 7, None, None, dict(os.environ), "fixture prompt")
         self.assertEqual(result["rc"], 0, (result, (self.outdir / "err.txt").read_text()))
+        self.last_result = result
         return report.read_text().splitlines()[1:]
 
     def test_a_ui_reviewer_builds_and_cannot_touch_source(self):
         self.assertEqual(self.stage("ui")[:4], ["build written", "source refused", "new source refused", "other refused"])
         self.assertFalse((self.work / "web/dist").exists(), "the build came back into the pull request's folder")
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_a_ui_worker_reports_only_the_folders_it_opened(self):
+        self.stage("ui")
+        paths = self.last_result.get("_ui_writable_paths", ())
+        self.assertIn("web/dist", paths)
+        self.assertNotIn("web/src", paths)
 
     def test_a_link_in_the_build_folder_cannot_change_source(self):
         # The sandbox checks the file that a link leads to, not the folder that holds the link.
