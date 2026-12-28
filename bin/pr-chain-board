@@ -2765,9 +2765,9 @@ def runs_view(kind, n):
         return dict(groups=[dict(label=f"Pull Request #{n}", runs=runs)], timeline=sorted(_timeline(n)))
     agents = _agent_rows(f"i{n}")
     groups, ev, b = [], [], WORK / "issues" / str(n)
+    d = gh_json(f"issue:{n}", config.tune("board_detail_cache_seconds"), ["issue", "view", str(n), "--json", IVIEW_FIELDS])
     if (b / "brief.md").is_file():
         groups.append(dict(label="Issue Build", runs=[_run_row(f"i{n}", "issue build", b, agents)]))
-        d = gh_json(f"issue:{n}", config.tune("board_detail_cache_seconds"), ["issue", "view", str(n), "--json", IVIEW_FIELDS])
     prs = {q["number"] for q in d.get("closedByPullRequestsReferences") or []} | ({int(p)} if (p := (issue_chain(n) or {}).get("pr")) else set())
     for pn in sorted(prs):
         runs = [r for r in pr_runs(pn) if r["id"][0] == "p"]
