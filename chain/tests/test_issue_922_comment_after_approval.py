@@ -70,6 +70,15 @@ class CommentAfterApproval(unittest.TestCase):
         self.body, self.info["updatedAt"] = "please move the button", "2026-01-01T13:00:00Z"
         self.assertTrue(pc.approval_withdrawn(self.info, STATE))
 
+    def test_a_stale_pr_projection_does_not_hide_a_new_comment(self):
+        self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr, max_age=15: self.latest_info))
+        self.latest_info = dict(self.info)
+        self.body = "approved"
+        self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
+        self.latest_info["updatedAt"] = "2026-01-01T13:00:00Z"
+        self.body = "please move the button"
+        self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
+
     def test_the_pull_request_is_not_planned_into_a_group(self):
         planned, ended = [], []
         self.patch("pr_info", lambda _n, **_kw: self.info)
