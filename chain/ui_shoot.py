@@ -32,7 +32,11 @@ LOADING_GONE = r"""() => {
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
-        const loadingMessage = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[^.!?\r\n]*)?\s*(?:…|\.{3})?(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/i.test(message);
+        const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)/iu;
+        const shortLoadingStatus = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|[^.!?\r\n]+\s+werden geladen)(?:\s+[\p{L}\p{N}_-]+){0,2}\s*(?:…|\.{3})?(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/iu.test(message);
+        const explicitLoadingStatus = loadingRoot.test(message) &&
+            /(?:please\s+wait|while\s+we\s+(?:check|load)|this\s+(?:may|can)\s+take)\b/i.test(message);
+        const loadingMessage = shortLoadingStatus || explicitLoadingStatus;
         if (loadingMessage && visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
