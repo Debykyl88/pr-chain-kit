@@ -114,6 +114,41 @@ class PlaceFirst(unittest.TestCase):
                     _parked_pr_with_finished_checks=lambda *_args, _parked=parked: _parked):
                 self.assertEqual(shared_steps._choose(self.ctx)["number"], expected)
 
+    def test_selection_logs_a_non_object_local_save(self):
+        saved = SimpleNamespace(exists=lambda: True, read_text=lambda: "[]")
+        self.ctx.pc.NO_BUILD = SimpleNamespace(exists=lambda: False)
+        self.ctx.pc.state_path = lambda _number: saved
+        self.ctx.pc.exclusion = lambda *_args: None
+        pr = {"number": 81, "headRefOid": "a" * 40, "labels": []}
+        issue = {"number": 90, "labels": [{"name": "priority/p0"}]}
+
+        def rank(_ctx, prs, _issues, _order):
+            for row in prs:
+                row["prio"] = 2
+
+        with mock.patch.multiple(
+            shared_steps,
+            _open_prs=lambda _ctx: [pr],
+            _open_issues=lambda _ctx: [issue],
+            _pr_is_candidate=lambda *_args: True,
+            _settings=lambda _ctx, name: (
+                {"urgent_issue_priorities": ["priority/p0"]}
+                if name == "shared_select"
+                else {"priority_order": ["priority/p0", "priority/p1", "priority/p2"]}
+            ),
+            _rank_open_prs=rank,
+            _read_candidate_claim=lambda *_args: ("ready", None, None),
+            _eligible_issues=lambda *_args: [issue],
+            _handoff_retry_candidates=lambda *_args: [],
+            _has_repro=lambda *_args: True,
+            _priority=lambda row, _order: 0 if row is issue else 2,
+        ):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected, {"kind": "issue", "number": 90, "issue": issue})
+        self.assertTrue(self.logs)
+        self.assertIn("saved state is not an object", self.logs[-1])
+
     def test_checks_that_cannot_be_read_leave_a_reason_in_the_log(self):
         saved = {"status": "WAITING-CI", "ci_wait": "review", "head": "b" * 40}
         remote = SimpleNamespace(claim_snapshot=PARKED, manifest={"workflow_state": {"saved_state": saved}})
