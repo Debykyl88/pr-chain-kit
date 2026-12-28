@@ -178,10 +178,10 @@ def failed_in_a_row(pc, pr):
         if not isinstance(row, dict) or row.get("pr") != pr:
             continue
         stage = row.get("stage")
-        if stage in ("verdict", "audit") and row.get("verdict") == "FAIL":
+        if stage == "verdict" and row.get("verdict") == "FAIL":
             fails += 1
-        elif (stage in ("verdict", "audit") and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released")
-              or stage == "redesign" and row.get("head") not in (None, "DISPUTE", "FETCH-FAILED")):
+        elif (stage == "verdict" and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released")
+              or stage == "redesign" and row.get("pushed", row.get("head") not in (None, "DISPUTE", "FETCH-FAILED"))):
             break
     return fails
 
@@ -215,7 +215,8 @@ def agent_redesign(ctx, args):
     pc.log(f"#{pr} redesign {tries} of {pc.REDESIGN_TRIES} ({selected})")
     model = pc.resolve_cmd(selected) if not pc.DRY else selected
     new_head, note = pc.fix(pr, f"rd{tries}", model, hv, ctx.head, None, prompt="redesign.md")
-    pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, note=(note or "")[:160])
+    pushed = new_head not in (None, "DISPUTE", "FETCH-FAILED", ctx.head)
+    pc.ledger(pr=pr, stage="redesign", n=tries, head=new_head, pushed=pushed, note=(note or "")[:160])
     if new_head is None and (note or "").startswith(FIXER_DID_NOT_RUN):
         ctx.why = note
         return "machine_failure"
