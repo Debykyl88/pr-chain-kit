@@ -891,12 +891,13 @@ def agent_run_count(pr):
 
 
 def last_agent_runs():
-    """{PR number: UTC sort key for its latest agent run}. Legacy repeated-hour rows use ledger order to resolve the fold."""
+    """{PR number: UTC sort key for its latest agent run}; None marks an unparseable run time."""
     try:
         lines = LEDGER.read_text().splitlines()
     except (OSError, UnicodeError):
         return {}
     events = []
+    invalid = set()
     for index, line in enumerate(lines):
         if '"agent"' not in line:
             continue
@@ -908,8 +909,10 @@ def last_agent_runs():
             not isinstance(row, dict)
             or row.get("stage") != "agent"
             or type(row.get("pr")) is not int
-            or not isinstance(row.get("ts"), str)
         ):
+            continue
+        if not isinstance(row.get("ts"), str):
+            invalid.add(row["pr"])
             continue
         try:
             parsed = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S%z")
@@ -929,6 +932,7 @@ def last_agent_runs():
                     choices[isdst] = candidate
             at = time.mktime(parsed)
         except (ValueError, OverflowError, OSError):
+            invalid.add(row["pr"])
             continue
         events.append({
             "index": index,
@@ -960,6 +964,8 @@ def last_agent_runs():
             event["at"] = choices[isdst]
         timestamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(event["at"]))
         last[event["pr"]] = max(last.get(event["pr"], ""), timestamp)
+    for pr in invalid:
+        last[pr] = None
     return last
 
 

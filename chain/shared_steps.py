@@ -1990,7 +1990,20 @@ def _rank_open_prs(ctx, prs, issues, order):
         ])
     # Equal priorities take turns: never served first, then the longest wait. By number, failed reviews kept coming back first (#1036).
     served = getattr(ctx.pc, "last_agent_runs", dict)()
-    prs.sort(key=lambda row: (row["prio"], row.get("mergeStateStatus") == "DIRTY", served.get(row["number"], ""), row["number"]))
+    fallback_groups = {
+        (row["prio"], row.get("mergeStateStatus") == "DIRTY")
+        for row in prs
+        if row["number"] in served and served[row["number"]] is None
+    }
+
+    def sort_key(row):
+        group = (row["prio"], row.get("mergeStateStatus") == "DIRTY")
+        number = row["number"]
+        if group in fallback_groups:
+            return (*group, number)
+        return (*group, served.get(number, ""), number)
+
+    prs.sort(key=sort_key)
 
 
 def preview_prs(pc):
