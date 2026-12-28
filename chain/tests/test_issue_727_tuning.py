@@ -278,7 +278,8 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 scopes.append(current.name)
         scope = ".".join(reversed(scopes)) or "<module>"
         anchor = ast.dump(statement or node, include_attributes=False)
-        anchor = re.sub(r", ctx=Load\(\)", "", anchor)
+        # Python 3.15 omits load contexts in ast.dump; 3.14 still prints them.
+        anchor = re.sub(r"(?:, )?ctx=Load\(\)", "", anchor)
         return f"{scope}|{hashlib.sha256(anchor.encode()).hexdigest()[:12]}"
 
     local_parameters = {}
