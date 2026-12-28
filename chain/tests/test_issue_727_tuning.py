@@ -1,5 +1,6 @@
 """#727: every count, cap, wait time and time limit is a named [tuning] setting, declared once in chain/config.py."""
 import ast
+from collections import Counter
 import importlib
 import importlib.machinery
 import importlib.util
@@ -106,6 +107,7 @@ MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|wind
 POSITIONAL_TIME_CALL = re.compile(r"(?:^|_)(?:timeout|timer|wait_for|call_later|delay|after|later)(?:_|$)", re.IGNORECASE)
 POSITIONAL_CAP_CALL = re.compile(r"pool|executor|semaphore|queue|barrier|limiter", re.IGNORECASE)
 CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
+PROJECT_PARAMETER_CACHE = {}
 
 
 def _number(node, *, include_zero=False):
@@ -268,6 +270,12 @@ def scan(source):
             for imported in statement.names:
                 if imported.name != "*":
                     symbols[imported.asname or imported.name] = f"{statement.module}.{imported.name}"
+        elif isinstance(statement, ast.ImportFrom) and statement.level:
+            for imported in statement.names:
+                if imported.name != "*":
+                    symbols[imported.asname or imported.name] = (
+                        f"{statement.module}.{imported.name}" if statement.module else imported.name
+                    )
 
     def qualified_name(node):
         if isinstance(node, ast.Name):
@@ -276,6 +284,26 @@ def scan(source):
             base = qualified_name(node.value)
             return f"{base}.{node.attr}" if base else None
         return None
+
+    def project_parameters(qualified):
+        parts = qualified.split(".")
+        if parts[0] == "chain":
+            parts = parts[1:]
+        if len(parts) < 2:
+            return ()
+        module = parts[0]
+        cache_key = (ROOT, module)
+        if cache_key not in PROJECT_PARAMETER_CACHE:
+            module_path = ROOT / "chain" / f"{module}.py"
+            definitions = {}
+            if module_path.is_file():
+                module_tree = ast.parse(module_path.read_text(encoding="utf-8"))
+                for definition in module_tree.body:
+                    if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        parameters = definition.args.posonlyargs + definition.args.args
+                        definitions[definition.name] = tuple(parameter.arg for parameter in parameters)
+            PROJECT_PARAMETER_CACHE[cache_key] = definitions
+        return PROJECT_PARAMETER_CACHE[cache_key].get(".".join(parts[1:]), ())
 
     def positional_parameters(func):
         if isinstance(func, ast.Name) and func.id in local_parameters:
@@ -302,7 +330,7 @@ def scan(source):
                 parameter.name for parameter in signature.parameters.values()
                 if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
             )
-        return ()
+        return project_parameters(qualified)
 
     tuning_values = set()
     for statement in tree.body:
@@ -601,22 +629,64 @@ fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the 
 fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
 fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
 
+FIXED_COUNTS = {
+    ("bin/pr-chain", "compare=100"): 2,
+    ("bin/pr-chain", "max=10"): 3,
+    ("bin/pr-chain", "max=30"): 2,
+    ("bin/pr-chain", "max_age=0"): 5,
+    ("bin/pr-chain", "page=1"): 4,
+    ("bin/pr-chain", "retries=1"): 2,
+    ("bin/pr-chain", "retries_left addend=0"): 2,
+    ("bin/pr-chain", "secs=0"): 3,
+    ("bin/pr-chain", "timeout=2"): 4,
+    ("bin/pr-chain-board", "first addend=0"): 2,
+    ("bin/pr-chain-board", "max_pages=10"): 2,
+    ("bin/pr-chain-board", "timeout=3"): 2,
+    ("bin/pr-chain-loop", "RESUME_SLOTS addend=1"): 3,
+    ("bin/pr-chain-loop", "backoff_secs addend=2"): 3,
+    ("chain/config.py", "agent_timeout addend=-1"): 2,
+    ("chain/config.py", "raw_interval addend=6"): 2,
+    ("chain/config.py", "raw_minutes addend=20"): 2,
+    ("chain/egress_proxy.py", "compare=1000"): 2,
+    ("chain/egress_proxy.py", "settimeout=30"): 2,
+    ("chain/github.py", "limited=0"): 2,
+    ("chain/github.py", "max_age=0"): 3,
+    ("chain/github.py", "strikes addend=0"): 2,
+    ("chain/github.py", "strikes=0"): 2,
+    ("chain/merge_flow.py", "land_window return=1"): 3,
+    ("chain/place_log.py", "limit addend='inf'"): 2,
+    ("chain/recovery.py", "sleep=0.1"): 2,
+    ("chain/shared_batch.py", "range=8"): 4,
+    ("chain/shared_capacity.py", "range=12"): 2,
+    ("chain/shared_checkpoint.py", "range=3"): 2,
+    ("chain/shared_checkpoint.py", "timeout=0"): 2,
+    ("chain/shared_steps.py", "deadline addend=1"): 2,
+    ("chain/shared_steps.py", "max_age=0"): 5,
+    ("chain/shared_steps.py", "max_hours addend=8"): 2,
+    ("chain/shared_steps.py", "max_pages=1000"): 3,
+    ("chain/shared_steps.py", "range=4"): 4,
+    ("chain/shared_worker.py", "deadline addend=0.1"): 2,
+    ("chain/shared_worker.py", "timeout=3"): 3,
+}
+
 
 class EveryNumberIsASetting(unittest.TestCase):
     def test_source_holds_no_hidden_number(self):
-        found, used = [], set()
+        found, used = [], Counter()
+        expected_counts = {key: FIXED_COUNTS.get(key, 1) for key in FIXED}
         for pattern in SCANNED:
             for path in sorted(ROOT.glob(pattern)):
                 if not path.is_file():
                     continue
                 name = path.relative_to(ROOT).as_posix()
                 for line, entry in scan(path.read_text(encoding="utf-8")):
-                    if (name, entry) in FIXED:
-                        used.add((name, entry))
+                    key = (name, entry)
+                    if key in FIXED and used[key] < expected_counts[key]:
+                        used[key] += 1
                     else:
                         found.append(f"{name}:{line}: {entry}")
         self.assertEqual(found, [], "hardcoded: add a setting to config.TUNING, or a reason to FIXED")
-        self.assertEqual(sorted(set(FIXED) - used), [], "FIXED entries that no longer match anything")
+        self.assertEqual(dict(used), expected_counts, "FIXED occurrence counts that no longer match")
 
     def test_the_scan_sees_each_kind(self):
         source = ("X_CAP = 4\ndef f(timeout=9): time.sleep(7)\nrun(timeout=3 * 60)\n"
