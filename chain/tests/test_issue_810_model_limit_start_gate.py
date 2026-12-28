@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, get_ident
+from types import SimpleNamespace
 
 import fixture_config
 import pytest
@@ -221,6 +222,70 @@ def test_native_agent_path_checks_pause_at_shared_worker_launch(monkeypatch, tmp
             quota.result(timeout=3)
 
     assert not started_after_pause, "the native shared-worker path launched after the pause was saved"
+
+
+def test_model_limit_from_shared_worker_launch_gate_propagates(monkeypatch, tmp_path):
+    import shared_worker
+
+    work = tmp_path / "work"
+    work.mkdir()
+    outdir = work / "run"
+    outdir.mkdir()
+    brief = outdir / "brief.md"
+    brief.write_text("hello\n")
+    limits = work / "model-limits.json"
+    limits.write_text("{}")
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits)
+    monkeypatch.setattr(pc, "CFG", SimpleNamespace(runner={"type": "host"}, supervised_controls=False,
+                                                    recover_runs=False, ui_frontend_dir=None))
+    monkeypatch.setattr(pc, "cfg_snapshot", lambda: {})
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    monkeypatch.setattr(pc, "runner", lambda _model: ("cmd", "solo"))
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc, "ledger", lambda **_kwargs: None)
+    monkeypatch.setattr(pc, "agent_cmd", lambda *_args, **_kwargs: ["/bin/true"])
+    monkeypatch.setattr(pc, "readonly_agent_command", lambda _role, cmd, _outdir, **_kwargs: cmd)
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: tmp_path)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+    monkeypatch.setattr(pc.config, "stage_env", lambda **_kwargs: {})
+
+    class Sandbox:
+        command = ["/bin/true"]
+        argv = ["/bin/true"]
+        env = {}
+        pass_fds = ()
+        cwd = str(tmp_path)
+        _inside_cwd = str(tmp_path)
+        workspace_root = tmp_path
+        workspace_git_root = None
+        workspace_mount = SimpleNamespace(writable=False)
+
+        def copied_path(self, path):
+            return Path(path)
+
+        def rewrite(self, text):
+            return text
+
+        def close(self):
+            pass
+
+    def corrupt_after_outer_gate(*_args, **_kwargs):
+        limits.write_text("{broken")
+        return Sandbox()
+
+    monkeypatch.setattr(shared_worker, "isolated_command", corrupt_after_outer_gate)
+    monkeypatch.setattr(shared_worker, "current_runner_supported", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(pc.LIM, "daily_token_cap", math.inf)
+
+    try:
+        result = pc.run_agent("ui", pc.resolve_cmd("cmd:solo"), brief, tmp_path, outdir, 811, allow_fallback=False)
+    except pc.ModelLimit:
+        return
+
+    pytest.fail(f"launch gate ModelLimit was swallowed; got rc={result.get('rc')} error={result.get('sandbox_error')}")
 
 
 if __name__ == "__main__":
