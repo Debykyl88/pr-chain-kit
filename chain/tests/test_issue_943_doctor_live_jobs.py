@@ -99,6 +99,16 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         with patch.object(pc, "WORK", missing):
             self.assertEqual(pc.cleanup_pr(PR), 0)
 
+    def test_cleanup_removes_leftovers_when_activity_directory_is_read_only(self):
+        active = self.work / "active-runs"
+        active.mkdir()
+        active.chmod(0o555)
+        try:
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
+            self.assertFalse(self.folder.exists())
+        finally:
+            active.chmod(0o755)
+
     def test_a_job_that_died_is_still_repaired(self):
         entry = self.job()
         record = json.loads(entry.read_text())
