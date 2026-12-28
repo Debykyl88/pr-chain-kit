@@ -31,7 +31,7 @@ class CiInventoryGuardTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-B", "chain/tests/test_issue_573_readme_claims.py",
                  "ReadmeClaims.test_readme_test_inventory_covers_ci_targets"],
-                cwd=fixture, env=env, text=True, capture_output=True,
+                cwd=fixture, env=env, text=True, capture_output=True, check=False,
             )
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
