@@ -296,6 +296,10 @@ class Cfg:
         if not shared_config.is_finite_number(age) or age < 0:
             raise SystemExit(f"settings [land] max_base_age_hours = {age!r}: it must be a finite number, 0 or more")
         self.max_base_age_hours = float(age)
+        turn = land.get("merge_bot_wait_seconds", 0)
+        if not shared_config.is_finite_number(turn) or not 0 <= turn <= 900:  # the landing script itself is stopped after 1500 s
+            raise SystemExit(f"settings [land] merge_bot_wait_seconds = {turn!r}: it must be a number from 0 to 900")
+        self.merge_bot_wait_seconds = float(turn)
         self.batch_branch_prefix = str(land.get("batch_branch_prefix") or "merge-flow/batch")
         # only a value from the file is checked: loading the defaults needs no git
         if land.get("batch_branch_prefix") and subprocess.run(
@@ -656,6 +660,7 @@ def kit_env_defaults():
     for k, v in (("KIT_REPO", CFG.slug), ("KIT_CHECKOUT", str(CFG.checkout)),
                  ("KIT_PYTHON", str(CFG.python)), ("KIT_MERGER", CFG.merger),
                  ("KIT_CHECKS", "json:" + json.dumps(CFG.checks)),
+                 ("KIT_MERGE_BOT_WAIT", str(CFG.merge_bot_wait_seconds)),
                  # the fold worktree sits beside the stage worktrees, inside the same root (not agent-kit's ~/wt default)
                  ("KIT_TRAIN", str(CFG.train))):
         if v:
