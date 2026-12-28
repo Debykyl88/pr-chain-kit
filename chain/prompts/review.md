@@ -46,9 +46,9 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
 6. Red-first for a bug fix: `git -C {{WT}} restore --source {{MAIN}} -- <changed non-test files>`, run the PR's new tests (they
    must fail, and fail for the reason the issue describes, not an import error), then `git -C {{WT}} restore --source {{HEAD}} -- .`
    and confirm `git -C {{WT}} status --short` is clean. Skip this for docs, CI or tooling PRs and say so.
-   Test-only PR: break covered code; old test passes, new one fails; restore code and record both results.
+   Test-only PR: break covered code; old test passes, new one fails; restore code and record both results; record new test passing on restored code.
    Value test passes before and after: run the exact test on base and head versions; verify requested value, record both outputs.
-   Missing proof is P2. Read tests skeptically: behavior or only a call? A test passing without its fix is P2 unless value proof holds.
+   Missing proof is P2. Test behavior, not just calls; passing without the fix is P2 unless value proof applies.
 7. Check the repo rules in the field guide (changes fragment, no net CHANGELOG edit, no AI attribution, user docs) and PR body (`Fixes #N`, `## Fix brief`). Dependency-bot PRs follow the workflow here; they need neither a linked issue nor a Fix brief. Wrong PR text is P2.
 
 ## Deciding (each rule was added after a wrong verdict; follow them exactly)
