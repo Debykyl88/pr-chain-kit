@@ -64,10 +64,13 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "elif args == ['ps', '-aq']:\n"
             "    print('\\n'.join(state['containers']))\n"
             "elif len(args) >= 4 and args[:3] == ['inspect', '--format', '{{.Id}}\\t{{json .Mounts}}']:\n"
+            "    gone = [key for key in args[3:] if state['containers'][key].get('gone')]\n"
             "    for key in args[3:]:\n"
             "        container = state['containers'][key]\n"
             "        mounts = container.get('mounts_json') or json.dumps(container['mounts'])\n"
-            "        print(key + '\\t' + mounts)\n"
+            "        if key not in gone:\n"
+            "            print(key + '\\t' + mounts)\n"
+            "    raise SystemExit(1 if gone else 0)  # as Docker does: it prints the others and still fails\n"
             "elif len(args) == 3 and args[:2] == ['rm', '-f']:\n"
             "    container = state['containers'].pop(args[2], None)\n"
             "    if container is None:\n"
@@ -140,6 +143,17 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         self.assertEqual(self.fake_docker_state()["containers"], {})
         self.assertFalse(worker.root.exists())
+
+    def test_close_cleans_up_when_another_container_disappears_during_the_scan(self):
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        self.write_fake_docker_state({"containers": {
+            "just-removed": {"gone": True, "mounts": []},
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+        }})
+        worker.close()
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"just-removed"})
 
     def test_startup_sweep_removes_mounts_from_missing_roots_only(self):
         stale_root = self.tmp / "pr-chain-worker-already-gone"
