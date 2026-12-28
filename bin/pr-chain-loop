@@ -267,16 +267,21 @@ def backoff_until(slot):
 
 
 RESUME_SLOTS = ("resume", "resume2")  # #388: at most two resume children; the second starts only while the first is busy
+UNKNOWN_PID = -1  # an external process scan failed; keep its activity against capacity and resume-slot selection
 
 
 def resume_activity(running, scan_external=False):
     """PIDs of idle and active resume passes; unknown activity counts as active and blocks another pass (#953)."""
     pids = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
+    external_unknown = False
     if scan_external:
         try:
-            processes = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False).stdout
+            result = subprocess.run(["/bin/ps", "-axo", "pid=,command="], capture_output=True, text=True, check=False)
+            processes = result.stdout or ""
+            external_unknown = getattr(result, "returncode", 0) != 0
         except (OSError, subprocess.SubprocessError, ValueError):
             processes = ""
+            external_unknown = True
         for line in processes.splitlines():
             fields = line.strip().split(None, 1)
             if (len(fields) != 2 or not fields[0].isdigit() or not ours(fields[1])
@@ -288,13 +293,13 @@ def resume_activity(running, scan_external=False):
                 if repo is not None and repo.lower() != CONF.slug.lower():
                     continue
             pids.add(pid)
-    if not pids:
+    if not pids and not external_unknown:
         return set(), set()
     try:
         reader = getattr(shared_activity, "live_runs_strict", shared_activity.live_runs)
         live = {run["pid"] for run in reader(WORK)}
         working = pids & live
-        if not pids - live:
+        if not pids - live and not external_unknown:
             return set(), working
         probe = getattr(shared_activity, "activity_store_available", None)
         available = probe(WORK) if probe is not None else True
@@ -302,14 +307,18 @@ def resume_activity(running, scan_external=False):
         working, available = set(), False
     unknown = pids - working if not available else set()
     # Unknown PIDs appear in both sets: capacity counts them as working, and slot selection cannot mistake them for idle.
-    return pids - working, working | unknown
+    looking, working = pids - working, working | unknown
+    if external_unknown:
+        looking.add(UNKNOWN_PID)
+        working.add(UNKNOWN_PID)
+    return looking, working
 
 
-def resume_slot(running, last_resume, now, backoff_of, looking=()):
+def resume_slot(running, last_resume, now, backoff_of, looking=(), working=()):
     """The resume slot a new `pr-chain resume` child may start in, or None. One start per 180 s. A second child runs only
     while the first has a live run, so a resume stuck on one PR's fixer does not stop the rest (#388). A pass without a
     live run never permits a second child (#953)."""
-    if looking or now - last_resume <= 180:
+    if looking or len(set(looking) | set(working)) >= 2 or now - last_resume <= 180:
         return None
     slot = next((s for s in RESUME_SLOTS if s not in running), None)  # lowest free slot; one on cooldown is not skipped past
     return slot if slot and now >= backoff_of(slot) else None
@@ -477,7 +486,11 @@ def main():
             local_chains = len(running) - int("batch-step" in running)
             chain_count = chains_out()
             looking, _working = resume_activity(running, chain_count > local_chains)
-            free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking)
+            local_resumes = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
+            external_resumes = (looking | _working) - local_resumes
+            if last_resume == 0.0 and external_resumes:
+                last_resume = time.time()  # restart: wait 180 s from first sight of an older pass
+            free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking, _working)
             if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
