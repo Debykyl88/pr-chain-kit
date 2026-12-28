@@ -42,8 +42,10 @@ def open_pr_places_taken(authority, repository, *, max_open_prs, open_prs):
             if resource.repository != repository or resource.kind != ResourceKind.ISSUE:
                 continue
             existing = authority.read(resource)
-            if (existing is not None and existing.record.generation == entry["generation"]
-                    and _holding(existing.record, resource.number, open_prs)):
+            if existing is None or existing.record.generation != entry["generation"]:
+                continue
+            rec = existing.record
+            if _holding(rec, resource.number, open_prs) and (rec.pending_effect or not _heartbeat_is_stale(authority, rec)):
                 taken += 1
     return taken if taken >= max_open_prs else None
 
@@ -134,15 +136,6 @@ def reserve(
         on_hold_list=held,
         report=report,
     )
-
-
-def _why_held(record):
-    """The reason the place log gives for a place that `record` holds (#728)."""
-    if record.lifecycle in ACTIVE:
-        return "being worked on"
-    if record.lifecycle == ClaimLifecycle.WAITING and record.wake_condition == "status:WAITING-CI":
-        return "waiting for CI checks"
-    return "an unconfirmed GitHub change is open"
 
 
 def _heartbeat_is_stale(authority, record):
@@ -291,7 +284,7 @@ def _reserve(
                             retained.append(refreshed)
                             if rec.pending_effect is not None or not _heartbeat_is_stale(authority, rec):
                                 held.append(refreshed)
-                                why_held[resource.ref] = _why_held(rec)
+                                why_held[resource.ref] = _holding(rec, resource.number, open_prs)
                         continue
                 if rec.pending_effect is None:
                     try:
@@ -324,7 +317,7 @@ def _reserve(
                                     or not _heartbeat_is_stale(authority, latest_record)
                                 ):
                                     held.append(refreshed)
-                                    why_held[resource.ref] = _why_held(latest_record)
+                                    why_held[resource.ref] = _holding(latest_record, resource.number, open_prs)
                     continue
             if (resource in current.record.linked_resources and current.record.handoff_operation_id
                     and rec.handoff_operation_id == current.record.handoff_operation_id):
@@ -350,7 +343,7 @@ def _reserve(
                     key = (resource.ref, rec.generation)
                     live[key] = resource
                     held.append(retained_entry)
-                    why_held[resource.ref] = _why_held(rec)
+                    why_held[resource.ref] = _holding(rec, resource.number, open_prs)
             elif (resource.kind == ResourceKind.PR and rec.lifecycle == ClaimLifecycle.WAITING
                   and rec.wake_condition == "status:WAITING-CI"
                   and (resource.kind.value, resource.number) not in released):
