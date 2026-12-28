@@ -112,6 +112,16 @@ class ReleasedTexts(unittest.TestCase):
         (history / "review.md.20260101-000000").write_text(old)
         self.assertEqual(self.in_use("review.md"), custom)
 
+    def test_an_unreadable_history_folder_keeps_a_saved_old_prompt(self):
+        history = self.copies / ".history"
+        history.mkdir()
+        (history / "review.md.saved").write_bytes((self.copies / "review.md").read_bytes())
+        history.chmod(0)
+        try:
+            self.assertEqual(self.in_use("review.md"), self.copies / "review.md")
+        finally:
+            history.chmod(0o700)
+
     def test_a_failed_save_does_not_pin_an_unedited_copy(self):
         sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
         prompts["fix.md"] = self.kit / "fix.md"
