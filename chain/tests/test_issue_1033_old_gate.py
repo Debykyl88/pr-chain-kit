@@ -79,6 +79,24 @@ class OldGate(unittest.TestCase):
         self.file.write_text(json.dumps({**ASKED, **saved["saved_state"], **saved["gate_evidence"]}))
         self.assertIsNone(pc.approval_withdrawn(self.row([CODE]), json.loads(self.file.read_text())))
 
+    def shared(self, local, question):
+        """The merge group's look at one member: its save on this computer beside the shared one."""
+        self.file.write_text(json.dumps(local))
+        shared = {"saved_state": {"status": "BATCH-READY", "gate_head": HEAD, "gate_at": question, "gate_kind": "ui" if question else ""}}
+        with patch.object(pc, "_shared_batch_manifest", lambda *_a: shared), patch.object(pc, "is_our_author", lambda _login: True):
+            merged = pc._shared_batch_gate_state(None, None, None, PR, self.row([CODE]))
+        return [pc.approval_withdrawn(self.row([CODE]), state) for state in (merged, json.loads(self.file.read_text()))]
+
+    def test_an_older_save_on_this_computer_does_not_bring_the_question_back(self):
+        old = {**ASKED, "status": "BATCH-READY", "gate_head": HEAD, "retries": 2}
+        self.assertEqual(self.shared(old, ""), [None, None])
+        self.assertEqual(json.loads(self.file.read_text())["retries"], 2, "the rest of the local save stays")
+
+    def test_an_open_question_in_both_saves_still_stops_it(self):
+        old = {**ASKED, "status": "BATCH-READY", "gate_head": HEAD}
+        for why in self.shared(old, ASKED["gate_at"]):
+            self.assertIn("is missing", why or "")
+
     def test_screens_that_nobody_approved_still_stop_it(self):
         self.live = self.row([SCREEN])
         self.assertEqual(self.ready(ui=True)[0], "human_gate")
