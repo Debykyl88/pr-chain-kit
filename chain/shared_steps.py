@@ -2521,8 +2521,8 @@ def _wake_satisfied(ctx, selected, snapshot):
             state_path = ctx.pc.state_path(selected["number"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
             if not isinstance(state, dict):
-                raise ValueError("saved state is not an object")
-        except (OSError, ValueError) as exc:
+                raise TypeError("saved state is not an object")
+        except (OSError, ValueError, TypeError) as exc:
             return True, _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
     if mismatch := claim_status_mismatch(
         snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
