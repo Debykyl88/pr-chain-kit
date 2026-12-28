@@ -33,7 +33,7 @@ class ReleasedTexts(unittest.TestCase):
         shutil.copytree(ROOT / "chain/prompts", self.kit)
         for text in self.kit.glob("*.md"):
             text.write_text(text.read_text() + "A line of the next release.\n")
-        change = patch.object(shared_config, "KIT_PROMPTS", self.kit)
+        change = patch.object(shared_config, "KIT_PROMPTS", self.kit, create=True)
         change.start()
         self.addCleanup(change.stop)
 
@@ -54,14 +54,14 @@ class ReleasedTexts(unittest.TestCase):
         """It has no record of what was copied: the list of texts that were released once decides."""
         listed = self.root / "config/prompts.json"
         data = json.loads(listed.read_text())
-        data.pop("copied")
+        data.pop("copied", None)
         listed.write_text(json.dumps(data))
         old = "The review text of an early release.\n"
         (self.copies / "review.md").write_text(old)
         self.assertEqual(self.in_use("review.md"), self.copies / "review.md", "an unknown text counts as edited")
         released = self.root / "released.json"
         released.write_text(json.dumps({"review.md": [hashlib.sha256(old.encode()).hexdigest()]}))
-        with patch.object(shared_config, "RELEASED_PROMPTS", released):
+        with patch.object(shared_config, "RELEASED_PROMPTS", released, create=True):
             self.assertEqual(self.in_use("review.md"), self.kit / "review.md")
 
     def test_a_text_that_the_release_no_longer_has_stays(self):
@@ -71,6 +71,7 @@ class ReleasedTexts(unittest.TestCase):
     def test_a_saved_edit_goes_to_the_copy_and_is_used_from_then_on(self):
         kit_text = (self.kit / "fix.md").read_text()
         sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
+        prompts["fix.md"] = self.kit / "fix.md"  # the board is editing the prompt selected for use
         with (patch.object(config, "SHARED_CONFIG", sections), patch.object(config, "SHARED_PROMPTS", prompts),
               patch.object(config, "CFG_PATH", self.manifest), patch.object(board, "PROMPT_DIR", self.copies)):
             ok, message = board.apply_config({"save_prompt": {"name": "fix.md", "text": kit_text + "My line.\n"}})
@@ -87,7 +88,9 @@ class ReleasedTexts(unittest.TestCase):
         self.assertEqual(self.in_use("fix.md"), self.copies / "fix.md")
 
     def test_the_list_names_every_text_that_was_copied_so_far(self):
-        released = json.loads(shared_config.RELEASED_PROMPTS.read_text())
+        released_path = ROOT / "chain/prompts-released.json"
+        self.assertTrue(released_path.is_file(), "the closed list covers copies made before this change")
+        released = json.loads(released_path.read_text())
         self.assertGreaterEqual(released.keys(), {"addendum.md", "build.md", "fix.md", "redesign.md", "review-fix.md", "review.md", "ui-review.md"})
         for name, texts in released.items():
             self.assertTrue(all(len(text) == 64 for text in texts), name)
