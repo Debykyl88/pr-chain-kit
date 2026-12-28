@@ -97,6 +97,20 @@ class ReleasedTexts(unittest.TestCase):
             self.assertTrue(ok, message)
         self.assertEqual(self.in_use("review.md"), custom)
 
+    def test_a_legacy_history_marker_in_the_default_folder_keeps_a_custom_copy(self):
+        prompts_file = self.copies.parent / "prompts.json"
+        data = json.loads(prompts_file.read_text())
+        data["templates"]["review"] = "custom/review.md"
+        prompts_file.write_text(json.dumps(data))
+        custom = self.copies.parent / "custom/review.md"
+        custom.parent.mkdir()
+        old = (self.copies / "review.md").read_text()
+        custom.write_text(old)
+        history = self.copies / ".history"
+        history.mkdir()
+        (history / "review.md.20260101-000000").write_text(old)
+        self.assertEqual(self.in_use("review.md"), custom)
+
     def test_a_failed_save_does_not_pin_an_unedited_copy(self):
         sections, _paths, prompts, _guide = shared_config.load_manifest(self.manifest)
         prompts["fix.md"] = self.kit / "fix.md"
