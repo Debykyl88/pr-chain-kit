@@ -109,6 +109,7 @@ kit.configure(CFG)
 CHECKS = kit.CHECKS  # the configured required checks
 import chain_engine  # noqa: E402  the chain runs flow.json (chain/ENGINE.md)
 import place_log  # noqa: E402  one line per change of a chain place (#728)
+import shared_activity  # noqa: E402  whether a resume pass works or only looks (#953)
 import chain_steps  # noqa: E402  LAND_DRIFT, shared with the batch step
 
 
@@ -5933,7 +5934,9 @@ def doctor():
 def resume_all(a):
     """Look at every PR waiting on a person: approved -> finish it; commented -> the fixer takes the comments; else leave it.
     A LAND-STOPPED PR (merge refused: DoD gate, missing issue link) is landed again once the PR changed on GitHub.
-    The loop accounts for each resume process as one thread, so one process resumes one PR at a time."""
+    The loop accounts for each resume process that works on a PR as one thread, so one process resumes one PR at a time."""
+    if not DRY:
+        shared_activity.start_looking(WORK)
     return shared_resume_all(a, workers=1)
 
 
