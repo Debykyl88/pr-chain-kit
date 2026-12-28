@@ -285,6 +285,14 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
 
+    def test_executable_timeout_passed_to_local_runner_wrapper_is_reported(self):
+        source = (
+            "def launch(command):\n"
+            "    subprocess.run(command)\n"
+            'launch(["timeout", "30", "true"])\n'
+        )
+        self.assertIn((3, "timeout=30"), scan(source))
+
     def test_fixed_literal_allowance_does_not_move_to_an_unrelated_site(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
