@@ -70,6 +70,15 @@ class CommentAfterApproval(unittest.TestCase):
         self.body, self.info["updatedAt"] = "please move the button", "2026-01-01T13:00:00Z"
         self.assertTrue(pc.approval_withdrawn(self.info, STATE))
 
+    def test_feedback_payload_is_reused_until_updated_at_changes(self):
+        first = pc.comment_after_approval(PR, STATE)
+        self.reads = 0
+        self.assertEqual(pc.comment_after_approval(PR, STATE), first)
+        self.assertEqual(self.reads, 0)
+        self.info["updatedAt"] = "2026-01-01T13:00:00Z"
+        self.assertEqual(pc.comment_after_approval(PR, STATE)[0], "feedback")
+        self.assertEqual(self.reads, 4)
+
     def test_a_stale_pr_projection_does_not_hide_a_new_comment(self):
         self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr, max_age=15: self.latest_info))
         self.latest_info = dict(self.info)
