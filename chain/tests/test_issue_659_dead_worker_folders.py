@@ -21,6 +21,8 @@ if str(ROOT) not in sys.path:
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
     _sweep_dead_workers,
+    _sweep_orphaned_worker_containers,
+    _worker_container_mounts,
     isolated_command,
 )
 
@@ -171,6 +173,22 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         self.assertEqual(set(self.fake_docker_state()["containers"]), {"live", "unmounted"})
         self.assertTrue(live_root.is_dir())
+
+    def test_startup_sweep_keeps_container_when_worker_parent_is_not_searchable(self):
+        parent = self.tmp / "private-parent"
+        root = parent / "pr-chain-worker-other-user"
+        (root / "workspace").mkdir(parents=True)
+        self.install_fake_docker({
+            "live": {"mounts": [{"Type": "bind", "Source": str(root / "workspace")}]},
+        })
+
+        parent.chmod(0)
+        try:
+            _sweep_orphaned_worker_containers(parent, _worker_container_mounts())
+        finally:
+            parent.chmod(0o700)
+
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"live"})
 
     def test_inspect_skips_mounts_with_oversized_json_integer(self):
         self.install_fake_docker({})
