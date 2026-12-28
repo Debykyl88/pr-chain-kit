@@ -136,6 +136,40 @@ except SystemExit:
             child.wait(timeout=10)
             child.stdout.close()
 
+        code = """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import test_issue_943_doctor_live_jobs as issue
+
+pc = issue.pc
+work = Path(sys.argv[1])
+pc.WORK = work
+original_mkdir = Path.mkdir
+def denied(path, *args, **kwargs):
+    if path == work / "active-runs":
+        raise PermissionError("cannot publish active run")
+    return original_mkdir(path, *args, **kwargs)
+Path.mkdir = denied
+def start_run(_ctx, _args):
+    print("entered", flush=True)
+    return "ok"
+pc.chain_engine.chain_steps.STEPS["start_run"] = start_run
+flow = {"start": "start_run", "nodes": {"start_run": {"do": "start_run", "next": {"ok": "DONE"}}}, "end_states": {"DONE": {}}}
+try:
+    pc.chain_engine.run(vars(pc), 7, SimpleNamespace(), flow=flow)
+except OSError:
+    print("registration-failed", flush=True)
+"""
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.work)], stdout=subprocess.PIPE,
+                                 text=True, env=env)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "registration-failed",
+                             "a run with no published activity must stop before its first stage")
+        finally:
+            child.wait(timeout=10)
+            child.stdout.close()
+
     def test_doctor_keeps_the_folder_while_a_job_begins_on_an_ended_pull_request(self):
         self.state("NO-VERDICT")  # a new job has its claim and its folder before it writes `running`
         self.job()
@@ -162,23 +196,31 @@ except SystemExit:
         finally:
             active.chmod(0o755)
 
-    def test_cleanup_removes_leftovers_when_activity_directory_creation_fails(self):
+    def test_cleanup_leaves_leftovers_when_activity_directory_creation_fails(self):
         active = self.work / "active-runs"
         original_mkdir = Path.mkdir
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
 
         def denied(path, *args, **kwargs):
             if path == active:
                 raise PermissionError("activity directory cannot be created")
             return original_mkdir(path, *args, **kwargs)
 
-        with patch.object(Path, "mkdir", denied):
-            self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
-        self.assertFalse(self.folder.exists())
+        try:
+            with patch.object(Path, "mkdir", denied):
+                pc.doctor()
+                self.assertEqual(self.status(), "running")
+                self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+            self.assertTrue(child.poll() is None)
+            self.assertTrue(self.folder.is_dir())
+        finally:
+            child.stdin.close()
+            child.wait(timeout=10)
 
-    def test_cleanup_removes_leftovers_when_activity_path_is_a_file(self):
+    def test_cleanup_leaves_leftovers_when_activity_path_is_a_file(self):
         (self.work / "active-runs").write_text("stale data")
-        self.assertEqual(pc.cleanup_pr(PR, force=True), 1)
-        self.assertFalse(self.folder.exists())
+        self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+        self.assertTrue(self.folder.is_dir())
 
     def test_cleanup_removes_leftovers_when_lock_path_is_a_directory(self):
         (self.work / "active-runs" / f".pr-{PR}.lock").mkdir(parents=True)
@@ -194,11 +236,13 @@ except SystemExit:
     def test_doctor_and_clean_leave_running_pr_alone_when_activity_lock_is_unreadable(self):
         active = self.work / "active-runs"
         active.mkdir()
+        entry = self.job()
         original_open = Path.open
         original_access = os.access
+        lock = active / f".pr-{PR}.lock"
 
         def denied_open(path, *args, **kwargs):
-            if path == active / f".pr-{PR}.lock":
+            if path in (entry, lock):
                 raise PermissionError("activity lock is unreadable")
             return original_open(path, *args, **kwargs)
 
@@ -208,6 +252,11 @@ except SystemExit:
             return original_access(path, mode)
 
         with patch.object(Path, "open", denied_open), patch.object(os, "access", denied_access):
+            pc.doctor()
+            self.assertEqual(self.status(), "running")
+            self.assertTrue(self.folder.is_dir())
+            self.assertEqual(pc.cleanup_pr(PR, force=True), 0)
+        with patch.object(Path, "open", denied_open):
             pc.doctor()
             self.assertEqual(self.status(), "running")
             self.assertTrue(self.folder.is_dir())
