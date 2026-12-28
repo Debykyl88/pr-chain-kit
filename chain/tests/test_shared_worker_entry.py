@@ -507,7 +507,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                     config_version="entry-test-config",
                 )
                 saved = subprocess.run(
-                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}^2:tracked.txt"],
                     check=True, capture_output=True, text=True,
                 ).stdout
                 self.assertEqual(saved, "worker edit visible to checkpoint\n")
@@ -590,7 +590,7 @@ class SharedWorkerEntryTest(unittest.TestCase):
                     config_version="container-entry-config",
                 )
                 saved = subprocess.run(
-                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}:working/tracked.txt"],
+                    ["git", "-C", str(active_path), "show", f"{snapshot.commit_oid}^2:tracked.txt"],
                     check=True, capture_output=True, text=True,
                 ).stdout
                 self.assertEqual(saved, "container entry edit\n")
