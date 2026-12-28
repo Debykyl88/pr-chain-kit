@@ -85,7 +85,7 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
         self.assertEqual([r for r in rows if r["kind"] == "dead-chain"], [])
 
     def test_doctor_does_not_stop_a_job_registered_after_its_liveness_snapshot(self):
-        original = pc.job_elsewhere
+        original = getattr(pc, "job_elsewhere", lambda _number: False)
         registered = False
 
         def register_after_snapshot(number):
@@ -96,7 +96,7 @@ class DoctorLeavesLiveJobsAlone(unittest.TestCase):
                 registered = True
             return live
 
-        with patch.object(pc, "job_elsewhere", register_after_snapshot):
+        with patch.object(pc, "job_elsewhere", register_after_snapshot, create=True):
             pc.doctor()
         self.assertEqual(self.status(), "running")
         self.assertTrue(self.folder.is_dir(), "the job needs its folder to hand in its result")
