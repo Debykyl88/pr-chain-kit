@@ -3406,6 +3406,19 @@ def missing_optional_check_reviews(verdict, attention, issue_text=""):
                 return len(tail.strip(" :—-").split()) >= 3
         return False
 
+    def issue_names_check(name):
+        folded_name = name.casefold()
+        escaped_name = re.escape(folded_name)
+        for line in issue_text.splitlines():
+            if f"`{folded_name}`" in line:
+                return True
+            match = re.search(rf"(?<![\w.-]){escaped_name}(?![\w.-])", line)
+            if match:
+                nearby = line[max(0, match.start() - 40):match.end() + 40]
+                if re.search(r"\b(?:check|job|workflow|status)\b", nearby):
+                    return True
+        return False
+
     for item in attention:
         if item["state"] != "red":
             continue
@@ -3419,7 +3432,7 @@ def missing_optional_check_reviews(verdict, attention, issue_text=""):
         elif not any(explained(line) for line in rows):
             missing.append(item["name"])
             continue
-        issue_named = item["name"].casefold() in issue_text
+        issue_named = issue_names_check(item["name"])
         if issue_named:
             accept_rows = [line.casefold() for line in accepts if expected in line.casefold()]
             if not accept_rows or not any(re.search(r"\bnot met\b|\bproven by\b\s+\S+", line) for line in accept_rows):
