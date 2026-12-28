@@ -1808,11 +1808,20 @@ def _resume_candidates(ctx):
     candidates: dict[int, dict] = {}
     for state_path in ctx.pc.pr_state_files():
         try:
-            state = json.loads(state_path.read_text())
             number = int(state_path.parent.name)
-        except (OSError, ValueError):
+        except ValueError:
             continue
-        if number not in excluded and state.get("status") in ctx.pc.RESUME_OWNED:
+        if number in excluded:
+            continue
+        try:
+            state = json.loads(state_path.read_text())
+        except (OSError, ValueError, TypeError) as exc:
+            _passed_over(ctx, number, "saved work", exc)
+            continue
+        if not isinstance(state, dict):
+            _passed_over(ctx, number, "saved work", TypeError("saved state is not an object"))
+            continue
+        if state.get("status") in ctx.pc.RESUME_OWNED:
             candidates[number] = state
     for number, state in remote_resume_candidates(ctx):
         if number not in excluded:
@@ -2142,11 +2151,7 @@ def preview_prs(pc):
                 isinstance(row.get("labels"), list)
                 and label in _label_names(row)
             ):
-                try:
-                    state_path = pc.state_path(number) if type(number) is int else None
-                    state = json.loads(state_path.read_text()) if state_path and state_path.exists() else {}
-                except (OSError, ValueError):
-                    state = {}
+                state = (_local_save(ctx, number) or {}) if type(number) is int else {}
                 if state.get("status") == "NEEDS-PERSON":
                     reason = f"{label} label is still applied"
         else:
@@ -4058,9 +4063,8 @@ def shared_resume_dispatch(ctx, args):
         ctx.why = "STOP file before resume dispatch"
         return "resume_stop_check"
     st_path = ctx.pc.state_path(ctx.pr)
-    try:
-        state = json.loads(st_path.read_text()) if st_path.exists() else {}
-    except (OSError, ValueError):
+    state = _local_save(ctx, ctx.pr)
+    if state is None:
         ctx.why = "saved PR state is unreadable"
         return "unknown"
     restored = getattr(ctx.shared, "restored_state", {}) or {}

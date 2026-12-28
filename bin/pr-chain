@@ -6060,19 +6060,21 @@ def shared_resume_all(a, workers=None):
     by_number = {}
     for state_file in pr_state_files():
         try:
+            number = int(state_file.parent.name)
+        except ValueError:
+            continue
+        try:
             state = json.loads(state_file.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError) as exc:
+            log(f"#{number} resume skipped: saved work could not be read: {str(exc)[:140]}")
             continue
         if not isinstance(state, dict):
+            log(f"#{number} resume skipped: saved work is not an object")
             continue
         if state.get("status") in owned:
-            try:
-                number = int(state_file.parent.name)
-            except ValueError:
-                continue
             by_number[number] = state
     # A PR merged or closed outside the chain keeps its parked local status: end it as the local resume does (#426).
-    # An unreadable PR stays in the list; the shared run decides what to do with it.
+    # A malformed local cache is logged above; the shared checkpoint scan can still recover its PR.
     results = []
     seen = {}
     for number in list(by_number):
