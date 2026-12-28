@@ -157,6 +157,7 @@ class PlaceFirst(unittest.TestCase):
             _eligible_issues=lambda *_args: [issue],
             _handoff_retry_candidates=lambda *_args: [],
             _has_repro=lambda *_args: True,
+            _open_pr_places_full=lambda *_args: False,
             _priority=lambda row, _order: 0 if row is issue else 2,
         ):
             selected = shared_steps._choose(self.ctx)
