@@ -124,6 +124,25 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         self.assertEqual(len(log.getvalue().splitlines()), 1)
         self.assertIn("own", log.getvalue())
 
+    def test_close_removes_container_when_worker_parent_contains_comma(self):
+        comma_parent = self.base / "tmp,with-comma"
+        comma_parent.mkdir()
+        tempdir_patcher = patch.object(tempfile, "tempdir", str(comma_parent))
+        tempdir_patcher.start()
+        self.addCleanup(tempdir_patcher.stop)
+        self.install_fake_docker({})
+
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        self.write_fake_docker_state({"containers": {
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+        }})
+
+        worker.close()
+
+        self.assertEqual(self.fake_docker_state()["containers"], {})
+        self.assertFalse(worker.root.exists())
+
     def test_startup_sweep_removes_mounts_from_missing_roots_only(self):
         stale_root = self.tmp / "pr-chain-worker-already-gone"
         live_root = self.tmp / "pr-chain-worker-still-running"
