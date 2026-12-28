@@ -118,6 +118,14 @@ class OptionalCheckReview(unittest.TestCase):
         self.assertIn(OPTIONAL, briefs[0])
         self.assertEqual(self.log_calls, [])
 
+    def test_red_status_context_reads_actions_log_from_target_url(self):
+        self.rollup = [{"__typename": "StatusContext", "context": OPTIONAL, "state": "FAILURE",
+                        "targetUrl": "https://github.com/owner/repo/actions/runs/9003/job/103"}]
+        evidence, _attention = self.pc.ci_evidence(HEAD, include_attention=True)
+        self.assertIn("Failed step: `Capture screenshot`", evidence)
+        self.assertIn("FAIL tests/capture.py", evidence)
+        self.assertEqual(len(self.log_calls), 1)
+
     def test_no_attention_checks_has_no_optional_section(self):
         self.rollup[1].update(status="COMPLETED", conclusion="SUCCESS")
         _result, briefs = self.review_brief()
