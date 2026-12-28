@@ -9,7 +9,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -33,6 +35,9 @@ MARK = "status/needs-repro"
 class ReproMarkWithoutAClaim(unittest.TestCase):
     def setUp(self):
         self.labels, self.known, self.body, self.writes, self.reads, self.logs = {"ready", "bug"}, {MARK}, "", [], [], []
+        self.state_lock = threading.Lock()
+        self.missing_edit_barrier = self.create_label_barrier = None
+        self.label_create_attempts = 0
         pc.github.set_spawn(self.gh)
         self.addCleanup(pc.github.set_spawn, pc._spawn)
         self.assertIsNone(pc.current_shared_owner())
@@ -69,15 +74,26 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
             return subprocess.CompletedProcess(argv, code, "", err)
 
         if args[:2] == ["label", "create"]:
-            self.known.add(args[2])
+            if self.create_label_barrier:
+                self.create_label_barrier.wait(timeout=5)
+            with self.state_lock:
+                self.label_create_attempts += 1
+                if args[2] in self.known:
+                    return done(1, f"label '{args[2]}' already exists")
+                self.known.add(args[2])
             return done()
         if args[:2] != ["issue", "edit"]:
             return done()
         label = args[-1]
-        if label not in self.known:
+        with self.state_lock:
+            known = label in self.known
+        if not known:
+            if self.missing_edit_barrier:
+                self.missing_edit_barrier.wait(timeout=5)
             return done(1, f"failed to update: '{label}' not found")
-        self.writes.append(args[-2:])
-        (self.labels.add if args[-2] == "--add-label" else self.labels.discard)(label)
+        with self.state_lock:
+            self.writes.append(args[-2:])
+            (self.labels.add if args[-2] == "--add-label" else self.labels.discard)(label)
         return done()
 
     def passes(self, count):
@@ -104,6 +120,26 @@ class ReproMarkWithoutAClaim(unittest.TestCase):
         self.known.clear()
         self.assertEqual(self.passes(2), [None] * 2)
         self.assertEqual(self.writes, [["--add-label", MARK]])
+        self.assertFalse([line for line in self.logs if "could not" in line], self.logs)
+
+    def test_concurrent_add_and_missing_label_creation_are_idempotent(self):
+        self.known.clear()
+        self.missing_edit_barrier = threading.Barrier(2)
+        self.create_label_barrier = threading.Barrier(2)
+        contexts = []
+        for _ in range(2):
+            ctx = SimpleNamespace(**vars(self.ctx))
+            ctx.shared = SimpleNamespace(**vars(self.ctx.shared))
+            contexts.append(ctx)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(shared_steps._choose, contexts))
+
+        self.assertEqual(results, [None, None])
+        self.assertEqual(self.label_create_attempts, 2)
+        self.assertEqual(self.known, {MARK})
+        self.assertEqual(self.writes, [["--add-label", MARK], ["--add-label", MARK]])
+        self.assertEqual(self.labels, {"ready", "bug", MARK})
         self.assertFalse([line for line in self.logs if "could not" in line], self.logs)
 
     def test_a_mark_that_a_person_set_stays_and_costs_no_call(self):
