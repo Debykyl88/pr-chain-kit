@@ -54,7 +54,7 @@ class StackedBaseMerged(unittest.TestCase):
         pc = self.pc
         self.base_branch_prs_impl = getattr(pc, "base_branch_prs", None)
         for name, value in (("exclusion", lambda *a: None), ("batch_pr_reason", lambda *a: None),
-                            ("base_branch_prs", lambda branch: OWNERS.get(branch, [])),
+                            ("base_branch_prs", lambda branch, fresh=False: OWNERS.get(branch, [])),
                             ("sh", Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))),
                             ("log", Mock())):
             patcher = patch.object(pc, name, value, create=True)
@@ -71,8 +71,8 @@ class StackedBaseMerged(unittest.TestCase):
 
         def owners(*args):
             branch = args[args.index("--head") + 1]
-            number = 1 if branch == "feature/a" else 2
-            return [{"number": number, "state": "OPEN", "baseRefName": "main"}]
+            number = 1 if branch.endswith("feature/a") else 2
+            return [{"number": number, "state": "OPEN", "baseRefName": "main", "isCrossRepository": False}]
 
         with tempfile.TemporaryDirectory() as scratch:
             with (
@@ -83,6 +83,50 @@ class StackedBaseMerged(unittest.TestCase):
             ):
                 self.assertEqual(self.pc.base_branch_prs("feature/a")[0]["number"], 1)
                 self.assertEqual(self.pc.base_branch_prs("feature_a")[0]["number"], 2)
+
+    def test_an_open_fork_pr_with_the_same_head_does_not_own_the_base(self):
+        self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
+        rows = [
+            {"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False},
+            {"number": 99, "state": "OPEN", "baseRefName": "main", "isCrossRepository": True},
+        ]
+
+        def owners(*args):
+            fields = args[args.index("--json") + 1].split(",")
+            return [{key: value for key, value in owner.items() if key in fields} for owner in rows]
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "GH_CACHE", Path(scratch)),
+            patch.object(self.pc, "DRY", False),
+            patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
+            patch.object(self.pc, "gh_json", side_effect=owners),
+        ):
+            reason, merged_owner = shared_steps._stacked_state(self.ctx, row(8, "feature-merged"))
+
+        self.assertIsNone(reason)
+        self.assertEqual(merged_owner, 7)
+
+    def test_retarget_rechecks_owner_after_branch_reuse(self):
+        self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
+        current = [
+            [{"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False}],
+            [{"number": 9, "state": "OPEN", "baseRefName": "main", "isCrossRepository": False}],
+        ]
+
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "GH_CACHE", Path(scratch)),
+            patch.object(self.pc, "DRY", False),
+            patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
+            patch.object(self.pc, "gh_json", side_effect=current) as query,
+        ):
+            self.assertEqual(self.pc.base_branch_prs("feature-reused")[0]["number"], 7)
+            moved = shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature-reused"))
+
+        self.assertFalse(moved, "a fresh open owner must keep the dependent parked")
+        self.assertEqual(query.call_count, 2)
+        self.pc.sh.assert_not_called()
 
     def test_base_merged_into_main_is_taken_up(self):
         self.assertTrue(self.candidate("feature-merged"))
