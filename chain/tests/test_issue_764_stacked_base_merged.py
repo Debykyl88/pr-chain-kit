@@ -8,15 +8,16 @@ import os
 import sys
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import shared_config  # noqa: E402
-import shared_publisher  # noqa: E402
-import shared_steps  # noqa: E402
+shared_config = import_module("shared_config")
+shared_publisher = import_module("shared_publisher")
+shared_steps = import_module("shared_steps")
 
 REPO = "fixture/example"
 OWNERS = {
@@ -74,15 +75,15 @@ class StackedBaseMerged(unittest.TestCase):
             number = 1 if branch.endswith("feature/a") else 2
             return [{"number": number, "state": "OPEN", "baseRefName": "main", "isCrossRepository": False}]
 
-        with tempfile.TemporaryDirectory() as scratch:
-            with (
-                patch.object(self.pc, "GH_CACHE", Path(scratch)),
-                patch.object(self.pc, "DRY", False),
-                patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
-                patch.object(self.pc, "gh_json", side_effect=owners),
-            ):
-                self.assertEqual(self.pc.base_branch_prs("feature/a")[0]["number"], 1)
-                self.assertEqual(self.pc.base_branch_prs("feature_a")[0]["number"], 2)
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(self.pc, "GH_CACHE", Path(scratch)),
+            patch.object(self.pc, "DRY", False),
+            patch.object(self.pc, "base_branch_prs", self.base_branch_prs_impl),
+            patch.object(self.pc, "gh_json", side_effect=owners),
+        ):
+            self.assertEqual(self.pc.base_branch_prs("feature/a")[0]["number"], 1)
+            self.assertEqual(self.pc.base_branch_prs("feature_a")[0]["number"], 2)
 
     def test_an_open_fork_pr_with_the_same_head_does_not_own_the_base(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
