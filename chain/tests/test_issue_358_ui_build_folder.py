@@ -255,6 +255,14 @@ class BlockedShot(unittest.TestCase):
                 "EROFS: read-only file system, mkdir 'web/frontend/dist'",
             "EROFS: read-only file system, open 'web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
+    def test_a_second_refusal_outside_an_opened_folder_keeps_the_finding(self):
+        finding = self.REFUSED.replace(
+            "mkdir 'web/frontend/dist'",
+            "mkdir 'web/frontend/dist/assets' and EROFS: read-only file system, "
+            "open 'web/frontend/src/proof.png'",
+        )
+        self.assertFalse(self.blocked(finding))
+
     def test_a_permission_or_missing_file_inside_an_opened_folder_stays_a_finding(self):
         pc = entry.SharedWorkerEntryTest.pc
         with tempfile.TemporaryDirectory() as temporary:
