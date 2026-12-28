@@ -33,9 +33,11 @@ class LookingPass(unittest.TestCase):
                 loader.exec_module(loop)
             clock = types.SimpleNamespace(now=1_000_000.0)
             end, started, passes = clock.now + minutes * 60, [], []
+            spawn_times = []
 
             def spawn(_log, *args, **_kwargs):
                 started.append(args[0])
+                spawn_times.append((args[0], clock.now))
                 pid = os.getpid() if activity_write_failure and args[0] == "resume" else 1000 + len(started)
                 child = types.SimpleNamespace(poll=lambda: None, returncode=None, pid=pid)
                 if args[0] == "resume":
@@ -78,6 +80,7 @@ class LookingPass(unittest.TestCase):
                           if external_scan_unavailable else patch.object(loop.subprocess, "run", return_value=process_list))
             with scan_patch, patch("builtins.print"):
                 loop.main()
+            self.spawn_times = spawn_times
             return started
 
     def test_a_pass_that_only_looks_leaves_every_thread_to_new_work(self):
@@ -106,6 +109,12 @@ class LookingPass(unittest.TestCase):
     def test_a_live_pass_left_by_a_previous_loop_counts_towards_the_two_pass_limit(self):
         started = self.starts(4, external_live_pass=True)
         self.assertEqual(started.count("resume"), 1, f"one external pass plus one local pass is the limit: {started}")
+
+    def test_a_recent_external_pass_observes_the_180_second_start_interval(self):
+        self.starts(4, external_live_pass=True)
+        starts = [at for name, at in self.spawn_times if name == "resume"]
+        self.assertTrue(starts, "the second pass should eventually start while the first stays live")
+        self.assertGreaterEqual(starts[0] - 1_000_000.0, 180, f"second pass started too soon: {starts}")
 
     def test_an_unverified_external_pass_does_not_allow_another_pass(self):
         started = self.starts(0.1, external_scan_unavailable=True)
