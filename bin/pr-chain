@@ -7310,12 +7310,13 @@ def held_label(info):
     return "label " + ", ".join(sorted(names)) if names else None
 
 
-def comment_after_approval(pr, info, st):
+def comment_after_approval(pr, st):
     """True when a trusted comment since the gate asks for changes (#922). The three comment reads are repeated only after
-    the pull request changed: the last quiet `updatedAt` is kept beside its STATE. A read failure raises."""
+    the pull request changed: a fresh `updatedAt` is checked against the last quiet value beside its STATE. A read failure raises."""
     seen = state_path(pr).with_name("comments.quiet")
-    mark = f"{st['gate_at']} {info.get('updatedAt')}"
-    if info.get("updatedAt") and seen.is_file() and seen.read_text() == mark:
+    updated_at = gh_client().pr(pr, max_age=0).get("updatedAt")
+    mark = f"{st['gate_at']} {updated_at}"
+    if updated_at and seen.is_file() and seen.read_text() == mark:
         return False
     if human_signal(pr, st)[0] == "feedback":
         return True
@@ -7336,7 +7337,7 @@ def approval_withdrawn(info, st=None):
         return f"the {HUMAN_LABEL} label was removed"
     if why := {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or ""):
         return why
-    if (st or {}).get("gate_at") and comment_after_approval(info["number"], info, st):
+    if (st or {}).get("gate_at") and comment_after_approval(info["number"], st):
         return "a comment after the approval asks for changes"
     return None
 
