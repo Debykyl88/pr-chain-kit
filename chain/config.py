@@ -281,7 +281,7 @@ class Cfg:
         self.ui_paths_re = ui.get("paths_regex", r"(\.tsx$|\.css$|\.html$)")
         self.ui_proof_re = ui.get("proof_regex", r"frontend/tests/.+\.mjs$")
         self.ui_frontend_dir = ui.get("frontend_dir", "")
-        build_dirs = ui.get("build_dirs", [f"{self.ui_frontend_dir}/dist"] if self.ui_frontend_dir else [])
+        build_dirs = ui.get("build_dirs", [f"{self.ui_frontend_dir}/dist" if self.ui_frontend_dir else "dist"])
         if not isinstance(build_dirs, list) or not all(
                 isinstance(name, str) and Path(name).parts and not Path(name).is_absolute()
                 and not {"..", ".git"} & set(Path(name).parts) for name in build_dirs):
