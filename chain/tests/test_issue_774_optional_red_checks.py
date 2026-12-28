@@ -111,6 +111,16 @@ class OptionalCheckReview(unittest.TestCase):
         self.assertNotIn(PRIVATE_ADDRESS, brief)
         self.assertEqual(len(self.log_calls), 1)
 
+    def test_review_brief_redacts_unconfigured_temp_runner_paths(self):
+        private_path = "/tmp/self-hosted-runner-7/private/build/output.log"
+        self.log = "".join((
+            "screenshot-proof\tCapture screenshot\t2026-12-23T22:15:15.0Z FAIL tests/capture.py\n",
+            f"screenshot-proof\tCapture screenshot\t2026-12-23T22:15:16.0Z failed writing {private_path}\n",
+            "screenshot-proof\tCapture screenshot\t2026-12-23T22:15:18.0Z ##[error]Process completed with exit code 1.\n",
+        ))
+        _result, briefs = self.review_brief()
+        self.assertNotIn(private_path, briefs[0])
+
     def test_running_optional_check_is_named_without_waiting_for_a_log(self):
         self.rollup[1].update(status="IN_PROGRESS", conclusion=None)
         _result, briefs = self.review_brief()
