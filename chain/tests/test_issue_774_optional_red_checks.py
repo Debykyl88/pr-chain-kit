@@ -83,8 +83,11 @@ class OptionalCheckReview(unittest.TestCase):
 
     def review_brief(self, response=None):
         seen = {"briefs": []}
-        default = (f"PASS\nhead {HEAD}\nAccepts: complete\nOptional check decisions:\n"
-                   f"- `{OPTIONAL}` — caused by this pull request: it covers the changed screenshot script.\nFindings:\nnone\n")
+        default = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` red failure - met by bin/pr-chain:1 - proven by this test\n"
+                   f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed screenshot script.\n"
+                   f"Commands:\n- focused review\nNot read: none\n"
+                   f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed screenshot script - focused review\n"
+                   "Follow-up: none\n")
         responses = iter(response or [default])
 
         def run_agent(_role, _model, brief_path, _cwd, outdir, _pr):
@@ -99,7 +102,7 @@ class OptionalCheckReview(unittest.TestCase):
     def test_review_brief_names_failed_step_and_sanitizes_log_tail(self):
         result, briefs = self.review_brief()
         brief = briefs[0]
-        self.assertEqual(result[0], "PASS")
+        self.assertEqual(result[0], "FAIL")
         self.assertTrue("Non-required checks" in brief, "CI evidence omitted red optional checks")
         self.assertIn(OPTIONAL, brief)
         self.assertIn("Capture screenshot", brief)
@@ -123,11 +126,32 @@ class OptionalCheckReview(unittest.TestCase):
 
     def test_verdict_omitting_red_check_is_sent_back_once(self):
         first = f"PASS\nhead {HEAD}\nAccepts: complete\nFindings:\nnone\n"
-        second = (f"PASS\nhead {HEAD}\nAccepts: complete\nNon-required checks:\n"
-                  f"- `{OPTIONAL}` — caused by this PR: it covers the changed screenshot script.\nFindings:\nnone\n")
+        second = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - met by bin/pr-chain:1 - proven by this test\n"
+                  f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed screenshot script.\n"
+                  f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed screenshot script - focused review\n")
         _result, briefs = self.review_brief([first, second])
         self.assertEqual(len(briefs), 2)
         self.assertIn("complete", briefs[1].casefold())
+
+    def test_pr_caused_issue_named_check_without_finding_is_retried(self):
+        first = (f"PASS\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - proven by test\n"
+                 f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                 "Findings:\nnone\n")
+        second = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - met by bin/pr-chain:1 - proven by this test\n"
+                  f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                  f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed script - focused review\n")
+        _result, briefs = self.review_brief([first, second])
+        self.assertEqual(len(briefs), 2)
+
+    def test_issue_acceptance_for_red_check_is_required_and_retried(self):
+        first = (f"FAIL\nhead {HEAD}\nAccepts: NOT MET\nOptional check decisions:\n"
+                 f"- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                 f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed script - focused review\n")
+        second = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - met by bin/pr-chain:1 - proven by this test\n"
+                  f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                  f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed script - focused review\n")
+        _result, briefs = self.review_brief([first, second])
+        self.assertEqual(len(briefs), 2)
 
     def test_review_prompt_requires_a_decision_for_each_red_check(self):
         prompt = (ROOT / "chain/prompts/review.md").read_text()
