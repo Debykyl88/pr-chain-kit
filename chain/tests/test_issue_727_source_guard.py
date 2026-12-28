@@ -229,8 +229,15 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((4, "timeout=45"), found)
 
     def test_timeout_alias_assigned_to_an_unrelated_name_is_reported(self):
-        source = "import asyncio\nbudget = 30\nasyncio.wait_for(fetch(), budget)\n"
-        self.assertIn((3, "timeout=30"), scan(source))
+        source = (
+            "import asyncio\n"
+            "async def run():\n"
+            "    budget = 30\n"
+            "    await asyncio.wait_for(fetch(), budget)\n"
+        )
+        self.assertIn((4, "wait_for=30"), scan(source))
+        keyword_source = "budget = 30\nhttpx.get(url, timeout=budget)\n"
+        self.assertIn((2, "timeout=30"), scan(keyword_source))
 
     def test_numeric_tuning_expression_factors_are_reported(self):
         source = "timeout = 30 * TUNING_UNIT\nrun(timeout=45 * TUNING_UNIT)\n"
