@@ -1,6 +1,7 @@
 """#910: with all places taken, a free thread takes a finished pull request that has a place before one that was refused."""
 import fixture_config  # noqa: F401,I001
 
+import json
 import sys
 import tempfile
 import unittest
@@ -129,6 +130,37 @@ class PlaceFirst(unittest.TestCase):
                     _read_candidate_claim=lambda *_args: ("ready", REFUSED, None),
                     _parked_pr_with_finished_checks=lambda *_args, _parked=parked: _parked):
                 self.assertEqual(shared_steps._choose(self.ctx)["number"], expected)
+
+    def test_a_refused_pr_found_by_the_check_scan_does_not_hide_one_with_a_place(self):
+        heads = {81: "a" * 40, 82: "b" * 40}
+        saved = {
+            number: {"status": "WAITING-CI", "ci_wait": "review", "head": head}
+            for number, head in heads.items()
+        }
+        rows = [{"number": number, "headRefOid": head} for number, head in heads.items()]
+        claims = {81: REFUSED, 82: PARKED}
+        self.ctx.pc.DRY = False
+        self.ctx.pc.resume_worker_limit = lambda: 2
+        self.ctx.pc.exclusion = lambda *_args: None
+        self.ctx.pc.state_path = lambda number: SimpleNamespace(
+            exists=lambda: True,
+            read_text=lambda: json.dumps(saved[number]),
+        )
+        self.ctx.pc.leave_settled_to_a_thread = lambda number, _state: saved[number].update(
+            ci_settled=heads[number]
+        )
+
+        with mock.patch.multiple(
+            shared_steps,
+            _read_candidate_claim=lambda _ctx, _kind, number: ("ready", claims[number], None),
+            _rank_open_prs=lambda _ctx, ranked, _issues, _order: None,
+            _pr_is_candidate=lambda _ctx, _row: True,
+        ):
+            selected = shared_steps._parked_pr_with_finished_checks(
+                self.ctx, rows, set(), {}, []
+            )
+
+        self.assertEqual(selected["number"], 82)
 
     def test_selection_logs_a_non_object_local_save(self):
         saved = SimpleNamespace(exists=lambda: True, read_text=lambda: "[]")
