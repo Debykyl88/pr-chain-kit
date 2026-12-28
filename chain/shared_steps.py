@@ -1619,10 +1619,11 @@ def _parked_pr_with_finished_checks(ctx, rows, settled, issues, order):
     _rank_open_prs(ctx, ranked, issues, order)
     for row in ranked:
         pc.leave_settled_to_a_thread(row["number"], parked[row["number"]][1])
-        if _checks_finished_here(ctx, row) and _pr_is_candidate(ctx, row) and _first_available(
-            ctx, "pr", [row], preferred_numbers={row["number"]}
-        ):
-            return row
+        if _checks_finished_here(ctx, row) and _pr_is_candidate(ctx, row):
+            ctx.shared.refused_pr_number = None
+            selected = _first_available(ctx, "pr", [row], preferred_numbers={row["number"]})
+            if selected and ctx.shared.refused_pr_number != row["number"]:
+                return row
     return None
 
 
