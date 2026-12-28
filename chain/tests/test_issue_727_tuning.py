@@ -449,7 +449,7 @@ fixed("chain/controlled_agent.py", POLL, "run(interval)=0.1", "run_registered(in
 fixed("chain/dependencies.py", FORMAT, "_MAX_VERSION_COMPONENT_DIGITS=4300", "maxsplit=1")
 fixed("chain/dependencies.py", "how many package names a message shows", "compare=3")
 fixed("chain/egress_proxy.py", PROXY, "TLS_RECORD_LIMIT=16384", "CLIENT_HELLO_TIMEOUT=10", "default=3128",
-      "compare=1000", "limit=1000", "settimeout=10", "settimeout=30", "blocked_log_count=1001")
+      "compare=1000", "limit=1000", "settimeout=10", "settimeout=30", "timeout=60", "blocked_log_count=1001")
 fixed("chain/github.py", FORMAT, "EX_LIMITED=75", "max_pages=30")
 fixed("chain/github.py", ALL_PAGES, "issue_dependency_counts(max_pages)=1000", "compare=1000")
 fixed("chain/github.py", PAGES, "prs(max_pages)=10", "issues(max_pages)=10")
