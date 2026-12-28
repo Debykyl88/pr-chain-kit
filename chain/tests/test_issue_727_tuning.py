@@ -1,6 +1,5 @@
 """#727: every count, cap, wait time and time limit is a named [tuning] setting, declared once in chain/config.py."""
 import ast
-from collections import Counter
 import importlib
 import importlib.machinery
 import importlib.util
@@ -12,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -261,7 +261,7 @@ def scan(source):
             args = definition.args.posonlyargs + definition.args.args
             local_parameters[definition.name] = tuple(argument.arg for argument in args)
 
-    modules, symbols = {}, {}
+    modules, symbols, aliases = {}, {}, {}
     for statement in ast.walk(tree):
         if isinstance(statement, ast.Import):
             for imported in statement.names:
@@ -280,11 +280,26 @@ def scan(source):
 
     def qualified_name(node):
         if isinstance(node, ast.Name):
-            return symbols.get(node.id, modules.get(node.id))
+            return symbols.get(node.id, modules.get(node.id, aliases.get(node.id)))
         if isinstance(node, ast.Attribute):
             base = qualified_name(node.value)
             return f"{base}.{node.attr}" if base else None
         return None
+
+    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    for _ in range(len(assignments) + 1):
+        changed = False
+        for assignment in assignments:
+            qualified = qualified_name(assignment.value)
+            if not qualified:
+                continue
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and aliases.get(target.id) != qualified:
+                    aliases[target.id] = qualified
+                    changed = True
+        if not changed:
+            break
 
     def project_parameters(qualified):
         parts = qualified.split(".")
@@ -352,7 +367,8 @@ def scan(source):
                 hit(node, "deadline addend", addend)
         if isinstance(node, ast.Call):
             fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-            positional_cap_call = bool(POSITIONAL_CAP_CALL.search(fn))
+            callee = qualified_name(node.func) or fn
+            positional_cap_call = bool(POSITIONAL_CAP_CALL.search(callee))
             text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
                          and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
             for kw in node.keywords:
