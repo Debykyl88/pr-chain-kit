@@ -904,13 +904,17 @@ def last_agent_runs():
         except ValueError:
             continue
         if (
-            isinstance(row, dict)
-            and row.get("stage") == "agent"
-            and type(row.get("pr")) is int
-            and isinstance(row.get("ts"), str)
-            and row["ts"]
+            not isinstance(row, dict)
+            or row.get("stage") != "agent"
+            or type(row.get("pr")) is not int
+            or not isinstance(row.get("ts"), str)
         ):
-            last[row["pr"]] = max(last.get(row["pr"], ""), row["ts"])
+            continue
+        try:
+            time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            continue
+        last[row["pr"]] = max(last.get(row["pr"], ""), row["ts"])
     return last
 
 
