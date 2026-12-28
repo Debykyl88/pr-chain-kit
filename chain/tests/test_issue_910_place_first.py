@@ -54,6 +54,22 @@ class PlaceFirst(unittest.TestCase):
         self.assertEqual(self.pick({80: None, 81: REFUSED, 82: None}, {81}), 81)
         self.assertEqual(self.read, [80, 81])  # after a refused one, only finished ones are worth a look
 
+    def test_an_unreadable_approval_save_path_is_logged_without_crashing_selection(self):
+        self.ctx.pc.HUMAN_LABEL = "human-approved"
+
+        class DeniedPath:
+            def exists(self):
+                raise PermissionError("permission denied")
+
+        self.ctx.pc.state_path = lambda _number: DeniedPath()
+        row = {"number": 81, "labels": [{"name": "human-approved"}]}
+        with mock.patch.object(shared_steps, "_read_candidate_claim", return_value=("ready", REFUSED, None)):
+            selected = shared_steps._first_available(self.ctx, "pr", [row], preferred_numbers={81})
+
+        self.assertEqual(selected, row)
+        self.assertEqual(len(self.logs), 1, self.logs)
+        self.assertIn("permission denied", self.logs[0])
+
     def test_a_known_settled_head_does_not_poll_checks_again(self):
         head = "a" * 40
         saved = SimpleNamespace(
