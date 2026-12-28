@@ -1026,9 +1026,10 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
 
     for name, status, ago, age, state in (
             ("running past the wait", "IN_PROGRESS", limit, limit + 5, "OPEN"),
+            ("started late but within its run limit", "IN_PROGRESS", 1, most + 5, "OPEN"),
             ("a job finished just now", "COMPLETED", 1, limit + 5, "OPEN"),
             ("queued, never started", "QUEUED", limit + 5, limit + 5, "CLOSED"),
-            ("running past the most", "IN_PROGRESS", limit, most + 5, "CLOSED")):
+            ("running past the most", "IN_PROGRESS", most + 5, most + 5, "CLOSED")):
         w = World(); w.pr(1, {"f1.py": "1\n"})
         pc.batch_step(ARGS)
         rollup = checks(status, ago)
