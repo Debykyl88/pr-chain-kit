@@ -3265,7 +3265,7 @@ def ci_public_text(value):
 
 def ci_check_log(check):
     """One bounded Actions log read for a red check, reduced to its failed step and final useful lines."""
-    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or "")
+    match = re.search(r"/runs/(\d+)(?:/job/(\d+))?", check.get("detailsUrl") or check.get("targetUrl") or "")
     if DRY or not match:
         return "unavailable", []
     args = ["gh", "run", "view", match.group(1), "-R", REPO]
