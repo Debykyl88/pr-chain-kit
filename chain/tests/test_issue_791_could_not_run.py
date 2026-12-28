@@ -75,6 +75,11 @@ class CouldNotRun(unittest.TestCase):
         report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
         self.assertEqual(self.build(report)[1], [])
 
+    def test_commit_metadata_without_an_attempt_does_not_close(self):
+        report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
+                  "\n\nBLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
     def test_negative_result_after_a_real_attempt_still_counts(self):
         report = "## Checks run\nNo failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
         self.assertEqual(len(self.build(report)[1]), 1)
