@@ -16,7 +16,7 @@ os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("issue1036_chain", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
-import shared_steps  # noqa: E402
+shared_steps = importlib.import_module("shared_steps")
 
 ORDER = ["priority/p0", "priority/p1"]
 
