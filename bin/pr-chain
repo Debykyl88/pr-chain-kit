@@ -2391,6 +2391,15 @@ def _run_shared_agent(role, model, brief, cwd, outdir, pr, home, profile, env, p
         ledger(stage="agent", pr=pr, role=role, model=model, dir=str(outdir), **result)
         if role == "ui" and host_runner:
             result["_ui_writable_paths"] = ui_writable_paths
+            verdict_path = outdir / "ui-verdict.md"
+            result["_ui_sandbox_blocked"] = (
+                verdict_path.is_file()
+                and shot_blocked_by_sandbox(
+                    verdict_path.read_text(encoding="utf-8", errors="replace"),
+                    sandbox.workspace_root,
+                    ui_writable_paths,
+                )
+            )
         return result
     except WorkerIsolationError as exc:
         return _shared_agent_failure(role, model, pr, outdir, profile,
@@ -5468,22 +5477,22 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
     findings = [line for line in findings.splitlines() if line.startswith("- P")]
     if len(findings) != 1 or "THE shot - cannot be produced" not in findings[0]:
         return False
+    worktree_path = Path(worktree) if worktree is not None else None
+    if worktree_path is None or not worktree_path.is_dir():
+        return False
     if provided_paths is None:
         provided_paths = [Path(name).as_posix() for name in CFG.ui_build_dirs]
         frontend_dir = getattr(CFG, "ui_frontend_dir", "")
         if frontend_dir:
             provided_paths.extend(((Path(frontend_dir) / "node_modules/.vite-temp").as_posix(),
                                    (Path(frontend_dir) / "node_modules/.vite").as_posix()))
-        if worktree is not None and Path(worktree).is_dir():
-            root = Path(worktree).resolve()
-            opened = {Path(path).resolve() for path in ui_build_folders("ui", root)}
-            provided_paths = [name for name in provided_paths if (root / name).resolve() in opened]
-            provided_paths.extend(str(path) for path in opened)
+        root = worktree_path.resolve()
+        opened = {Path(path).resolve() for path in ui_build_folders("ui", root)}
+        provided_paths = [name for name in provided_paths if (root / name).resolve() in opened]
+        provided_paths.extend(str(path) for path in opened)
     if not provided_paths:
         return False
-    worktree_path = Path(worktree) if worktree is not None else None
-    worktree_exists = worktree_path is not None and worktree_path.is_dir()
-    worktree_roots = {worktree_path, worktree_path.resolve()} if worktree_path is not None else set()
+    worktree_roots = {worktree_path, worktree_path.resolve()}
     provided, relative_names, absolute_roots = [], [], []
     for name in provided_paths:
         path = Path(name)
@@ -5494,19 +5503,13 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
         relative_names.append(path)
         escaped = re.escape(path.as_posix())
         provided.append(rf"(?<![\w./-])(?:\./)?{escaped}(?![\w.-])")
-        provided.append(rf"(?<![\w./-])(?:\.\.\.|\u2026)/{escaped}(?![\w.-])")
         for root in worktree_roots:
             opened = root / path
             absolute_roots.append(opened)
             absolute = re.escape(opened.as_posix())
             provided.append(rf"(?<![\w.-]){absolute}(?![\w.-])")
-    # Reviewers shorten a path to `.../frontend/dist`. After the dots, two or more last parts of a provided folder are enough.
-    provided += [rf"(?<![\w./-])(?:\.\.\.|\u2026)/{re.escape('/'.join(parts[i:]))}(?![\w.-])"
-                 for name in relative_names for parts in (name.parts,) for i in range(1, len(parts) - 1)]
     if not re.search(rf"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*\b(?:mkdir|open)\b[^`]*?(?:{'|'.join(provided)})", findings[0]):
         return False
-    if not worktree_exists:
-        return True
     target_match = re.search(
         r"\b(?:EROFS|ENOENT|EACCES|EPERM)\b[^`]*?\b(?:mkdir|open)\s+(?:['\"`]([^'\"`]+)['\"`]|([^\s,;)]+))",
         findings[0],
@@ -5527,18 +5530,11 @@ def shot_blocked_by_sandbox(text, worktree=None, provided_paths=None):
         while target.startswith("./"):
             target = target[2:]
         parts = Path(target).parts
-        root = Path(worktree).resolve()
+        root = worktree_path.resolve()
         for name in relative_names:
             name_parts = name.parts
             if parts[:len(name_parts)] == name_parts:
                 candidates.append((root.joinpath(*parts), root.joinpath(*name_parts)))
-            if target.startswith((".../", "\u2026/")):
-                shortened = Path(target[4:] if target.startswith(".../") else target[2:]).parts
-                for count in range(2, len(name_parts) + 1):
-                    suffix = name_parts[-count:]
-                    if shortened[:count] == suffix:
-                        candidates.append((root.joinpath(*name_parts, *shortened[count:]),
-                                           root.joinpath(*name_parts)))
     if not candidates:
         return False
     for candidate, opened in candidates:
@@ -5597,6 +5593,7 @@ def ui_review(pr, rnd, head, a, extra=None):
                why="UI review worktree is dirty or not at the pinned head")
         return None, vp, head
     reviewer_ran, dirty_after_agent, readonly_violation = False, False, False
+    ui_sandbox_blocked = False
     screenshot_failure = None
     try:
         (d / "pr.md").write_text(public_pr_body(info))
@@ -5629,7 +5626,8 @@ def ui_review(pr, rnd, head, a, extra=None):
             focus = f"## This PR, specifically\n- {info.get('title', '')} (the script could not build the details: {str(e)[:80]})"
         brief.write_text(brief.read_text().replace("<!--PR_FOCUS-->", focus))
         res = run_agent("ui", a.ui_model, brief, d, d, pr)
-        ui_writable_paths = res.pop("_ui_writable_paths", ())
+        ui_sandbox_blocked = bool(res.pop("_ui_sandbox_blocked", False))
+        res.pop("_ui_writable_paths", None)
         reviewer_ran = True
         problems = screenshot_problems(shots)
         if problems:
@@ -5652,7 +5650,8 @@ def ui_review(pr, rnd, head, a, extra=None):
                 )
                 brief.write_text(brief.read_text() + retry_note)
                 res = run_agent("ui", a.ui_model, brief, d, d, pr)
-                ui_writable_paths = res.pop("_ui_writable_paths", ())
+                ui_sandbox_blocked = bool(res.pop("_ui_sandbox_blocked", False))
+                res.pop("_ui_writable_paths", None)
                 current_names = {path.name for path in shots.glob("*.png")}
                 problems = {name: why for name, why in problems.items() if name not in current_names}
                 problems.update(screenshot_problems(shots))
@@ -5688,7 +5687,7 @@ def ui_review(pr, rnd, head, a, extra=None):
     verdict = parse_verdict(vp)
     text = vp.read_text() if vp.exists() else ""
     if (verdict is None and text.lstrip("`*# \n").upper().startswith("STACK-BROKEN")
-            or verdict == "FAIL" and shot_blocked_by_sandbox(text, wt, ui_writable_paths)):
+            or verdict == "FAIL" and ui_sandbox_blocked):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
         return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
     if dirty_after_agent and verdict is None:

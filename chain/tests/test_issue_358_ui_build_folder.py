@@ -67,10 +67,10 @@ class BuildFolder(unittest.TestCase):
         git(self.work, "add", "-A")
         git(self.work, "commit", "-qm", "frontend")
 
-    def stage(self, role, build_dirs=("web/dist",), frontend_dir=""):
+    def stage(self, role, build_dirs=("web/dist",), frontend_dir="", agent=AGENT):
         """Run a stage with its real sandbox and give back what its agent could write."""
         report = self.outdir / ("ui-verdict.md" if role == "ui" else "verdict.md")
-        script = AGENT.format(web=str(self.work.resolve() / "web"), report=str(report))
+        script = agent.format(web=str(self.work.resolve() / "web"), report=str(report))
         pc = self.pc
         with self.helper._patched_cli(script, runner_config={"type": "host"}, executable=sys.executable), \
              patch.object(pc, "CHECKOUT", self.work), patch.object(pc, "WT_ROOT", self.work.parent), \
@@ -94,6 +94,20 @@ class BuildFolder(unittest.TestCase):
         paths = self.last_result.get("_ui_writable_paths", ())
         self.assertIn("web/dist", paths)
         self.assertNotIn("web/src", paths)
+
+    def test_a_refused_source_link_is_checked_before_the_worker_copy_is_removed(self):
+        agent = """
+import pathlib
+web, report = pathlib.Path({web!r}), pathlib.Path({report!r})
+target = web / 'dist' / 'escape'
+target.parent.mkdir(parents=True, exist_ok=True)
+target.symlink_to('../src/app.tsx')
+report.write_text("FAIL\\nhead h0\\nFindings:\\n- P2 none: THE shot - cannot be produced "
+                  "(EROFS: read-only file system, open '" + str(target) + "') - proof failed\\n")
+"""
+        self.stage("ui", agent=agent)
+        self.assertIn("_ui_sandbox_blocked", self.last_result)
+        self.assertFalse(self.last_result["_ui_sandbox_blocked"])
 
     def test_a_link_in_the_build_folder_cannot_change_source(self):
         # The sandbox checks the file that a link leads to, not the folder that holds the link.
@@ -171,7 +185,7 @@ class BlockedShot(unittest.TestCase):
     """A shot that the sandbox made impossible is the chain's fault, not the pull request's."""
 
     REFUSED = ("- P2 none: THE shot - cannot be produced (PR browser proof: build failed at `ENOENT: no such file or "
-               "directory, mkdir .../web/frontend/dist`) - add a browser proof scenario")
+               "directory, mkdir 'web/frontend/dist'`) - add a browser proof scenario")
 
     @classmethod
     def setUpClass(cls):
@@ -180,17 +194,26 @@ class BlockedShot(unittest.TestCase):
 
     def blocked(self, findings):
         pc = entry.SharedWorkerEntryTest.pc
-        with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
-                                                       ui_frontend_dir="web/frontend")):
-            return pc.shot_blocked_by_sandbox("FAIL\nhead abc\nFindings:\n" + findings +
-                                              "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n",
-                                              Path("/work"))
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary) / "worktree"
+            build = work / "web/frontend/dist"
+            vite_temp, vite_cache = (work / "web/frontend/node_modules/.vite-temp",
+                                     work / "web/frontend/node_modules/.vite")
+            for folder in (build, vite_temp, vite_cache):
+                folder.mkdir(parents=True)
+            opened = ("web/frontend/dist", str(build), "web/frontend/node_modules/.vite-temp", str(vite_temp),
+                      "web/frontend/node_modules/.vite", str(vite_cache))
+            verdict = ("FAIL\nhead abc\nFindings:\n" + findings.replace("/work/", f"{work}/")
+                       + "\nEarlier findings: - P2 old\nFollow-up: none\nUI VERDICT: FAIL\n")
+            with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
+                                                           ui_frontend_dir="web/frontend")):
+                return pc.shot_blocked_by_sandbox(verdict, work, opened)
 
     def test_a_refused_write_is_recognized(self):
         self.assertTrue(self.blocked(self.REFUSED))
         self.assertTrue(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
-            "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
+                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'",
+            "EROFS: read-only file system, open 'web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
     def test_a_refusal_through_a_child_link_into_source_stays_a_finding(self):
         pc = entry.SharedWorkerEntryTest.pc
@@ -262,8 +285,8 @@ class BlockedShot(unittest.TestCase):
 
     def test_a_non_vite_package_write_stays_a_finding(self):
         finding = self.REFUSED.replace(
-            "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
-            "EROFS: read-only file system, open '/work/web/frontend/node_modules/kept/index.js'",
+            "ENOENT: no such file or directory, mkdir 'web/frontend/dist'",
+            "EROFS: read-only file system, open 'web/frontend/node_modules/kept/index.js'",
         )
         self.assertFalse(self.blocked(finding))
 
@@ -272,17 +295,17 @@ class BlockedShot(unittest.TestCase):
                       "EROFS: read-only file system, open '/work/web/frontend/tests/out.png'",
                       "ENOENT: no such file or directory, mkdir '/work/web/frontend/distance'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
+                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'", wrong)), wrong)
 
     def test_a_matching_basename_in_an_unrelated_folder_goes_to_the_fixer(self):
         for wrong in ("EROFS: read-only file system, open 'docs/dist/proof.png'",
                       "EROFS: read-only file system, open 'docs/node_modules/.vite-temp/vite.config.ts'"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                "ENOENT: no such file or directory, mkdir .../web/frontend/dist", wrong)), wrong)
+                "ENOENT: no such file or directory, mkdir 'web/frontend/dist'", wrong)), wrong)
 
     def test_a_full_build_path_under_an_unrelated_parent_goes_to_the_fixer(self):
         wrong = self.REFUSED.replace(
-            "mkdir .../web/frontend/dist", "mkdir '/repo/docs/web/frontend/dist/assets'")
+            "mkdir 'web/frontend/dist'", "mkdir '/repo/docs/web/frontend/dist/assets'")
         self.assertFalse(self.blocked(wrong))
 
     def test_a_prefixed_build_path_does_not_turn_ui_fail_into_stack_down(self):
@@ -330,15 +353,12 @@ class BlockedShot(unittest.TestCase):
                 result = pc.ui_review(7, 1, "h0", SimpleNamespace(ui_model="fixture", no_post=True))
         self.assertEqual(result[0], "FAIL")
 
-    def test_a_path_that_the_reviewer_shortened_is_recognized(self):
-        full = "ENOENT: no such file or directory, mkdir .../web/frontend/dist"
+    def test_a_path_that_the_reviewer_shortened_is_not_assumed_to_be_opened(self):
+        full = "ENOENT: no such file or directory, mkdir 'web/frontend/dist'"
         for short in ("mkdir .../frontend/dist", "mkdir '\u2026/frontend/dist/assets'",
                       "open '.../frontend/node_modules/.vite-temp/vite.config.ts'"):
-            self.assertTrue(self.blocked(self.REFUSED.replace(
-                full, f"ENOENT: no such file or directory, {short}")), short)
-        for wrong in ("mkdir .../docs/dist", "mkdir .../dist", "mkdir .../frontend/distance", "mkdir .../docs/frontend/dist"):
             self.assertFalse(self.blocked(self.REFUSED.replace(
-                full, f"ENOENT: no such file or directory, {wrong}")), wrong)
+                full, f"ENOENT: no such file or directory, {short}")), short)
 
     def test_a_missing_scenario_stays_a_finding(self):
         self.assertFalse(self.blocked("- P2 none: THE shot - cannot be produced (no changed tests/*.mjs file) - add a browser proof"))
