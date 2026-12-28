@@ -154,6 +154,35 @@ def test_a_timeout_under_the_load_limit_does_not_hide_a_screenshot_only_fail(tmp
     assert verdict == "FAIL", f"a timeout below the configured load limit was downgraded: {verdict}"
 
 
+def test_completed_blank_capture_plus_hot_timeout_is_not_timeout_only(tmp_path):
+    chain = load_chain(tmp_path)
+    attempts = [{
+        "status": "timeout", "operation": "reload", "load_per_core": 4.25, "screenshots_completed": 1,
+    }]
+    configure_review(
+        chain,
+        tmp_path,
+        "FAIL\nSummary: the shot could not be produced because page.goto timed out\n",
+        attempts,
+    )
+    original = chain.run_agent
+
+    def run_agent(*args, **kwargs):
+        result = original(*args, **kwargs)
+        outdir = args[4] if len(args) > 4 else kwargs["outdir"]
+        shots = Path(outdir) / "shots"
+        (shots / "blank-route-desktop-dark.png").write_bytes(b"blank image")
+        return result
+
+    chain.run_agent = run_agent
+    chain.screenshot_problems = lambda _shots: {"blank-route-desktop-dark.png": "blank screenshot"}
+    chain.one_minute_load_per_core = lambda: 1.0
+
+    verdict, _path, _head = chain.ui_review(7, 1, HEAD, types.SimpleNamespace(ui_model="vision", no_post=True))
+
+    assert verdict == "NO-VERDICT", f"a completed blank capture plus a later timeout was downgraded to {verdict}"
+
+
 def test_busy_ui_no_verdict_does_not_consume_the_retry_count(tmp_path):
     chain = load_chain(tmp_path)
     state_path = chain.state_path(7)

@@ -131,6 +131,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(retries["unchecked"]) == 6 and not retries["blank"], retries
 
 original_goto = Page.goto
+original_reload = Page.reload
+
+
+def timed_out_reload(*_args, **_kwargs):
+    raise PlaywrightTimeout("page.reload timed out")
+
+
+Page.reload = timed_out_reload
+quality.screenshot_color_count = lambda _path: 1
+fake_browser.pages.clear()
+with tempfile.TemporaryDirectory() as mixed_tmp:
+    sys.argv = ["ui_shoot.py", "--url", "https://example.test", "--out", mixed_tmp]
+    try:
+        runpy.run_path(str(Path(__file__).parents[1] / "ui_shoot.py"))
+    except PlaywrightTimeout:
+        pass
+    else:
+        raise AssertionError("a timed-out retry must still fail the screenshot command")
+    reports = list(Path(mixed_tmp).glob("screenshot-attempt-*.json"))
+    assert len(reports) == 1, f"the mixed screenshot run was not recorded: {reports}"
+    attempt = json.loads(reports[0].read_text())
+    assert attempt["status"] == "timeout" and attempt["operation"] == "reload", attempt
+    assert attempt.get("screenshots_completed") == 1, attempt
+Page.reload = original_reload
 
 
 def timed_out_goto(*_args, **_kwargs):
