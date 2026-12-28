@@ -401,17 +401,14 @@ def _legacy_worker_active(folder: Path) -> bool:
 
 
 def _worker_container_mounts():
-    """Return Docker container IDs and bind-mount sources when the local CLI answers.
-
-    One call for all containers: an `inspect` for each would add its own time limit, and it hangs on a stuck container.
-    """
+    """Return Docker container IDs and bind-mount sources when the local CLI answers."""
     runtime = shutil.which("docker")
     if runtime is None:
         return None
     env = _docker_runtime_environment(runtime)
     try:
         listed = subprocess.run(
-            [runtime, "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Mounts}}"], env=env, stdin=subprocess.DEVNULL,
+            [runtime, "ps", "-aq"], env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False,
             encoding="utf-8", errors="replace",
         )
@@ -423,13 +420,35 @@ def _worker_container_mounts():
     # Docker Desktop shows /Users/x as /host_mnt/Users/x. Where that folder really exists, the name is a real path.
     desktop = "" if os.path.isdir("/host_mnt") else "/host_mnt"
     containers = []
-    for line in listed.stdout.splitlines():
-        container_id, _, mounts = line.partition("\t")
-        # A bind mount shows its source path, a volume its name. ponytail: a comma in the temp folder's own path splits
-        # the source, and that container stays; `inspect` for such a line if it ever matters.
-        sources = [source.removeprefix(desktop) for source in mounts.split(",") if source.startswith("/")]
-        if container_id and sources:
-            containers.append((container_id, sources))
+    container_ids = [container_id.strip() for container_id in listed.stdout.splitlines() if container_id.strip()]
+    for start in range(0, len(container_ids), 128):
+        batch = container_ids[start:start + 128]
+        try:
+            inspected = subprocess.run(
+                [runtime, "inspect", "--format", "{{.Id}}\t{{json .Mounts}}", *batch],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, encoding="utf-8", errors="replace",
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if inspected.returncode:
+            return None
+
+        for line in inspected.stdout.splitlines():
+            container_id, separator, mounts_json = line.partition("\t")
+            if not container_id or not separator:
+                continue
+            try:
+                mounts = json.loads(mounts_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(mounts, list):
+                continue
+            sources = [mount["Source"].removeprefix(desktop) for mount in mounts
+                       if isinstance(mount, dict) and mount.get("Type") == "bind"
+                       and isinstance(mount.get("Source"), str)]
+            if sources:
+                containers.append((container_id, sources))
     return runtime, env, containers
 
 

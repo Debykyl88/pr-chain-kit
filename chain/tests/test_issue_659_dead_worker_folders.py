@@ -61,15 +61,13 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             "    log.write(args[0] + '\\n')\n"
             "if state.get('hang') is True or state.get('hang') == args[0]:\n"
             "    time.sleep(30)\n"
-            "elif args == ['ps', '-a', '--no-trunc', '--format', '{{.ID}}\\t{{.Mounts}}']:\n"
-            "    for key, container in state['containers'].items():\n"
-            "        names = [m.get('Name') or m.get('Source') or '' for m in container['mounts']]\n"
-            "        print(key + '\\t' + ','.join(names))\n"
             "elif args == ['ps', '-aq']:\n"
             "    print('\\n'.join(state['containers']))\n"
-            "elif len(args) == 4 and args[0] == 'inspect' and args[1] == '--format':\n"
-            "    container = state['containers'][args[3]]\n"
-            "    print(container.get('mounts_json') or json.dumps(container['mounts']))\n"
+            "elif len(args) >= 4 and args[:3] == ['inspect', '--format', '{{.Id}}\\t{{json .Mounts}}']:\n"
+            "    for key in args[3:]:\n"
+            "        container = state['containers'][key]\n"
+            "        mounts = container.get('mounts_json') or json.dumps(container['mounts'])\n"
+            "        print(key + '\\t' + mounts)\n"
             "elif len(args) == 3 and args[:2] == ['rm', '-f']:\n"
             "    container = state['containers'].pop(args[2], None)\n"
             "    if container is None:\n"
@@ -177,7 +175,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         worker = self.worker()
         self.addCleanup(worker.close)
         state = self.fake_docker_state()
-        state["hang"] = True
+        state["hang"] = "inspect"
         self.write_fake_docker_state(state)
         real_run = subprocess.run
         calls = []
@@ -197,12 +195,12 @@ class DeadWorkerFoldersTest(unittest.TestCase):
     def docker_calls(self):
         return (self.docker_state_path.parent / "calls").read_text(encoding="utf-8").split()
 
-    def test_scan_asks_docker_once_for_any_number_of_containers(self):
+    def test_scan_uses_one_batched_inspect_for_any_number_of_containers(self):
         self.install_fake_docker({
             f"other-{index}": {"mounts": [{"Type": "bind", "Source": f"/srv/{index}"}]} for index in range(6)
         })
         self.assertEqual(len(_worker_container_mounts()[2]), 6)
-        self.assertEqual(self.docker_calls(), ["ps"])
+        self.assertEqual(self.docker_calls(), ["ps", "inspect"])
 
     def test_docker_desktop_names_a_mount_with_its_own_prefix(self):
         self.install_fake_docker({})
@@ -217,7 +215,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         worker.close()
         self.assertEqual(set(self.fake_docker_state()["containers"]), {"other"})
 
-    def test_close_scans_docker_once_for_the_root_and_the_dependency_copy(self):
+    def test_close_batches_one_scan_for_the_root_and_the_dependency_copy(self):
         worker = self.worker()
         self.addCleanup(worker.close)
         private = self.tmp / "copies" / worker.root.name
@@ -232,6 +230,7 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         worker.close()
         self.assertEqual(set(self.fake_docker_state()["containers"]), {"other"})
         self.assertEqual(self.docker_calls().count("ps"), 1)
+        self.assertEqual(self.docker_calls().count("inspect"), 1)
         self.assertFalse(private.exists())
 
     def test_removal_without_an_answer_is_tried_once_and_again_at_the_next_sweep(self):
