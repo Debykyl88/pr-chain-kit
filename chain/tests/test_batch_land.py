@@ -1040,6 +1040,17 @@ with section("M3: a check that is still running is not a slow batch (#1001)"):
         check(f"M3 (#1001, {name}): batch is {state}, strikes only when closed",
               (w.prs[900]["state"], bool(st(1).get("batch_strikes"))), (state, state == "CLOSED"))
 
+    w = World()
+    w.pr(1, {"f1.py": "1\n"})
+    pc.batch_step(ARGS)
+    rollup = checks("QUEUED", limit + 5)
+    rollup.append({"name": "optional/deploy", "status": "IN_PROGRESS", "startedAt": stamp(5)})
+    w.prs[900]["rollup"] = rollup
+    age_batch(w, limit + 5)
+    pc.batch_step(ARGS)
+    check("M3 (#1001): optional running check does not hold queued required checks",
+          (w.prs[900]["state"], bool(st(1).get("batch_strikes"))), ("CLOSED", True))
+
 with section("M3: land() marks the batch land"):
     w = World(); w.pr(1, {"f1.py": "1\n"}); pc.land = ORIG["land"]
     pc.SHARED_BATCH_PUBLISHER = guard(w, [1])
