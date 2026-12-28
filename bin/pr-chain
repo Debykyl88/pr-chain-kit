@@ -4452,6 +4452,7 @@ NO_ATTEMPT = re.compile(
     r"\W*(?:(?:none|nothing|n/?a)\b.*"
     r"|.*\bcommits?\b.*"
     r"|.*\b(?:read(?:ing)?|search(?:ed|ing)?)\b.*\b(?:code|source)\b.*"
+    r"|.*\b(?:unavailable|not\s+available|not\s+installed|forbidden|prohibited|not\s+configured|permission\s+denied)\b.*"
     r"|no\s+(?:commands?|checks?|tests?|attempts?|steps?|reproductions?)\b.*"
     r"|not\s+(?:run|executed|attempted|tested|performed|possible|able)\b.*"
     r"|(?:could(?:\s+not|n't)|can(?:\s+not|not|n't)|unable\s+to)\s+"
