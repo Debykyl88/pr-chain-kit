@@ -1,0 +1,103 @@
+"""A quota writer blocks new command starts while admitted attempts finish (#810)."""
+import atexit
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event, get_ident
+
+import fixture_config
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+TMP = Path(tempfile.mkdtemp(prefix="limit-start-gate--prc"))
+atexit.register(shutil.rmtree, TMP, True)
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+os.environ["KIT_WORK"] = str(TMP / "work")
+loader = importlib.machinery.SourceFileLoader("prchain810startgate", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+pc.LIM["daily_token_cap"] = math.inf
+pc.DRY = False
+pc.PROVIDERS_FILE.write_text(json.dumps({}))
+commands = json.loads(pc.COMMANDS_FILE.read_text())
+commands["commands"] = {"solo": "fake-solo <brief.md>"}
+pc.COMMANDS_FILE.write_text(json.dumps(commands))
+
+
+def test_quota_writer_blocks_new_start_while_existing_attempt_finishes(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", work / "model-limits.json")
+    monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
+    monkeypatch.setattr(pc, "cap_stop", lambda *_args: None)
+    monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
+    monkeypatch.setattr(pc.config, "profile_for_stage", lambda _role: None)
+    monkeypatch.setattr(pc.config, "make_stage_home", lambda: tmp_path)
+    monkeypatch.setattr(pc.config, "remove_stage_home", lambda _home: None)
+
+    incumbent_started = Event()
+    release_incumbent = Event()
+    quota_writer_waiting = Event()
+    later_started = Event()
+    quota_thread = [None]
+
+    def attempt(_role, _model, _brief, _cwd, outdir, pr, *_args, **_kwargs):
+        if pr == "incumbent":
+            incumbent_started.set()
+            assert release_incumbent.wait(timeout=3)
+            return {"rc": 0}
+        if pr == "quota":
+            quota_thread[0] = get_ident()
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / "err.txt").write_text("You've hit your usage limit.\n")
+            return {"rc": 1}
+        later_started.set()
+        return {"rc": 0}
+
+    monkeypatch.setattr(pc, "_run_agent", attempt)
+    real_start_lock = pc.model_start_lock
+
+    @contextmanager
+    def watched_start_lock(model, *, exclusive=False):
+        with real_start_lock(model, exclusive=exclusive) as acquire_exclusive:
+            def watched_upgrade():
+                if get_ident() == quota_thread[0]:
+                    quota_writer_waiting.set()
+                acquire_exclusive()
+
+            yield watched_upgrade
+
+    monkeypatch.setattr(pc, "model_start_lock", watched_start_lock)
+    model = pc.resolve_cmd("cmd:solo")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        incumbent = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, work / "incumbent", "incumbent")
+        assert incumbent_started.wait(timeout=2)
+        quota = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, work / "quota", "quota")
+        assert quota_writer_waiting.wait(timeout=2)
+        later = pool.submit(pc.run_agent, "review", model, "brief", tmp_path, work / "later", "later")
+        started_during_pause_handoff = later_started.wait(timeout=0.5)
+        release_incumbent.set()
+        assert incumbent.result(timeout=3)["rc"] == 0
+        with pytest.raises(pc.ModelLimit):
+            quota.result(timeout=3)
+        if started_during_pause_handoff:
+            later.result(timeout=3)
+        else:
+            with pytest.raises(pc.ModelLimit):
+                later.result(timeout=3)
+
+    assert not started_during_pause_handoff, "a new stage started while the quota writer waited for an active run"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
