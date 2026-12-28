@@ -108,6 +108,24 @@ class CommentAfterApproval(unittest.TestCase):
                     route = pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
                 self.assertEqual((route, seeds), ("resume_seed_check", [True]))
 
+    def test_a_waited_landing_reuses_quiet_comments_until_updated_at_changes(self):
+        self.body = "approved"
+        saved = {**STATE, "status": "LAND-STOPPED"}
+        (self.work / "prs" / str(PR) / "STATE.json").write_text(json.dumps(saved))
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
+            external_context={}, shared=types.SimpleNamespace(
+                verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
+                restored_state={"saved_state": saved}))
+        with patch.object(pc, "prepare_shared_human_seed", lambda *_args: str(self.work / "seed"), create=True):
+            pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
+            pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
+            self.assertEqual(self.reads, 4)
+            self.info["updatedAt"] = "2026-01-01T13:00:00Z"
+            self.body = "please move the button"
+            self.assertEqual(pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {}), "resume_seed_check")
+        self.assertEqual(self.reads, 8)
+
 
 if __name__ == "__main__":
     unittest.main()
