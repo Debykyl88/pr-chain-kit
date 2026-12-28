@@ -78,7 +78,7 @@
   },
   "batch_ci_max_minutes": {
    "value": 360,
-   "what": "minutes after a batch PR opens when it is closed as slow even while a job still runs"
+   "what": "maximum minutes a job may run before its batch is closed as slow"
   },
   "max_steps": {
    "value": 400,

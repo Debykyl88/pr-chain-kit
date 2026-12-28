@@ -7112,13 +7112,16 @@ def batch_overdue(b, rollup):
     now, opened = time.time(), epoch(b["opened"])
     if now - opened <= limit * 60:
         return None, ""
-    if now - opened > most * 60:
-        return most, ""
-    running = sum(str(c.get("status") or "").upper() == "IN_PROGRESS" for c in rollup)
+    running = [c for c in rollup if str(c.get("status") or "").upper() == "IN_PROGRESS"]
     last = max([opened] + [epoch(c.get("completedAt")) for c in rollup])
-    if not running and now - last > limit * 60:
+    if running:
+        started = max([opened] + [epoch(c.get("startedAt")) for c in running])
+        if now - started > most * 60:
+            return most, ""
+        return None, f"; past {limit} min, kept open because {len(running)} job(s) run (active-job limit {most} min)"
+    if now - last > limit * 60:
         return limit, ""
-    return None, f"; past {limit} min, kept open because {running} job(s) run or one finished recently (at most {most} min)"
+    return None, f"; past {limit} min, kept open because one finished recently"
 
 
 def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
