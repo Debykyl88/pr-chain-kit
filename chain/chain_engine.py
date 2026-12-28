@@ -283,10 +283,14 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
         if uncount:
             ctx.counts[uncount] -= 1
         count = node.get("count")
-        limit_reached = False
         if count:
             ctx.counts[count] += 1
-            limit_reached = bool(node.get("limit") and ctx.counts[count] > limit_of(ctx, node["limit"]))
+            if node.get("limit") and ctx.counts[count] > limit_of(ctx, node["limit"]):
+                ctx.why = node.get("why", f"{count} reached its limit").format(count=ctx.counts[count], limit=limit_of(ctx, node["limit"]))
+                # Every saved workflow carries this claim as fixed text; it holds only when the last fixer pushed (#824).
+                ctx.why = ctx.why.replace(chain_steps.FIX_PUSHED, ctx.last_fix)
+                at = node["on_limit"]
+                continue
         if node.get("kind") == "agent" and pc.STOPFILE.exists():
             ctx.why, at = "STOP file", "STOPPED"
             continue
@@ -319,17 +323,6 @@ def _run_nodes(ctx, a, start, nodes, ends, activity):
             ctx.stage_failure_wait = waiting
             ctx.why = waiting.get("why") or f"stage {at} is waiting for its shared machine failure to clear"
             at = "STAGE-BROKEN"
-            continue
-        if limit_reached:
-            release_probe = getattr(pc, "stage_failure_release_probe", None)
-            if callable(release_probe):
-                release_probe(ctx)
-            ctx.why = node.get("why", f"{count} reached its limit").format(
-                count=ctx.counts[count], limit=limit_of(ctx, node["limit"])
-            )
-            # Every saved workflow carries this claim as fixed text; it holds only when the last fixer pushed (#824).
-            ctx.why = ctx.why.replace(chain_steps.FIX_PUSHED, ctx.last_fix)
-            at = node["on_limit"]
             continue
         activity.update(ctx.shared.owner, at)
         # chain_steps holds the workflow's handlers (claim, seed, fold_main, land, ...), so it is looked up first.

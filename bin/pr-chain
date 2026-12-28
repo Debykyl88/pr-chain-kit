@@ -987,8 +987,7 @@ def stage_failure_gate(ctx, node):
     ctx.stage_failure_stage = stage
     ctx.stage_failure_kind = kind
     ctx.stage_failure_run_id = run_id
-    ctx.stage_failure_probe_claimed = bool(breaker.get("gate_allowed"))
-    if ctx.stage_failure_probe_claimed:
+    if breaker.get("gate_allowed"):
         return None
     return {
         "key": key,
@@ -996,20 +995,6 @@ def stage_failure_gate(ctx, node):
         "reason": breaker.get("reason_display") or breaker.get("reason") or "machine failure",
         "why": f"{stage} is paused for a shared machine failure; one retry of {breaker.get('probe_item')} is due after the delay",
     }
-
-
-def stage_failure_release_probe(ctx):
-    if not getattr(ctx, "stage_failure_probe_claimed", False):
-        return
-    try:
-        stage_failures.release_probe(
-            WORK,
-            getattr(ctx, "stage_failure_key", ""),
-            getattr(ctx, "stage_failure_run_id", ""),
-        )
-    except (RuntimeError, OSError, ValueError) as exc:
-        log(f"stage failure probe lease could not be released: {str(exc)[:160]}")
-    ctx.stage_failure_probe_claimed = False
 
 
 def stage_failure_succeeded(ctx, stage, outcome, next_state=None):
