@@ -29,14 +29,15 @@ merge gate rejects.
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. List
    the siblings you could not prove under `Not done` in the report.
 4. Red-first:
-   a. Write the regression test at the level a user feels (the public function, the route, the rendered screen), not an
-      internal helper. Run it; it must fail for the reason the issue describes.
-   b. Commit the test alone: `git commit -m "test(<scope>): <what it proves> (#{{ISSUE}})" -- <test file>`.
-   c. Write the smallest fix that closes the whole defect. Run the test; it passes without being edited.
+   a. Write a user-level regression test; run it; it must fail for the reason the issue describes.
+   b. Commit only the test: `git commit -m "test(<scope>): <what it proves> (#{{ISSUE}})" -- <test file>`.
+   c. Make the smallest complete fix; rerun the unchanged test; it must pass.
    d. Commit the fix: `git commit -m "fix(<scope>): <what changed> (#{{ISSUE}})" -- <paths>`.
    No test can fail first (the defect is a weak test, or what it asserts holds today)? Build it; `## Checks run` says why.
-   For a weak test, break the code it covers: the old test passes, yours fails.
-   The script rejects a build without a test file. For UI-only work that is a vitest unit test or a browser proof scenario.
+   For a weak test, break the code it covers: the old test passes, yours fails; restore code; commit only the test in one commit;
+   the report and commit message name proof. For a value, text or default whose test passes already, record the test passing before
+   and after; commit the value change with the test; the report and commit message explain why it could not fail first. Never block.
+   A test file is required; UI-only work needs a vitest unit test or browser proof.
 5. Break your own work before a reviewer does. Run your fix against the cases that apply: empty or missing input, the same
    event twice, events out of order, two calls at once, a restart or reconnect in the middle, very long or non-ASCII input.
    Add a test for each one that mattered.
@@ -61,7 +62,7 @@ reader on GitHub: no local paths, no model names, no quotes of any person. It ha
 `## What changed` one line per file.
 `## How to see it` the exact steps or the exact proof command that makes the changed behavior visible, and the name of the
 screenshot it saves. The UI reviewer follows this section literally.
-`## Checks run` each command with its result line, with the failing line of the test before the fix, or why none can fail. Start with the test and fix commit ids.
+`## Checks run` each command with its result line, including the failing line of the test before the fix, or why none can fail. Include relevant commit ids.
 `## Not done` anything the issue asks for that this PR does not do, or `none`.
 
 Its LAST line is exactly `BUILT` (everything committed, tree clean) or `BLOCKED <one-line reason>`. Your last output line repeats it.

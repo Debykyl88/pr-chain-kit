@@ -46,9 +46,9 @@ only reran the PR's own tests (a defect ships). Both are avoided the same way: e
 6. Red-first for a bug fix: `git -C {{WT}} restore --source {{MAIN}} -- <changed non-test files>`, run the PR's new tests (they
    must fail, and fail for the reason the issue describes, not an import error), then `git -C {{WT}} restore --source {{HEAD}} -- .`
    and confirm `git -C {{WT}} status --short` is clean. Skip this for docs, CI or tooling PRs and say so.
-   When only tests change, break the code they cover: the old test passes, the new one fails.
-   Read each new test once as a skeptic: does it assert what the user sees, or only that some function was called? A test that
-   would still pass with the fix removed is a P2, unless the PR text says why no test can fail first and you proved it true.
+   Test-only PR: break covered code; old test passes, new one fails; restore code and record both results.
+   Value test passes before and after: run the exact test on base and head versions; verify requested value, record both outputs.
+   Missing proof is P2. Read tests skeptically: user behavior or a call? If one passes without its fix, P2 unless value proof holds.
 7. Check the repo rules in the field guide (changes/ fragment, no CHANGELOG edit in the PR's net change, no AI attribution in any commit, docs for a user-visible
    change, the PR body's `Fixes #N` and `## Fix brief`). Automated dependency-bot PRs follow the Dependency-update PR workflow section in this brief instead of requiring a linked issue or Fix brief. A PR text that is wrong about what the PR contains is a P2.
 
