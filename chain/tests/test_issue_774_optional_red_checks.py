@@ -180,6 +180,17 @@ class OptionalCheckReview(unittest.TestCase):
         _result, briefs = self.review_brief([first, second])
         self.assertEqual(len(briefs), 2)
 
+    def test_issue_acceptance_for_red_check_without_proof_is_retried(self):
+        first = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - met by bin/pr-chain:1\n"
+                 f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                 f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed script - focused review\n")
+        second = (f"FAIL\nhead {HEAD}\nAccepts:\n- `{OPTIONAL}` failure - met by bin/pr-chain:1 - proven by this test\n"
+                  f"Optional check decisions:\n- `{OPTIONAL}` — caused by this pull request: it covers the changed script.\n"
+                  f"Findings:\n- P1 bin/capture.py:1 - `{OPTIONAL}` failed - changed script - focused review\n")
+        _result, briefs = self.review_brief([first, second])
+        self.assertEqual(len(briefs), 2)
+        self.assertIn("incomplete verdict", briefs[1].casefold())
+
     def test_review_prompt_requires_a_decision_for_each_red_check(self):
         prompt = (ROOT / "chain/prompts/review.md").read_text()
         self.assertIn("caused by this pull request", prompt)
