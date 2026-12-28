@@ -228,6 +228,10 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((3, "timeout=30"), found)
         self.assertIn((4, "timeout=45"), found)
 
+    def test_timeout_alias_assigned_to_an_unrelated_name_is_reported(self):
+        source = "import asyncio\nbudget = 30\nasyncio.wait_for(fetch(), budget)\n"
+        self.assertIn((3, "timeout=30"), scan(source))
+
     def test_numeric_tuning_expression_factors_are_reported(self):
         source = "timeout = 30 * TUNING_UNIT\nrun(timeout=45 * TUNING_UNIT)\n"
         found = set(scan(source))
