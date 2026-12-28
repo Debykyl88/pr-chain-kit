@@ -3894,10 +3894,16 @@ def shared_resume_dispatch(ctx, args):
         return "new_pr"
     waited = status == "LAND-STOPPED" or status == "WAITING-CI" and state.get("ci_wait") != "review"
     if (status == "READY" or waited and state.get("gate_at")) and ctx.external_entry != "land":
+        feedback_payload = None
         try:
             if waited:  # it was approved once; the label may be gone since, as approval_withdrawn checks for a batch
-                unapproved = (ctx.pc.HUMAN_LABEL not in _label_names(info)
-                              or ctx.pc.human_signal(ctx.pr, state)[0] == "feedback")  # #922
+                if ctx.pc.HUMAN_LABEL not in _label_names(info):
+                    unapproved = True
+                else:
+                    signal = getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                    kind, payload = signal(ctx.pr, state)
+                    feedback_payload = payload if kind == "feedback" else None
+                    unapproved = kind == "feedback"  # #922
             else:
                 unapproved = _needs_a_person(ctx, info) and not (
                     state.get("gate_at") and ctx.pc.human_signal(ctx.pr, state)[0] == "approved")
@@ -3905,6 +3911,17 @@ def shared_resume_dispatch(ctx, args):
             ctx.why = f"cannot read whether #{ctx.pr} still needs an approval: {str(exc)[:160]}"
             return "unknown"
         if unapproved:
+            if feedback_payload is not None:
+                seed = (
+                    ctx.pc.prepare_shared_human_seed(ctx.pr, state, feedback_payload)
+                    if hasattr(ctx.pc, "prepare_shared_human_seed")
+                    else None
+                )
+                if seed is None:
+                    ctx.why = "human feedback was detected but no verified seed was prepared"
+                    return "unknown"
+                ctx.seed = Path(seed)
+                return "resume_seed_check"
             ctx.counts.clear()
             ctx.why = f"saved {status} without the approval this pull request needs; the run starts over at this head and asks for it"
             ctx.prev = {}

@@ -6149,11 +6149,20 @@ def shared_resume_all(a, workers=None):
             elif state.get("status") == "BATCH-READY" and CFG.land_mode != "batch":
                 info = pr_info(number)
                 if why := approval_withdrawn(info, state):
-                    note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
-                    # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
-                    # A dry run records nothing: die() writes the local state.
-                    seen = DRY or _local_needs_person_why(number) == note
-                    result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
+                    if why == "a comment after the approval asks for changes":
+                        note = f"trusted feedback after BATCH-READY: {why}; sending it through the human gate"
+                        if DRY:
+                            log(f"[dry] #{number} would send post-approval feedback to the fixer")
+                            result = "AWAIT-HUMAN"
+                        else:
+                            die(number, "AWAIT-HUMAN", note)
+                            result = run_chain(number, a, entry="resume", context=resume_context)
+                    else:
+                        note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                        # The shared claim stays BATCH-READY, so every pass sees the same withdrawal: record it once.
+                        # A dry run records nothing: die() writes the local state.
+                        seen = DRY or _local_needs_person_why(number) == note
+                        result = "NEEDS-PERSON" if seen else die(number, "NEEDS-PERSON", note)
                 elif number not in claimed_ready or branch_head(info) != state.get("gate_head"):
                     # No shared claim backs this save, or the claim approved another head. The local file may still say
                     # BATCH-READY at this head and the dispatch reads it, so the dispatch is told the saved approval does
@@ -7311,18 +7320,19 @@ def held_label(info):
 
 
 def comment_after_approval(pr, st):
-    """True when a trusted comment since the gate asks for changes (#922). The three comment reads are repeated only after
-    the pull request changed: a fresh `updatedAt` is checked against the last quiet value beside its STATE. A read failure raises."""
+    """A feedback signal since the gate, or (None, None) when none was found (#922). The comment reads are repeated only
+    after a fresh pull request `updatedAt` differs from the last quiet value beside its STATE. A read failure raises."""
     seen = state_path(pr).with_name("comments.quiet")
     updated_at = gh_client().pr(pr, max_age=0).get("updatedAt")
     mark = f"{st['gate_at']} {updated_at}"
     if updated_at and seen.is_file() and seen.read_text() == mark:
-        return False
-    if human_signal(pr, st)[0] == "feedback":
-        return True
+        return None, None
+    signal = human_signal(pr, st)
+    if signal[0] == "feedback":
+        return signal
     if not DRY and seen.parent.is_dir():
         seen.write_text(mark)
-    return False
+    return None, None
 
 
 def approval_withdrawn(info, st=None):
@@ -7337,7 +7347,7 @@ def approval_withdrawn(info, st=None):
         return f"the {HUMAN_LABEL} label was removed"
     if why := {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or ""):
         return why
-    if (st or {}).get("gate_at") and comment_after_approval(info["number"], st):
+    if (st or {}).get("gate_at") and comment_after_approval(info["number"], st)[0] == "feedback":
         return "a comment after the approval asks for changes"
     return None
 
@@ -7404,12 +7414,17 @@ def _batch_step_body(a, run_chains=True):
                 chains.append((n, None))
                 skip.add(n)
             elif (why := approval_withdrawn(info, ready[n])):  # a person decides; an open batch that holds it closes as changed
-                note = f"approval withdrawn after BATCH-READY: {why}; a person decides"
+                feedback = why == "a comment after the approval asks for changes"
+                status = "AWAIT-HUMAN" if feedback else "NEEDS-PERSON"
+                note = (f"trusted feedback after BATCH-READY: {why}; sending it through the human gate" if feedback
+                        else f"approval withdrawn after BATCH-READY: {why}; a person decides")
                 if DRY:
-                    log(f"[dry] #{n} would end NEEDS-PERSON: {note}")
+                    log(f"[dry] #{n} would end {status}: {note}")
                 else:
-                    rows.append((n, die(n, "NEEDS-PERSON", note)))
-                del ready[n]  # not planned; a batch member with no ready entry counts as changed (batch_open_step)
+                    rows.append((n, die(n, status, note)))
+                if feedback:
+                    chains.append((n, None))
+                ready[n] = {}  # not planned; no saved gate head makes an open batch count it as changed
                 skip.add(n)  # DRY writes nothing, so batch_ready() still lists it after the open batch closes
         if b.get("pending"):
             b = batch_recover(b)
