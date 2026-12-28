@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
+    _remove_worker_containers,
     _sweep_dead_workers,
     _worker_container_mounts,
     isolated_command,
@@ -228,6 +229,19 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         self.write_fake_docker_state(state)
         worker.close()
         self.assertEqual(set(self.fake_docker_state()["containers"]), {"other"})
+
+    def test_close_keeps_host_path_that_only_starts_with_desktop_prefix(self):
+        self.install_fake_docker({})
+        worker_root = Path("/host_mntfoo/pr-chain-worker-prefix")
+        self.write_fake_docker_state({"containers": {
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker_root / "workspace")}]},
+        }})
+
+        with patch("chain.shared_worker.os.path.isdir", return_value=False):
+            mounts = _worker_container_mounts()
+            _remove_worker_containers(worker_root, mounts)
+
+        self.assertEqual(self.fake_docker_state()["containers"], {})
 
     def test_close_batches_one_scan_for_the_root_and_the_dependency_copy(self):
         worker = self.worker()
