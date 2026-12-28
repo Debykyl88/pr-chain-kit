@@ -878,10 +878,15 @@ def capture_checkpoint(
         )
         working_index = temp / "working.index"
         shutil.copy2(staged_index, working_index)
+        # tracked_changed also names files that `git rm` took out of the index. Their removal is already in the copy,
+        # and one path that Git does not know would make `git add -u` refuse every other one (#895).
+        indexed = set(
+            _ls_names(root, "ls-files", "-z", env={"GIT_INDEX_FILE": str(staged_index)})
+        )
         include_tracked = [
             p
             for p in tracked_changed
-            if not _is_private_path(p) and not _excluded(p, exclusions)
+            if p in indexed and not _is_private_path(p) and not _excluded(p, exclusions)
         ]
         if include_tracked:
             _git(
@@ -894,8 +899,7 @@ def capture_checkpoint(
             )
         for rel in allowlisted:
             if (
-                rel in tracked_changed
-                or rel in _ls_tracked(root)
+                rel in indexed
                 or _is_private_path(rel)
                 or _excluded(rel, exclusions)
             ):
@@ -1680,6 +1684,10 @@ def _authority_has_checkpoint(
     return _snapshot_confirms(current, ref, snapshot)
 
 
+# Seconds a run waits for its next ownership heartbeat or its own in-flight comment before reconciliation.
+OWNERSHIP_WAIT = 60.0
+
+
 class WorkerSupervisor:
     """Run independent heartbeat/checkpoint timers while the worker remains live.
 
@@ -1739,9 +1747,17 @@ class WorkerSupervisor:
         return self._ownership_verified and not self._lost and not self._stop.is_set()
 
     def assert_owned(self) -> None:
-        """Gate a publish/work step on a successful, recent fenced heartbeat."""
-        if not self.ownership_verified:
-            raise OwnershipLost("shared ownership is not currently verified")
+        """Gate a publish/work step on a successful, recent fenced heartbeat.
+
+        One failed heartbeat call says nothing about the claim, so this waits for the next one (#797). A lost claim, a stopped
+        supervisor and one without a heartbeat thread are refused at once.
+        """
+        deadline = time.monotonic() + OWNERSHIP_WAIT
+        while not self.ownership_verified:
+            thread = self._thread
+            answer_comes = thread is not None and thread.is_alive() and thread is not threading.current_thread()
+            if self._lost or not answer_comes or self._stop.wait(self.poll_interval) or time.monotonic() >= deadline:
+                raise OwnershipLost("shared ownership is not currently verified")
 
     def checkpoint_now(self) -> Any:
         """Run one serialized checkpoint while the worker still owns its claim."""

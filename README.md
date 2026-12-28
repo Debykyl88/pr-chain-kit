@@ -65,6 +65,17 @@ workflow, models, prompts, GitHub, approval, environments and security files bes
 replaced: edit its files, or run `pr-chain init DIR` for a second one and select it with `PR_CHAIN_CONFIG=DIR/config.json`.
 A `pr-chain.toml` from an older release is converted once, on the first start of this release, into a `config/`
 folder beside it; after that the `pr-chain.toml` is not read again (see docs/OPERATOR.md, "Upgrading from a pr-chain.toml").
+`init` detects the repository, checkout, default branch, your account and the branch's required checks, and offers them
+as defaults. A script or agent can skip the questions:
+
+```bash
+pr-chain init --detect                                   # print what was found as JSON; writes nothing
+pr-chain init --yes --approver SECOND_ACCOUNT --ui off   # never asks; names anything still missing
+```
+
+`--repo`, `--checkout`, `--default-branch`, `--author`, `--checks` and `--landing pr|batch` override what is detected.
+`--yes` does not guess required checks: with none set on the branch, pass `--checks`.
+
 Enter checks as a comma-separated list such as `package,ci/tests`. If a name contains a comma, enter a JSON array
 such as `["package", "tests (ubuntu-latest, 3.14)"]` (or a `json:`-prefixed array).
 
@@ -199,6 +210,7 @@ Known limit: if main moves faster than one batch's CI takes, batches keep restar
 | --- | --- | --- |
 | `mode` | `"pr"` | `"pr"` lands each PR on its own; `"batch"` lands them together |
 | `max_base_age_hours` | `48` | a PR whose merge-base with main is older than this takes main once |
+| `merge_bot_wait_seconds` | `0` | both modes: seconds a merge bot of the repository gets to merge an approved PR before pr-chain does (up to 900) |
 | `batch_branch_prefix` | `"merge-flow/batch"` | the batch branch is `<prefix>-<UTC yyyymmdd-HHMMSS>` |
 
 The account that opens the batch PR (your default `gh` login) must differ from its approver
