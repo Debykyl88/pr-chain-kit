@@ -7118,7 +7118,7 @@ def batch_overdue(b, rollup):
                and str(c.get("status") or "").upper() == "IN_PROGRESS"]
     last = max([opened] + [epoch(c.get("completedAt")) for c in rollup])
     if running:
-        started = max([opened] + [epoch(c.get("startedAt")) for c in running])
+        started = min(max(opened, epoch(c.get("startedAt"))) for c in running)
         if now - started > most * 60:
             return most, ""
         return None, f"; past {limit} min, kept open because {len(running)} job(s) run (active-job limit {most} min)"
