@@ -1,0 +1,1427 @@
+"""#727: every count, cap, wait time and time limit is a named [tuning] setting, declared once in chain/config.py."""
+import ast
+import hashlib
+import importlib
+import importlib.machinery
+import importlib.util
+import inspect
+import json
+import os
+import re
+import shlex
+import sys
+import tempfile
+import time
+import unittest
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import fixture_config
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+config = importlib.import_module("config")
+shared_checkpoint = importlib.import_module("shared_checkpoint")
+
+_config_names = ("CFG", "CONFIGURED", "CFG_PATH", "FLOW_FILE", "PROMPTS_USER", "SHARED_CONFIG", "SHARED_PATHS", "SHARED_PROMPTS")
+_saved_config = {name: getattr(config, name) for name in _config_names}
+_saved_env = os.environ.copy()
+config.CFG = config.Cfg()
+config.CONFIGURED = False
+config.CFG_PATH = None
+config.SHARED_CONFIG = None
+config.SHARED_PATHS = {}
+config.SHARED_PROMPTS = {}
+loader = importlib.machinery.SourceFileLoader("issue727_chain", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+try:
+    os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+    loader.exec_module(pc)
+finally:
+    for name, value in _saved_config.items():
+        setattr(config, name, value)
+    os.environ.clear()
+    os.environ.update(_saved_env)
+
+# name: the v0.1.27 value (resume_prs_per_pass follows #719: -1, every parked pull request)
+DEFAULTS = {
+    "auto_prs_per_pass": 1, "resume_prs_per_pass": -1, "resume_processes": 2,
+    "transient_retry_cap": 10, "rate_limit_retry_cap": 50, "issue_reconsider_cap": 2,
+    "batch_land_tries": 2, "batch_red_cap": 2, "batch_strike_cap": 2,
+    "fix_agents_estimate": 4, "ci_minutes_estimate": 7.2, "fix_minutes_estimate": 8.4,
+    "open_pr_scan_limit": 1000, "batch_pr_scan_limit": 500, "ready_pr_scan_limit": 200, "pick_pr_scan_limit": 100,
+    "pick_issue_scan_limit": 500, "open_issue_scan_limit": 400, "link_scan_max_pages": 20,
+    "hot_file_commits": 8, "followup_days": 14, "finding_history_limit": 15, "repeated_findings_limit": 5,
+    "error_tail_chars": 3000, "build_rest_max_hours": 8,
+    "gh_retry_first_wait_seconds": 10, "gh_retry_second_wait_seconds": 30,
+    "gh_list_cache_seconds": 60, "gh_read_cache_seconds": 15, "gh_links_cache_seconds": 600,
+    "gh_merge_state_cache_seconds": 120, "gh_unknown_merge_retry_seconds": 30,
+    "build_error_cooldown_seconds": 900, "legacy_reconsider_window_seconds": 86400,
+    "ci_rerun_wait_seconds": 90, "ci_poll_seconds": 60, "ci_wait_minutes": 45,
+    "loop_idle_seconds": 20, "loop_busy_wait_seconds": 10, "resume_gap_seconds": 180, "batch_gap_seconds": 180,
+    "slot_backoff_first_seconds": 30, "slot_backoff_max_seconds": 600,
+    "janitor_interval_seconds": 3600, "quiet_stage_minutes": 45, "lane_status_fresh_hours": 3, "stale_work_hours": 24,
+    "github_secondary_first_wait_seconds": 60, "github_secondary_max_wait_seconds": 900,
+    "github_min_block_seconds": 60, "github_corrupt_block_seconds": 60, "github_low_water_fraction": 0.10,
+    "git_retry_first_wait_seconds": 1, "git_retry_second_wait_seconds": 3, "timeline_retry_hours": 24,
+    "label_retry_seconds": 3600, "lock_wait_seconds": 60.0, "heartbeat_retry_seconds": 30.0,
+    "ownership_wait_seconds": 60.0, "pending_effect_poll_seconds": 1,
+    "environment_refresh_seconds": 900, "environment_stale_seconds": 2700,
+    "board_cache_seconds": 60, "board_detail_cache_seconds": 45, "board_list_cache_seconds": 90,
+    "board_spend_cache_seconds": 600, "board_table_cache_seconds": 5, "board_pick_cache_seconds": 180,
+    "board_stale_max_seconds": 600, "board_settled_checks_cache_seconds": 600,
+    "price_table_max_age_seconds": 86400, "price_table_retry_seconds": 3600, "price_age_warning_days": 30,
+    "git_timeout_seconds": 60, "git_push_timeout_seconds": 300, "command_timeout_seconds": 300,
+    "gh_call_timeout_seconds": 300, "gh_quick_timeout_seconds": 30, "gh_auth_timeout_seconds": 20,
+    "gh_api_timeout_seconds": 60, "gh_diff_timeout_seconds": 90, "gh_log_timeout_seconds": 120,
+    "gh_slow_timeout_seconds": 180, "npm_install_timeout_seconds": 900, "node_check_timeout_seconds": 30,
+    "quick_build_failure_seconds": 60, "process_term_grace_seconds": 30, "branch_update_wait_seconds": 60,
+    "branch_update_poll_seconds": 5,
+    "github_budget_poll_seconds": 60, "container_start_wait_seconds": 8, "container_probe_timeout_seconds": 1,
+    "fold_timeout_floor_seconds": 900, "fold_timeout_overhead_seconds": 120,
+    "merge_check_timeout_seconds": 900, "land_timeout_seconds": 1500, "term_shots_timeout_seconds": 1800,
+    "ui_stack_timeout_seconds": 1200, "janitor_timeout_seconds": 120, "process_scan_timeout_seconds": 60,
+    "report_timeout_seconds": 120, "board_pick_timeout_seconds": 120, "http_timeout_seconds": 60,
+    "agent_probe_timeout_seconds": 8, "signing_timeout_seconds": 10, "remote_cleanup_timeout_seconds": 30,
+    "agent_start_timeout_seconds": 10, "service_query_timeout_seconds": 5, "worker_scan_timeout_seconds": 5,
+    "container_command_timeout_seconds": 15, "container_cleanup_timeout_seconds": 8, "container_logs_timeout_seconds": 10,
+    "container_worker_timeout_seconds": 3600, "worker_stop_timeout_seconds": 25, "checkpoint_stop_timeout_seconds": 5.0,
+    "ui_screenshot_desktop_width_pixels": 1440, "ui_screenshot_desktop_height_pixels": 900,
+    "ui_screenshot_tablet_width_pixels": 820, "ui_screenshot_tablet_height_pixels": 1180,
+    "ui_screenshot_phone_width_pixels": 390, "ui_screenshot_phone_height_pixels": 844,
+    "ui_screenshot_load_wait_milliseconds": 1500, "ui_screenshot_theme_wait_milliseconds": 300,
+}
+
+SCANNED = ("chain/*.py", "bin/*")
+NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                  r"agents|slots|idle|strikes|reds|first|block|water|commits|sizes|interval|age|bytes|depth|pages|delay|grace|stale|timer|after|later)",
+                  re.IGNORECASE)
+RETURN_NAME = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|max|min|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                         r"slots|idle|strikes|reds|first|block|water|commits|sizes|interval|bytes|depth|pages|delay|grace|stale|timer|after|later)",
+                         re.IGNORECASE)
+RETURN_NAMES = {"agent_run_count", "agent_tokens", "codex_usage"}
+TUNING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                            r"slots|idle|strikes|reds|interval|delay|stale|timer|after|later)", re.IGNORECASE)
+MAPPING_CONTEXT = re.compile(r"(deadline|duration|timeout|wait|ttl|cooldown|window|cap|limit|count|counts|tries|retry|retries|seconds|secs|minutes|days|hours|"
+                              r"slots|idle|strikes|reds|interval|delay|stale|timer|after|later)", re.IGNORECASE)
+POSITIONAL_TIME_CALL = re.compile(r"(?:^|_)(?:timeout|timer|wait_for|call_later|delay|after|later)(?:_|$)", re.IGNORECASE)
+POSITIONAL_CAP_CALL = re.compile(r"pool|executor|semaphore|queue|barrier|limiter", re.IGNORECASE)
+CALLS = {"sleep", "wait", "join", "result", "communicate", "settimeout", "nap"}
+# Signatures of kit functions are read from their source so imported positional limits are checked too.
+PROJECT_PARAMETER_CACHE = {}
+
+
+def _number(node, *, include_zero=False):
+    """A literal number or arithmetic / tuple of them; named limits may be zero."""
+    if isinstance(node, ast.UnaryOp):
+        return _number(node.operand, include_zero=include_zero)
+    if isinstance(node, ast.BinOp):
+        return _number(node.left, include_zero=include_zero) and _number(node.right, include_zero=include_zero)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return bool(node.elts) and all(_number(e, include_zero=include_zero) for e in node.elts)
+    return (isinstance(node, ast.Constant) and type(node.value) in (int, float)
+            and (include_zero or node.value != 0))
+
+
+def scan(source, *, include_context=False, scan_embedded=True):
+    """Find hardcoded limits, optionally with a stable exact statement context."""
+    found = []
+
+    def hit(node, what, value):
+        result = (node.lineno, f"{what}={ast.unparse(value)}")
+        if include_context:
+            result += (site_context(node),)
+        found.append(result)
+
+    def get_defaults(node):
+        if not isinstance(node, ast.Call):
+            return ()
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        if fn != "get":
+            return ()
+        if len(node.args) > 1:
+            return (node.args[-1],)
+        return tuple(keyword.value for keyword in node.keywords if keyword.arg == "default")
+
+    def numeric_conversion(node):
+        if not isinstance(node, ast.Call) or not node.args:
+            return False
+        fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        return fn in {"int", "float"}
+
+    def numeric_string(node, *, include_zero=False):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            return False
+        try:
+            value = float(node.value)
+        except ValueError:
+            try:
+                value = int(node.value, 0)
+            except ValueError:
+                return False
+        return include_zero or value != 0
+
+    def number_parts(node, *, include_zero=False, coerced_strings=False):
+        if _number(node, include_zero=include_zero):
+            yield node
+            return
+        if coerced_strings and numeric_string(node, include_zero=include_zero):
+            yield node
+            return
+        if isinstance(node, ast.Subscript):
+            yield from number_parts(node.value, include_zero=include_zero, coerced_strings=coerced_strings)
+            return
+        if numeric_conversion(node):
+            yield from number_parts(node.args[0], include_zero=include_zero, coerced_strings=True)
+            return
+        if isinstance(node, ast.Call) and get_defaults(node):
+            for default in get_defaults(node):
+                yield from number_parts(default, include_zero=include_zero, coerced_strings=coerced_strings)
+            return
+        for child in ast.iter_child_nodes(node):
+            yield from number_parts(child, include_zero=include_zero, coerced_strings=coerced_strings)
+
+    def wrapped_number(node, *, include_zero=False):
+        if not isinstance(node, ast.Call) or len(node.args) != 1 or node.keywords:
+            return False
+        arg = node.args[0]
+        return (ast.unparse(node.func) != "range" and (
+            _number(arg, include_zero=include_zero) or isinstance(arg, (ast.BoolOp, ast.IfExp))
+            or wrapped_number(arg, include_zero=include_zero)
+        ))
+
+    def fallback_parts(node, *, include_zero=False, inside=False, scan_get_defaults=False,
+                       scan_arithmetic_factors=False, coerced_strings=False):
+        coerced_strings = coerced_strings or scan_get_defaults
+        if inside and _number(node, include_zero=include_zero):
+            yield node
+            return
+        if coerced_strings and numeric_string(node, include_zero=include_zero):
+            yield node
+            return
+        if isinstance(node, ast.BoolOp):
+            children, inside = node.values, True
+        elif isinstance(node, ast.IfExp):
+            children, inside = (node.test, node.body, node.orelse), True
+        elif isinstance(node, ast.Dict) and scan_get_defaults:
+            children, inside = (value for value in node.values if value is not None), True
+        elif isinstance(node, ast.BinOp) and scan_arithmetic_factors:
+            children, inside = (node.left, node.right), True
+        elif numeric_conversion(node):
+            if numeric_string(node.args[0], include_zero=include_zero):
+                children, inside = (node.args[0],), True
+            else:
+                children = ast.iter_child_nodes(node)
+            coerced_strings = True
+        elif wrapped_number(node, include_zero=include_zero):
+            children, inside = node.args, True
+        elif scan_get_defaults and get_defaults(node):
+            children, inside = get_defaults(node), True
+        else:
+            children = ast.iter_child_nodes(node)
+        for child in children:
+            yield from fallback_parts(
+                child, include_zero=include_zero, inside=inside, scan_get_defaults=scan_get_defaults,
+                scan_arithmetic_factors=scan_arithmetic_factors, coerced_strings=coerced_strings,
+            )
+
+    def addends(node, *, include_zero=False, scan_get_defaults=False, scan_arithmetic_factors=False):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for operand in (node.left, node.right):
+                if _number(operand, include_zero=include_zero):
+                    yield operand
+                else:
+                    yield from addends(
+                        operand, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
+                        scan_arithmetic_factors=scan_arithmetic_factors,
+                    )
+        else:
+            yield from fallback_parts(
+                node, include_zero=include_zero, scan_get_defaults=scan_get_defaults,
+                scan_arithmetic_factors=scan_arithmetic_factors,
+            )
+
+    def deadline_addends(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            for operand in (node.left, node.right):
+                if _number(operand):
+                    yield operand
+                else:
+                    yield from deadline_addends(operand)
+        else:
+            yield from number_parts(node, coerced_strings=True)
+
+    def uses_clock(node):
+        return any(
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and isinstance(child.func.value, ast.Name)
+            and child.func.value.id == "time"
+            and child.func.attr in {"time", "monotonic"}
+            for child in ast.walk(node)
+        )
+
+    tree = ast.parse(source)
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def site_context(node):
+        scopes = [node.name] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else []
+        statement = node if isinstance(node, ast.stmt) else None
+        current = node
+        while current in parents:
+            current = parents[current]
+            if statement is None and isinstance(current, ast.stmt):
+                statement = current
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                scopes.append(current.name)
+        scope = ".".join(reversed(scopes)) or "<module>"
+        anchor = ast.dump(statement or node, include_attributes=False)
+        return f"{scope}|{hashlib.sha256(anchor.encode()).hexdigest()[:12]}"
+
+    local_parameters = {}
+    for definition in ast.walk(tree):
+        if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = definition.args.posonlyargs + definition.args.args
+            local_parameters[definition.name] = tuple(argument.arg for argument in args)
+
+    modules, symbols, aliases = {}, {}, {}
+    for statement in ast.walk(tree):
+        if isinstance(statement, ast.Import):
+            for imported in statement.names:
+                bound = imported.asname or imported.name.split(".")[0]
+                modules[bound] = imported.name if imported.asname else imported.name.split(".")[0]
+        elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
+            for imported in statement.names:
+                if imported.name != "*":
+                    symbols[imported.asname or imported.name] = f"{statement.module}.{imported.name}"
+        elif isinstance(statement, ast.ImportFrom) and statement.level:
+            for imported in statement.names:
+                if imported.name != "*":
+                    symbols[imported.asname or imported.name] = (
+                        f"{statement.module}.{imported.name}" if statement.module else imported.name
+                    )
+
+    def qualified_name(node):
+        if isinstance(node, ast.Name):
+            return symbols.get(node.id, modules.get(node.id, aliases.get(node.id)))
+        if isinstance(node, ast.Attribute):
+            base = qualified_name(node.value)
+            return f"{base}.{node.attr}" if base else None
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)):
+            base = qualified_name(node.args[0])
+            return f"{base}.{node.args[1].value}" if base else None
+        return None
+
+    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    command_values = {}
+    for assignment in assignments:
+        targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                command_values[target.id] = assignment.value
+    for _ in range(len(assignments) + 1):
+        changed = False
+        for assignment in assignments:
+            qualified = qualified_name(assignment.value)
+            if not qualified and isinstance(assignment.value, ast.Call):
+                constructor = qualified_name(assignment.value.func)
+                if constructor and constructor.rsplit(".", 1)[-1][:1].isupper():
+                    qualified = f"{constructor}.__instance__"
+            if not qualified:
+                continue
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and aliases.get(target.id) != qualified:
+                    aliases[target.id] = qualified
+                    changed = True
+        if not changed:
+            break
+
+    def project_parameters(qualified):
+        bound = ".__instance__." in qualified
+        qualified = qualified.replace(".__instance__", "")
+        parts = qualified.split(".")
+        if parts[0] == "chain":
+            parts = parts[1:]
+        if len(parts) < 2:
+            return ()
+        module = parts[0]
+        cache_key = (ROOT, module)
+        if cache_key not in PROJECT_PARAMETER_CACHE:
+            module_path = ROOT / "chain" / f"{module}.py"
+            definitions = {}
+            if module_path.is_file():
+                module_tree = ast.parse(module_path.read_text(encoding="utf-8"))
+                for definition in module_tree.body:
+                    if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        parameters = definition.args.posonlyargs + definition.args.args
+                        definitions[definition.name] = tuple(parameter.arg for parameter in parameters)
+                    elif isinstance(definition, ast.ClassDef):
+                        for method in definition.body:
+                            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                                parameters = method.args.posonlyargs + method.args.args
+                                names = tuple(parameter.arg for parameter in parameters)
+                                if method.name == "__init__":
+                                    definitions[definition.name] = names[1:] if names else ()
+                                definitions[f"{definition.name}.{method.name}"] = names
+            PROJECT_PARAMETER_CACHE[cache_key] = definitions
+        definitions = PROJECT_PARAMETER_CACHE[cache_key]
+        parameters = definitions.get(".".join(parts[1:]), ())
+        if bound and parameters and parameters[0] in {"self", "cls"}:
+            return parameters[1:]
+        return parameters
+
+    def positional_parameters(func):
+        if isinstance(func, ast.Name) and func.id in local_parameters:
+            return local_parameters[func.id]
+        if isinstance(func, ast.Attribute) and func.attr in local_parameters:
+            parameters = local_parameters[func.attr]
+            return parameters[1:] if parameters and parameters[0] in {"self", "cls"} else parameters
+        qualified = qualified_name(func)
+        if not qualified:
+            return ()
+        parts = qualified.split(".")
+        for split_at in range(len(parts) - 1, 0, -1):
+            module_name = ".".join(parts[:split_at])
+            if module_name.split(".", 1)[0] not in sys.stdlib_module_names:
+                continue
+            try:
+                obj = importlib.import_module(module_name)
+                for part in parts[split_at:]:
+                    obj = getattr(obj, part)
+                signature = inspect.signature(obj)
+            except (AttributeError, ImportError, TypeError, ValueError):
+                continue
+            return tuple(
+                parameter.name for parameter in signature.parameters.values()
+                if parameter.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            )
+        return project_parameters(qualified)
+
+    def literal_text(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, ast.Constant) and type(node.value) in (str, int, float):
+            return str(node.value)
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return literal_text(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for value in node.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                elif isinstance(value, ast.FormattedValue):
+                    part = literal_text(value.value, seen)
+                    if part is None:
+                        return None
+                    parts.append(part)
+                else:
+                    return None
+            return "".join(parts)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"str", "int", "float"} and len(node.args) == 1 and not node.keywords):
+            return literal_text(node.args[0], seen)
+        if isinstance(node, ast.Call) and node.args and not node.keywords:
+            if ast.unparse(node.func) == "shlex.split":
+                return literal_text(node.args[0], seen)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "split":
+                return literal_text(node.func.value, seen)
+        return None
+
+    def command_words(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return command_words(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            words = command_words(node.left, seen) + command_words(node.right, seen)
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            words = [literal_text(value, seen) for value in node.elts]
+        else:
+            text = literal_text(node, seen)
+            if text is None:
+                return []
+            try:
+                words = shlex.split(text)
+            except ValueError:
+                return []
+        index = 0
+        while index + 1 < len(words):
+            if words[index] in {"-c", "-e", "--command"} and words[index + 1]:
+                try:
+                    nested = shlex.split(words[index + 1])
+                except ValueError:
+                    nested = []
+                words[index + 1:index + 2] = nested
+            index += 1
+        return words
+
+    def is_argv_command(node, seen=None):
+        seen = set() if seen is None else seen
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return True
+        if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
+            return is_argv_command(command_values[node.id], seen | {node.id})
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return is_argv_command(node.left, seen) and is_argv_command(node.right, seen)
+        if isinstance(node, ast.Call) and node.args and not node.keywords:
+            return (ast.unparse(node.func) == "shlex.split"
+                    or isinstance(node.func, ast.Attribute) and node.func.attr == "split")
+        return False
+
+    shell_calls = {"os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput",
+                   "asyncio.create_subprocess_shell"}
+    argv_calls = {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
+                  "subprocess.check_output"}
+    executable_calls = shell_calls | argv_calls | {"asyncio.create_subprocess_exec"}
+    duration = re.compile(r"^(?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?$", re.IGNORECASE)
+    option = re.compile(
+        r"^-{1,2}([\w-]*(?:timeout|(?:max|connect|read|write|request|total)-time|wait|sleep|delay|interval|after|time-limit)[\w-]*)$",
+        re.IGNORECASE,
+    )
+    option_value = re.compile(
+        r"^-{1,2}([\w-]*(?:timeout|(?:max|connect|read|write|request|total)-time|wait|sleep|delay|interval|after|time-limit)[\w-]*)="
+        r"((?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?)$", re.IGNORECASE,
+    )
+
+    def executable_limits(call, callee):
+        if callee not in executable_calls:
+            return ()
+        if not call.args:
+            return ()
+        if callee in shell_calls:
+            words = command_words(call.args[0])
+        elif callee in argv_calls:
+            command = call.args[0]
+            shell = any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is True for keyword in call.keywords)
+            if is_argv_command(command) or shell:
+                words = command_words(command)
+            else:
+                words = []
+        elif callee == "asyncio.create_subprocess_exec":
+            words = [literal_text(argument) for argument in call.args]
+        else:
+            return ()
+
+        found_limits = []
+        for index, word in enumerate(words):
+            if not word:
+                continue
+            match = option_value.fullmatch(word)
+            if match:
+                found_limits.append((match.group(1).lstrip("-"), match.group(2)))
+                continue
+            match = option.fullmatch(word)
+            if match and index + 1 < len(words) and words[index + 1] and duration.fullmatch(words[index + 1]):
+                found_limits.append((match.group(1).lstrip("-"), words[index + 1]))
+                continue
+            command = Path(word).name.lower()
+            if command in {"timeout", "gtimeout"}:
+                index_after = index + 1
+                while index_after < len(words):
+                    value = words[index_after]
+                    if value in {"-k", "--kill-after", "-s", "--signal"}:
+                        index_after += 2
+                    elif value and value.startswith("-"):
+                        index_after += 1
+                    elif value and duration.fullmatch(value):
+                        found_limits.append((command, value))
+                        break
+                    else:
+                        break
+            elif command == "sleep":
+                for value in words[index + 1:]:
+                    if value and duration.fullmatch(value):
+                        found_limits.append((command, value))
+                        break
+        return found_limits
+
+    def hit_text(node, what, value):
+        result = (node.lineno, f"{what}={value}")
+        if include_context:
+            result += (site_context(node),)
+        found.append(result)
+
+    tuning_values = set()
+    for statement in tree.body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target] if isinstance(statement, ast.AnnAssign) else []
+        if any(isinstance(target, ast.Name) and target.id == "TUNING" for target in targets) and statement.value is not None:
+            tuning_values.update(ast.walk(statement.value))
+    for node in ast.walk(tree):
+        if node in tuning_values:
+            continue
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if (isinstance(key, ast.Constant) and isinstance(key.value, str) and MAPPING_CONTEXT.search(key.value)
+                        and value is not None):
+                    for number in number_parts(value, include_zero=True, coerced_strings=True):
+                        hit(node, key.value, number)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and uses_clock(node):
+            for addend in deadline_addends(node):
+                hit(node, "deadline addend", addend)
+        if isinstance(node, ast.Call):
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            qualified = qualified_name(node.func)
+            callee = qualified or fn
+            executable_name = qualified or (
+                f"{node.func.value.id}.{fn}"
+                if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else fn
+            )
+            for what, value in executable_limits(node, executable_name):
+                hit_text(node, what, value)
+            positional_cap_call = bool(POSITIONAL_CAP_CALL.search(callee))
+            text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
+                         and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
+            for kw in node.keywords:
+                tuning_kw = bool(TUNING_CONTEXT.search(kw.arg or "")) or positional_cap_call
+                if kw.arg and (NAME.search(kw.arg) or (kw.arg == "default" and fn == "add_argument") or positional_cap_call):
+                    if _number(kw.value, include_zero=True):
+                        hit(node, kw.arg, kw.value)
+                    elif isinstance(kw.value, ast.Call) and tuning_kw:
+                        for value in number_parts(kw.value, include_zero=True, coerced_strings=True):
+                            hit(node, kw.arg, value)
+                    else:
+                        for value in fallback_parts(
+                            kw.value, include_zero=True, scan_get_defaults=tuning_kw,
+                            scan_arithmetic_factors=tuning_kw,
+                        ):
+                            hit(node, kw.arg, value)
+            if fn in CALLS and node.args:
+                if _number(node.args[0]):
+                    hit(node, fn, node.args[0])
+                elif not text_join:
+                    for value in number_parts(node.args[0], coerced_strings=True):
+                        hit(node, fn, value)
+                for index, parameter in enumerate(positional_parameters(node.func)[1:len(node.args)], start=1):
+                    if TUNING_CONTEXT.search(parameter):
+                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                            hit(node, parameter, value)
+            elif POSITIONAL_TIME_CALL.search(fn) or positional_cap_call:
+                for arg in node.args:
+                    for value in number_parts(arg, include_zero=True, coerced_strings=True):
+                        hit(node, fn, value)
+            elif fn not in CALLS:
+                for index, parameter in enumerate(positional_parameters(node.func)[:len(node.args)]):
+                    if TUNING_CONTEXT.search(parameter):
+                        for value in number_parts(node.args[index], include_zero=True, coerced_strings=True):
+                            hit(node, parameter, value)
+            if fn == "range" and node.args:
+                values = ([node.args[-1]] if _number(node.args[-1], include_zero=True)
+                          else fallback_parts(node.args[-1], include_zero=True, scan_get_defaults=True))
+                for value in values:
+                    if ast.unparse(value) not in ("1", "2"):
+                        hit(node, "range", value)
+            if fn in ("min", "max"):
+                for arg in node.args:
+                    values = [arg] if _number(arg) else fallback_parts(arg, scan_get_defaults=True)
+                    for value in values:
+                        if ast.unparse(value) not in ("1", "2", "3"):
+                            hit(node, fn, value)
+        elif isinstance(node, ast.Compare):
+            if re.search(r"time|age|elapsed|since|tries|attempt|retr|count|deadline|monotonic|streak|rounds", ast.unparse(node), re.IGNORECASE):
+                for side in [node.left, *node.comparators]:
+                    values = [side] if _number(side) else fallback_parts(side, scan_get_defaults=True)
+                    for value in values:
+                        if ast.unparse(value) not in ("1", "2"):
+                            hit(node, "compare", value)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                key = target.slice if isinstance(target, ast.Subscript) else None
+                name = (key.value if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        else getattr(target, "id", getattr(target, "attr", "")))
+                mapping_key = isinstance(target, ast.Subscript) and isinstance(key, ast.Constant) and isinstance(key.value, str)
+                setting_context = bool(TUNING_CONTEXT.search(name) or mapping_key)
+                if (MAPPING_CONTEXT.search(name) if mapping_key else NAME.search(name)):
+                    if _number(node.value, include_zero=True):
+                        hit(node, name, node.value)
+                    elif (setting_context and isinstance(node.value, ast.Call)
+                          and (node.value.func.attr if isinstance(node.value.func, ast.Attribute)
+                               else getattr(node.value.func, "id", "")) not in {"get", "max", "min", "range"}):
+                        for value in number_parts(node.value, include_zero=True):
+                            hit(node, f"{name} addend", value)
+                    else:
+                        for addend in addends(
+                            node.value, include_zero=True, scan_get_defaults=setting_context,
+                            scan_arithmetic_factors=setting_context,
+                        ):
+                            hit(node, f"{name} addend", addend)
+        elif isinstance(node, ast.AugAssign):
+            name = getattr(node.target, "id", getattr(node.target, "attr", ""))
+            if NAME.search(name):
+                if _number(node.value, include_zero=True):
+                    hit(node, name, node.value)
+                else:
+                    for value in fallback_parts(
+                        node.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(name)),
+                        scan_arithmetic_factors=bool(TUNING_CONTEXT.search(name)),
+                    ):
+                        hit(node, f"{name} addend", value)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            positional = a.posonlyargs + a.args
+            pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults)) + list(zip(a.kwonlyargs, a.kw_defaults))
+            for arg, default in pairs:
+                if default is not None and NAME.search(arg.arg):
+                    if _number(default, include_zero=True):
+                        hit(node, f"{node.name}({arg.arg})", default)
+                    else:
+                        for value in fallback_parts(
+                            default, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(arg.arg)),
+                            scan_arithmetic_factors=bool(TUNING_CONTEXT.search(arg.arg)),
+                        ):
+                            hit(node, f"{node.name}({arg.arg})", value)
+            if RETURN_NAME.search(node.name) or node.name in RETURN_NAMES:
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Return) and child.value is not None:
+                        if _number(child.value, include_zero=True):
+                            hit(child, f"{node.name} return", child.value)
+                        else:
+                            for addend in addends(
+                                child.value, include_zero=True, scan_get_defaults=bool(TUNING_CONTEXT.search(node.name)),
+                                scan_arithmetic_factors=bool(TUNING_CONTEXT.search(node.name)),
+                            ):
+                                hit(child, f"{node.name} addend", addend)
+    if scan_embedded:
+        for node in ast.walk(tree):
+            if (not isinstance(node, ast.Constant) or not isinstance(node.value, str)
+                    or not re.search(r"\d", node.value)
+                    or not (NAME.search(node.value) or MAPPING_CONTEXT.search(node.value)
+                            or POSITIONAL_CAP_CALL.search(node.value)
+                            or re.search(r"\b(?:range|min|max)\s*\(", node.value))):
+                continue
+            try:
+                embedded = scan(node.value, scan_embedded=False)
+            except SyntaxError:
+                continue
+            for _, entry in embedded:
+                result = (node.lineno, entry)
+                if include_context:
+                    result += (site_context(node),)
+                found.append(result)
+    return found
+
+
+CAS = "retries of one compare-and-swap or paged write, a protocol bound"
+POLL = "a poll under 1 s"
+STOP = "a process-stop wait of 3 s or less"
+ALL_PAGES = "reads every page; the GitHub client refuses more than 1000"
+PROXY = "runs alone inside the egress proxy container, which has no configuration"
+STORED = "a fallback for a value the workflow configuration already sets"
+FORMAT = "a fact about a protocol, a data format or a clock"
+RULE = "a safety or validation rule"
+CLI = "a default shown by the command's own --help and set per run"
+# (file, "what=value"): why it stays in the code
+FIXED = {}
+
+
+def fixed(path, reason, *entries):
+    FIXED.update({(path, entry): reason for entry in entries})
+
+
+THREADS = "the 1-8 thread range the loop and both board pages share (#9)"
+PAGES = "the fewest pages read; a higher scan limit setting raises it"
+SENTINEL = "-1 is the no-limit marker"
+TICK = "a short gap between looks, so STOP and new work are seen"
+fixed("chain/agent_mailbox.py", RULE, "compare=4000")
+fixed("chain/agent_scope.py", POLL, "sleep=0.05")
+fixed("chain/config.py", "the [updates] interval has its own setting", "updates_check_interval_hours=6", "max=60")
+fixed("chain/config.py", "the existing [updates] interval has its own setting", "hours addend=6")
+fixed("chain/config.py", SENTINEL, "compare=-1")
+fixed("chain/container_egress.py", STOP, "timeout=2")
+fixed("chain/container_egress.py", POLL, "sleep=0.1")
+fixed("chain/controlled_agent.py", POLL, "run(interval)=0.1", "run_registered(interval)=0.1")
+fixed("chain/dependencies.py", FORMAT, "_MAX_VERSION_COMPONENT_DIGITS=4300", "maxsplit=1")
+fixed("chain/dependencies.py", "how many package names a message shows", "compare=3")
+fixed("chain/egress_proxy.py", PROXY, "TLS_RECORD_LIMIT=16384", "CLIENT_HELLO_TIMEOUT=10", "default=3128",
+      "compare=1000", "limit=1000", "settimeout=10", "settimeout=30", "timeout=60", "blocked_log_count=1001")
+fixed("chain/github.py", FORMAT, "EX_LIMITED=75", "max_pages=30")
+fixed("chain/github.py", ALL_PAGES, "issue_dependency_counts(max_pages)=1000", "compare=1000")
+fixed("chain/github.py", PAGES, "prs(max_pages)=10", "issues(max_pages)=10")
+fixed("chain/merge_flow.py", PAGES, "max=10", "max_pages=10")
+fixed("chain/procs.py", STOP, "timeout=2")
+fixed("chain/recovery.py", POLL, "sleep=0.1", "min=0.1")
+fixed("chain/recovery.py", FORMAT, "maxsplit=1")
+fixed("chain/runners.py", STORED, "__init__(per_host_limit)=1")
+fixed("chain/screenshot_quality.py", RULE, "screenshot_color_count(limit)=5", "compare=5")
+fixed("chain/shared_authority.py", FORMAT, "GITHUB_RESET_SECONDS=3600", "GIT_TIMEOUT_RC=124")
+fixed("chain/shared_authority.py", STORED, "__init__(heartbeat_interval_seconds)=900.0",
+      "__init__(verify_delay_seconds)=10.0", "__init__(max_state_retries)=8")
+fixed("chain/shared_authority.py", "existing workflow heartbeat and ownership-verification settings",
+      "heartbeat_interval addend=900", "verify_delay_seconds=10")
+fixed("chain/shared_authority.py", CAS, "range=3")
+fixed("chain/shared_batch.py", CAS, "range=8")
+fixed("chain/shared_capacity.py", CAS, "range=12")
+fixed("chain/shared_checkpoint.py", STORED, "DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1024", "DEFAULT_MAX_TOTAL_BYTES=64 * 1024 * 1024",
+      "__init__(heartbeat_interval)=15 * 60", "__init__(checkpoint_interval)=15 * 60")
+fixed("chain/shared_checkpoint.py", POLL, "__init__(poll_interval)=0.25")
+fixed("chain/shared_checkpoint.py", CAS, "range=3")
+fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1", "compare='040000'")
+fixed("chain/shared_config.py", FORMAT, "range=4")
+fixed("chain/shared_config.py", RULE, "file_limit addend=8388608", "total_limit addend=67108864")
+fixed("chain/shared_config.py", STORED, "interval addend=6 * 3600")
+fixed("chain/shared_environments.py", CAS, "range=12")
+fixed("chain/shared_steps.py", ALL_PAGES, "max_pages=1000")
+fixed("chain/shared_steps.py", FORMAT, "range=4")
+fixed("chain/shared_steps.py", STORED, "heartbeat_interval addend=900", "checkpoint_interval addend=900",
+      "workflow_cap addend=5", "interval addend=6 * 3600")
+fixed("chain/shared_steps.py", "the first retry count is zero", "tries addend=0")
+fixed("chain/shared_worker.py", STORED, "_private_git_copy(max_file_bytes)=8 * 1024 * 1024",
+      "_private_git_copy(max_total_bytes)=64 * 1024 * 1024", "isolated_command(max_file_bytes)=8 * 1024 * 1024",
+      "isolated_command(max_total_bytes)=64 * 1024 * 1024", "__init__(max_file_bytes)=8 * 1024 * 1024",
+      "__init__(max_total_bytes)=64 * 1024 * 1024")
+fixed("chain/shared_worker.py", STOP, "timeout=3")
+fixed("chain/shared_worker.py", POLL, "max=0.1", "timeout=0.1")
+fixed("chain/spend_simulate.py", RULE, "MIN_SAMPLES=3", "compare=20")
+fixed("chain/ui_shoot.py", "blank screenshot rule; the script runs alone under uv", "compare=5")
+fixed("chain/runners.py", "zero is the lower bound for a computed timer delay", "_timer addend=0.0", "Timer=0.0")
+fixed("bin/pr-chain", SENTINEL, "agent_timeout=-1")
+fixed("bin/pr-chain", ALL_PAGES, "max_pages=1000")
+fixed("bin/pr-chain", PAGES, "max=10", "max=30")
+fixed("bin/pr-chain", "GitHub REST page numbers start at one", "page=1")
+fixed("bin/pr-chain", CLI, "default=1", "default=2", "default=5.0")
+fixed("bin/pr-chain", POLL, "sleep=0.1")
+fixed("bin/pr-chain", TICK, "sleep=1")
+fixed("bin/pr-chain", FORMAT, "maxsplit=2", "compare=100")
+fixed("bin/pr-chain", SENTINEL, "compare=-1")
+fixed("bin/pr-chain", STOP, "timeout=2")
+fixed("bin/pr-chain", THREADS, "min=8", "range=8")
+fixed("bin/pr-chain", "the first reconsideration and batch-land retry counts are zero",
+      "retries addend=0", "tries addend=0")
+fixed("bin/pr-chain", STORED, "delay addend=10", "heartbeat_interval=900")
+fixed("bin/pr-chain-loop", TICK, "sleep=5", "sleep=2", "nap=5", "min=60")
+fixed("bin/pr-chain-loop", THREADS, "min=8", "range=9")
+fixed("bin/pr-chain-board", POLL, "sleep=0.8", "sleep=0.25")
+fixed("bin/pr-chain-board", PAGES, "max_pages=10")
+fixed("chain/chain_steps.py", "increments one redesign attempt", "tries addend=1")
+fixed("chain/egress_proxy.py", "initializes or increments the blocked-message counter",
+      "blocked_log_count=0", "blocked_log_count=1")
+fixed("chain/github.py", "force a fresh read or reset the hourly counters", "max_age=0", "limited=0")
+fixed("chain/github.py", "initializes or clears the secondary-rate-limit strike counter", "strikes=0")
+fixed("chain/merge_flow.py", "a stalled Git transfer is aborted after the fixed low-speed safety window",
+      "GIT_HTTP_LOW_SPEED_LIMIT='1000'")
+fixed("chain/merge_flow.py", "rounds the displayed merge estimate to one decimal place", "minutes_to_land=1")
+fixed("bin/pr-chain", "cooldown initially defaults to zero until its value is computed", "cooldown_seconds=0")
+fixed("chain/report.py", "initializes an elapsed-time accumulator", "agent_secs=0.0")
+fixed("chain/merge_flow.py", "GitHub merge result is an exit code",
+      "land_window return=0", "land_window return=1", "land_window return=2")
+fixed("chain/shared_checkpoint.py", STOP, "timeout=0")
+fixed("chain/shared_steps.py", "force fresh GitHub state or round cooldown to the next second",
+      "max_age=0", "build_error_retry_at addend=1", "deadline addend=1", "timeout=0")
+fixed("bin/pr-chain", "a launch failure or dry result has zero elapsed seconds", "secs=0", "max_age=0")
+fixed("bin/pr-chain", "an empty ledger has no agent runs or a retry count increments once",
+      "agent_run_count return=0", "retries=1")
+fixed("bin/pr-chain", "a batch land attempt increments once", "tries=1")
+fixed("bin/pr-chain", "a malformed worker limit falls back to serial work", "resume_worker_limit return=1")
+fixed("bin/pr-chain-board", "initializes or increments process and check counters", "agents=0", "agents=1", "wait=0")
+fixed("bin/pr-chain-board", "a manual update check bypasses the automatic interval", "min_interval=0")
+fixed("bin/pr-chain-board", "60 seconds allows a log timestamp just after midnight to resolve to yesterday",
+      "deadline addend=60")
+fixed("bin/pr-chain-board", TICK, "sleep=5")
+fixed("bin/pr-chain-board", FORMAT, "compare=120", "min=23", "range=24")
+fixed("bin/pr-chain-board", STOP, "timeout=3")
+fixed("bin/pr-chain-board", THREADS, "min=8")
+fixed("chain/chain_engine.py", SENTINEL, "limit_of addend=-1", "limits addend=-1")
+fixed("chain/config.py", "workflow timeout sentinel, update-setting defaults, and seconds-per-hour conversion",
+      "agent_timeout addend=-1", "agent_timeout addend=60", "raw_interval addend=6", "raw_minutes addend=20",
+      "updates_drain_resume_minutes addend=1440", "updates_drain_resume_minutes addend=20")
+fixed("chain/github.py", "HTTP status codes and an event counter", "_limit_answer addend=(403, 429)", "_limit_answer addend='0'", "strikes addend=1")
+fixed("chain/shared_capacity.py", SENTINEL, "max_focus addend=-1", "max_open_prs addend=-1")
+fixed("chain/shared_steps.py", STORED, "max_hours addend=8", "delay_seconds=10")
+fixed("chain/shared_steps.py", "lifecycle claim IDs use milliseconds", "stage addend=1000")
+fixed("chain/shared_worker.py", POLL, "deadline addend=0.1")
+fixed("chain/chain_engine.py", SENTINEL, "limit_of addend='inf'", "limits addend='inf'")
+fixed("chain/place_log.py", SENTINEL, "limit addend='inf'", "limit='inf'", "limit=-1")
+fixed("chain/shared_steps.py", SENTINEL, "limit addend='inf'", "limit_focus addend='inf'", "limit_open addend='inf'")
+fixed("chain/shared_worker.py", "None means the worker has no timeout", "deadline addend='inf'")
+fixed("bin/pr-chain-board", SENTINEL, "cap='inf'")
+fixed("bin/worktree-janitor", "the existing environment override for its minimum idle age", "MIN_IDLE_H addend='6'")
+fixed("bin/pr-chain", SENTINEL, "AGENT_TIMEOUT addend=-1", "agent_tokens addend=-1")
+fixed("bin/pr-chain", "the Python suite gets three check-timeout allowances; other checks get one",
+      "fold_timeout addend=3", "fold_timeout addend=1")
+fixed("bin/pr-chain", STORED, "max_issues addend=5")
+fixed("bin/pr-chain", "priority labels use their final digit and 9 means no priority", "min=-1", "min=[9]", "min=9")
+fixed("bin/pr-chain", "a large finite loop bound represents the configured no-limit drift sentinel", "range=10 ** 9")
+fixed("bin/pr-chain", "a thread pool needs one worker when the candidate list is empty", "max_workers=1")
+fixed("bin/pr-chain-board", "Codex usage reads capture group one", "codex_usage addend=1")
+fixed("bin/pr-chain-board", "the result summary previews at most 80 characters", "first addend=80")
+fixed("bin/pr-chain-board", "zero is the empty value for a day's spend totals", "days=0.0", "days=0")
+fixed("bin/pr-chain-board", "closed pull requests keep the newest 100 rows to bound detail reads (#353)",
+      "max_pages=1", "limit=100")
+fixed("bin/pr-chain-board", "cache age cannot be negative", "merges_age=0")
+fixed("bin/pr-chain-board", "fallback for the existing [updates] interval setting", "interval addend=6 * 3600")
+fixed("bin/pr-chain-loop", "the configured backoff doubles until its maximum", "backoff_secs addend=2")
+fixed("bin/pr-chain-loop", "range endpoint includes the configured number of resume slots", "RESUME_SLOTS addend=1")
+fixed("chain/chain_steps.py", "the redesign attempt counter starts at zero before it increments", "tries addend=0")
+fixed("chain/config.py", "zero is valid for the existing update drain setting", "updates_drain_resume_minutes addend=0")
+fixed("chain/github.py", "a rate-limit strike counter starts at zero", "strikes addend=0")
+fixed("chain/shared_authority.py", "a counter of timed-out pushes starts at zero", "timeouts=0")
+fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs addend=0")
+fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
+fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
+      "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("chain/shared_steps.py", "increments the per-head retry counter once", "_retryable_state_fields addend=1", "retries=1")
+fixed("chain/shared_steps.py", "seconds per hour and the existing exponential rest-backoff schedule",
+      "deadline addend=3600", "deadline addend=2")
+fixed("bin/pr-chain", "seconds per minute/hour and the existing exponential rest-backoff schedule",
+      "deadline addend=60", "deadline addend=3600", "deadline addend=2", "deadline addend=1")
+fixed("bin/pr-chain-loop", "a one-minute cap keeps STOP and rate-limit checks responsive", "nap=60")
+fixed("bin/pr-chain", "zero initializes a call budget, wait, or remaining retry count",
+      "CAPS addend=0", "caps addend=0", "review_wait addend=0", "retries_left addend=0", "max_issues addend=0")
+fixed("bin/pr-chain", "local workers receive no container grace period", "controller_wait_timeout addend=0")
+fixed("bin/pr-chain-board", "zero initializes a retry or stale-count value; the first line is indexed at zero and capped at 80 characters",
+      "retry_capped addend=0", "first addend=0", "first addend=80", "stale_counts addend=0")
+fixed("bin/pr-chain-board", "caps an error excerpt at 160 characters", "reset_retries addend=160")
+fixed("bin/pr-chain-loop", "zero is the initial retry backoff and waited-time value", "backoff_secs addend=0", "waited addend=0")
+fixed("chain/config.py", "converts the existing update interval from hours to seconds",
+      "updates_check_interval_seconds addend=3600")
+fixed("chain/github.py", "increments the GitHub limited-event counter once", "limited=1")
+fixed("chain/merge_flow.py", "advances to the next merge-flow root", "waiting addend=1")
+fixed("chain/shared_publisher.py", "converts the configured retry window from hours to milliseconds",
+      "timeline_retry_after_ms addend=3600000")
+fixed("chain/spend_simulate.py", "indexes the lower and upper seconds estimates", "secs addend=0", "secs addend=1")
+fixed("bin/pr-chain", "clamps the calculated fold timeout at zero", "fold_timeout addend=0")
+fixed("bin/pr-chain", "rounds calculated retry seconds up and converts the legacy window to seconds",
+      "cooldown_seconds addend=0.999", "window_hours addend=3600")
+fixed("bin/pr-chain", "converts the configured CI wait from minutes to seconds", "limit addend=60")
+fixed("bin/pr-chain-board", "converts the existing update interval from seconds to hours",
+      "_updates_interval_hours addend=3600")
+fixed("bin/pr-chain-board", "converts hours to seconds for activity-chart buckets", "hours addend=3600")
+fixed("bin/worktree-janitor", "converts an idle duration from seconds to hours", "idle_hours addend=3600")
+
+# (file, expression): exact safe statement context and occurrence count.
+FIXED_CONTEXTS = {
+    ('bin/pr-chain', 'AGENT_TIMEOUT addend=-1'): {'<module>|d678a06e155f': 1},
+    ('bin/pr-chain', 'CAPS addend=0'): {'<module>|f15a42bee5b9': 1},
+    ('bin/pr-chain', 'agent_run_count return=0'): {'agent_run_count|b2bbc444950f': 1},
+    ('bin/pr-chain', 'agent_timeout=-1'): {'<module>|d678a06e155f': 1},
+    ('bin/pr-chain', 'agent_tokens addend=-1'): {'agent_tokens|1f0630674ffd': 1},
+    ('bin/pr-chain', 'caps addend=0'): {'review|0bd01de3fcd0': 1},
+    ('bin/pr-chain', 'compare=-1'): {'main|0802dc6d4471': 1},
+    ('bin/pr-chain', 'compare=100'): {'batch_runner_diagnosis|7dc30d84490e': 1, 'lost_runner_ci_failures|7dc30d84490e': 1},
+    ('bin/pr-chain', 'controller_wait_timeout addend=0'): {'_run_shared_agent|fb02143c7819': 1},
+    ('bin/pr-chain', 'cooldown_seconds=0'): {'issue_retry_policy|0298012b31c2': 1},
+    ('bin/pr-chain', 'deadline addend=1'): {'die|07f18ddf6e7d': 1},
+    ('bin/pr-chain', 'deadline addend=2'): {'die|07f18ddf6e7d': 1},
+    ('bin/pr-chain', 'deadline addend=3600'): {'die|07f18ddf6e7d': 1},
+    ('bin/pr-chain', 'deadline addend=60'): {'wait_ci|d881e79f98e1': 1},
+    ('bin/pr-chain', 'default=1'): {'main|6e33ca36a072': 1},
+    ('bin/pr-chain', 'default=2'): {'main|c020b2685c06': 1},
+    ('bin/pr-chain', 'default=5.0'): {'main|886006fd4651': 1},
+    ('bin/pr-chain', 'delay addend=10'): {'_shared_batch_activate|cd21105fd4e8': 1},
+    ('bin/pr-chain', 'fold_timeout addend=1'): {'fold_timeout|1b368405daa9': 1},
+    ('bin/pr-chain', 'fold_timeout addend=3'): {'fold_timeout|1b368405daa9': 1},
+    ('bin/pr-chain', 'heartbeat_interval=900'): {'_shared_batch_activate|5074238c887d': 1},
+    ('bin/pr-chain', 'max=10'): {'open_issues|41a3efc6028b': 1, '_shared_batch_discover_open|972249e82220': 1, '_shared_batch_open_members|4dbd09e87cf7': 1},
+    ('bin/pr-chain', 'max=30'): {'write_open_issues|c0db0045c68c': 1, 'scout|3c8f2d06dd00': 1},
+    ('bin/pr-chain', 'max_age=0'): {'shared_existing_issue_pr|45170d9c16ea': 1, '_shared_batch_discover_open|972249e82220': 1, '_shared_batch_open_members|4dbd09e87cf7': 1, 'pr_info|f373da06db70': 1, 'ci_evidence|6acb2ac996b4': 1},
+    ('bin/pr-chain', 'max_issues addend=0'): {'scout|79e9a6db5ddd': 1},
+    ('bin/pr-chain', 'max_issues addend=5'): {'scout|79e9a6db5ddd': 1},
+    ('bin/pr-chain', 'max_pages=1000'): {'shared_existing_issue_pr|45170d9c16ea': 1},
+    ('bin/pr-chain', 'max_workers=1'): {'shared_resume_all|49bc714a3bde': 1},
+    ('bin/pr-chain', 'maxsplit=2'): {'finding_key|084fa9a9987d': 1},
+    ('bin/pr-chain', 'min=-1'): {'label_prio|c9908abc5512': 1},
+    ('bin/pr-chain', 'min=8'): {'resume_worker_limit|2c27ecb44ee4': 1},
+    ('bin/pr-chain', 'min=9'): {'rank|2fe743f9f779': 1},
+    ('bin/pr-chain', 'min=[9]'): {'label_prio|c9908abc5512': 1},
+    ('bin/pr-chain', 'page=1'): {'batch_runner_diagnosis|8d6a6cbac1d7': 1, 'lost_runner_ci_failures|8867d7eede58': 1, 'lost_runner_ci_failures|8d6a6cbac1d7': 2},
+    ('bin/pr-chain', 'range=10 ** 9'): {'audit_current|ee99a9bcc4c3': 1},
+    ('bin/pr-chain', 'range=8'): {'acquire_resume_worker_slot|77128052567d': 1},
+    ('bin/pr-chain', 'resume_worker_limit return=1'): {'resume_worker_limit|4d9e3bd49f1c': 1},
+    ('bin/pr-chain', 'retries addend=0'): {'build_issue|34f834a4f42b': 1},
+    ('bin/pr-chain', 'retries=1'): {'build_issue|8ce0176b6c75': 1, 'doctor|643db7abe6fd': 1},
+    ('bin/pr-chain', 'retries_left addend=0'): {'issue_retry_policy|52cbe79c0d78': 2},
+    ('bin/pr-chain', 'review_wait addend=0'): {'later_owned|88082e6fc0a2': 1},
+    ('bin/pr-chain', 'secs=0'): {'_shared_agent_failure|ada2a0c06cbf': 1, '_run_agent|206108f40954': 1, '_run_agent|0954bc7ce42f': 1},
+    ('bin/pr-chain', 'sleep=0.1'): {'acquire_resume_worker_slot|e407eeb3425e': 1},
+    ('bin/pr-chain', 'sleep=1'): {'stop_procs_in|e3d43c8269f9': 1},
+    ('bin/pr-chain', 'timeout=2'): {'_spawn|a439239fe5ee': 1, '_spawn|8ffc7e7798ef': 2, '_run_shared_agent|8ffc7e7798ef': 1},
+    ('bin/pr-chain', 'tries addend=0'): {'batch_open_step|8ef3bf060f87': 1},
+    ('bin/pr-chain', 'tries=1'): {'batch_open_step|48f5de7f4ce6': 1},
+    ('bin/pr-chain-board', 'agents=0'): {'running_chains|61150bcf809e': 1},
+    ('bin/pr-chain-board', 'agents=1'): {'running_chains|78977f91a266': 1},
+    ('bin/pr-chain-board', "cap='inf'"): {'run_use|bbe347defac7': 1},
+    ('bin/pr-chain-board', 'codex_usage addend=1'): {'codex_usage|e9f2ddd79c82': 1},
+    ('bin/pr-chain-board', 'compare=120'): {'_run_row|b0e25255b33b': 1},
+    ('bin/pr-chain-board', 'days=0'): {'spend_table|db5b470733dc': 1},
+    ('bin/pr-chain-board', 'days=0.0'): {'spend_table|db5b470733dc': 1},
+    ('bin/pr-chain-board', 'deadline addend=60'): {'log_epoch|fd56f04d9213': 1},
+    ('bin/pr-chain-board', 'first addend=0'): {'note|b224e3d395a9': 1, '_run_row|1b20f4fee305': 1},
+    ('bin/pr-chain-board', 'first addend=80'): {'_run_row|1b20f4fee305': 1},
+    ('bin/pr-chain-board', 'interval addend=6 * 3600'): {'_board_update_background_loop|8d39275c8593': 1},
+    ('bin/pr-chain-board', 'limit=100'): {'pr_rows|1e2a2fd9a101': 1},
+    ('bin/pr-chain-board', 'max_pages=1'): {'pr_rows|1e2a2fd9a101': 1},
+    ('bin/pr-chain-board', 'max_pages=10'): {'pr_rows|1e2a2fd9a101': 1, 'issue_rows|b8380f50490c': 1},
+    ('bin/pr-chain-board', 'merges_age=0'): {'activity_view|49cf38d3b8b3': 1},
+    ('bin/pr-chain-board', 'min=23'): {'activity_view.bucket|5dfe7929b1ab': 1},
+    ('bin/pr-chain-board', 'min=8'): {'read_threads|afd272441ec0': 1},
+    ('bin/pr-chain-board', 'min_interval=0'): {'handle_updates_post|ce95f2dc1f17': 1},
+    ('bin/pr-chain-board', 'range=24'): {'activity_view|d71430d3fd10': 1},
+    ('bin/pr-chain-board', 'reset_retries addend=160'): {'reset_retries|ffb87b7ee96b': 1},
+    ('bin/pr-chain-board', 'retry_capped addend=0'): {'retry_capped|b4eba45293f8': 1},
+    ('bin/pr-chain-board', 'sleep=0.25'): {'_drain_watcher_worker|9a1ef8713b48': 1},
+    ('bin/pr-chain-board', 'sleep=0.8'): {'_trigger_board_restart|e11b6a0968bc': 1},
+    ('bin/pr-chain-board', 'sleep=5'): {'_board_update_background_loop|ac3659fc4098': 1},
+    ('bin/pr-chain-board', 'stale_counts addend=0'): {'issue_pr_references|f2ff8a05075d': 1},
+    ('bin/pr-chain-board', 'timeout=3'): {'_source_revision|eef984b6d79e': 1, '_source_revision|781f2a402827': 1},
+    ('bin/pr-chain-board', 'wait=0'): {'checks|ad866513b82a': 1},
+    ('bin/pr-chain-loop', 'RESUME_SLOTS addend=1'): {'<module>|b8c271d500f4': 3},
+    ('bin/pr-chain-loop', 'backoff_secs addend=0'): {'backoff_secs|e190f018162b': 1},
+    ('bin/pr-chain-loop', 'backoff_secs addend=2'): {'backoff_secs|e190f018162b': 3},
+    ('bin/pr-chain-loop', 'min=60'): {'main|fdd70a10e4ca': 1},
+    ('bin/pr-chain-loop', 'min=8'): {'threads|cfd0c54d3b69': 1},
+    ('bin/pr-chain-loop', 'nap=5'): {'main|b74ece143823': 1},
+    ('bin/pr-chain-loop', 'nap=60'): {'main|fdd70a10e4ca': 1},
+    ('bin/pr-chain-loop', 'range=9'): {'auto_slot|e8b2b661e31a': 1},
+    ('bin/pr-chain-loop', 'sleep=2'): {'main|edeac59b5825': 1},
+    ('bin/pr-chain-loop', 'sleep=5'): {'nap|ac3659fc4098': 1},
+    ('bin/pr-chain-loop', 'waited addend=0'): {'main|69cf98054e99': 1},
+    ('bin/worktree-janitor', "MIN_IDLE_H addend='6'"): {'<module>|dc3cae1af3e3': 1},
+    ('chain/agent_mailbox.py', 'compare=4000'): {'AgentMailbox.submit|1c3aa56efa3b': 1},
+    ('chain/agent_scope.py', 'sleep=0.05'): {'AgentScope.start|613bb31e9904': 1},
+    ('chain/chain_engine.py', "limit_of addend='inf'"): {'limit_of|ba82030494ff': 1},
+    ('chain/chain_engine.py', 'limit_of addend=-1'): {'limit_of|ba82030494ff': 1},
+    ('chain/chain_engine.py', "limits addend='inf'"): {'run|94c258c7dbf3': 1},
+    ('chain/chain_engine.py', 'limits addend=-1'): {'run|94c258c7dbf3': 1},
+    ('chain/chain_steps.py', 'tries addend=0'): {'agent_redesign|a5afdd100b95': 1},
+    ('chain/chain_steps.py', 'tries addend=1'): {'agent_redesign|a5afdd100b95': 1},
+    ('chain/config.py', 'agent_timeout addend=-1'): {'agent_timeout|c1463a2955a7': 1, 'agent_timeout|c81ac72aaebe': 1},
+    ('chain/config.py', 'agent_timeout addend=60'): {'agent_timeout|c1463a2955a7': 1},
+    ('chain/config.py', 'compare=-1'): {'agent_timeout|c1463a2955a7': 1},
+    ('chain/config.py', 'hours addend=6'): {'updates_check_interval_seconds|8e15f3b6ac8c': 1},
+    ('chain/config.py', 'max=60'): {'updates_check_interval_seconds|0f09cfe419ab': 1},
+    ('chain/config.py', 'raw_interval addend=6'): {'Cfg.load|ceebd3c791e0': 2},
+    ('chain/config.py', 'raw_minutes addend=20'): {'Cfg.load|198d8e643dad': 2},
+    ('chain/config.py', 'updates_check_interval_hours=6'): {'Cfg.load|8ea950df383c': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=0'): {'Cfg.load|7324284734e4': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=1440'): {'Cfg.load|7324284734e4': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=20'): {'Cfg.load|7324284734e4': 1},
+    ('chain/container_egress.py', 'sleep=0.1'): {'DockerEgressNetwork._wait_ready|e407eeb3425e': 1},
+    ('chain/container_egress.py', 'timeout=2'): {'DockerEgressNetwork._wait_ready|8562f9af1059': 1},
+    ('chain/controlled_agent.py', 'run(interval)=0.1'): {'run|8169b9926488': 1},
+    ('chain/controlled_agent.py', 'run_registered(interval)=0.1'): {'run_registered|1985d06a5eaa': 1},
+    ('chain/dependencies.py', '_MAX_VERSION_COMPONENT_DIGITS=4300'): {'<module>|a561f86e6231': 1},
+    ('chain/dependencies.py', 'compare=3'): {'_package_summary|0791c899c817': 1},
+    ('chain/dependencies.py', 'maxsplit=1'): {'metadata_only_findings|c28352c8f460': 1},
+    ('chain/egress_proxy.py', 'CLIENT_HELLO_TIMEOUT=10'): {'<module>|a2e1ad52b341': 1},
+    ('chain/egress_proxy.py', 'TLS_RECORD_LIMIT=16384'): {'<module>|9da62408ba46': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=0'): {'EgressProxyServer.__init__|ecd37f2367bc': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=1'): {'EgressProxyServer.log_blocked|199554aa7e4b': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=1001'): {'EgressProxyServer.log_blocked|0d1f318a101f': 1},
+    ('chain/egress_proxy.py', 'compare=1000'): {'EgressProxyServer.log_blocked|4741599e7e03': 1, 'EgressProxyServer.log_blocked|89bf7828d8da': 1},
+    ('chain/egress_proxy.py', 'default=3128'): {'main|bcee2ce8565e': 1},
+    ('chain/egress_proxy.py', 'limit=1000'): {'EgressProxyServer.log_blocked|bfc1a3059859': 1},
+    ('chain/egress_proxy.py', 'settimeout=10'): {'EgressProxyHandler.do_CONNECT|5a2edfcc4617': 1},
+    ('chain/egress_proxy.py', 'settimeout=30'): {'EgressProxyHandler.do_CONNECT|d403d24cf8e2': 1, 'EgressProxyHandler.do_CONNECT|68f999053979': 1},
+    ('chain/egress_proxy.py', 'timeout=60'): {'EgressProxyHandler._tunnel|8c0946d20cf8': 1},
+    ('chain/github.py', 'EX_LIMITED=75'): {'<module>|1116e4558786': 1},
+    ('chain/github.py', "_limit_answer addend='0'"): {'_limit_answer|0aba361aa176': 1},
+    ('chain/github.py', '_limit_answer addend=(403, 429)'): {'_limit_answer|0aba361aa176': 1},
+    ('chain/github.py', 'compare=1000'): {'Client.issue_dependency_counts|b2c8250f8ea1': 1},
+    ('chain/github.py', 'issue_dependency_counts(max_pages)=1000'): {'Client.issue_dependency_counts|585092f527df': 1},
+    ('chain/github.py', 'issues(max_pages)=10'): {'Client.issues|ebdc7ffd8914': 1},
+    ('chain/github.py', 'limited=0'): {'Guard.trip.f|154e70a004ae': 1, 'Guard._update|9b880703f976': 1},
+    ('chain/github.py', 'max_age=0'): {'Client.get_forever|0f295bdcdaee': 1, 'Client.files|3cb9fb002110': 1, 'Client.prs|6d39332bbe0a': 1},
+    ('chain/github.py', 'max_pages=30'): {'Client.files|3cb9fb002110': 1},
+    ('chain/github.py', 'prs(max_pages)=10'): {'Client.prs|486eb97f8b72': 1},
+    ('chain/github.py', 'strikes addend=0'): {'Guard.trip.f|3f81dd8c1fab': 2},
+    ('chain/github.py', 'strikes addend=1'): {'Guard.trip.f|3f81dd8c1fab': 1},
+    ('chain/github.py', 'strikes=0'): {'Guard.observe.f|5e9d150800fc': 1, 'Guard._read|0af99c273427': 1},
+    ('chain/merge_flow.py', "GIT_HTTP_LOW_SPEED_LIMIT='1000'"): {'<module>|c0e62f5bf04d': 1},
+    ('chain/merge_flow.py', 'land_window return=0'): {'land_window|b2bbc444950f': 1},
+    ('chain/merge_flow.py', 'land_window return=1'): {'land_window|4d9e3bd49f1c': 3},
+    ('chain/merge_flow.py', 'land_window return=2'): {'land_window|7ed7e807c39d': 1},
+    ('chain/merge_flow.py', 'max=10'): {'_gh_open_prs|a13f6db6d711': 1},
+    ('chain/merge_flow.py', 'max_pages=10'): {'_gh_open_prs|292e643fd95b': 1},
+    ('chain/merge_flow.py', 'minutes_to_land=1'): {'plan|5f765dc51a05': 1},
+    ('chain/place_log.py', "limit addend='inf'"): {'_state_from_log|222100a0c3eb': 2},
+    ('chain/place_log.py', "limit='inf'"): {'_write|a19d2ddaaa35': 1},
+    ('chain/place_log.py', 'limit=-1'): {'_write|a19d2ddaaa35': 1},
+    ('chain/procs.py', 'timeout=2'): {'pid_alive|c43171b3e5ab': 1},
+    ('chain/recovery.py', 'maxsplit=1'): {'process_start|e1b0fb6aa183': 1},
+    ('chain/recovery.py', 'min=0.1'): {'acquire_stage_lock|9316be896f32': 1},
+    ('chain/recovery.py', 'sleep=0.1'): {'wait_for_agent|e407eeb3425e': 1, 'acquire_stage_lock|9316be896f32': 1},
+    ('chain/report.py', 'agent_secs=0.0'): {'build|c37f3eec0a71': 1},
+    ('chain/report.py', 'secs addend=0'): {'build|1e9f2e2fc0b3': 1},
+    ('chain/runners.py', 'Timer=0.0'): {'ManagedCloudRunner._schedule_cleanup|02138b174e72': 1},
+    ('chain/runners.py', '__init__(per_host_limit)=1'): {'SSHRunner.__init__|3a028e0d7a57': 1},
+    ('chain/runners.py', '_timer addend=0.0'): {'ManagedCloudRunner._schedule_cleanup|02138b174e72': 1},
+    ('chain/screenshot_quality.py', 'compare=5'): {'screenshot_problems|de23e3d2e266': 1},
+    ('chain/screenshot_quality.py', 'screenshot_color_count(limit)=5'): {'screenshot_color_count|dfb6ef316668': 1},
+    ('chain/shared_authority.py', 'GITHUB_RESET_SECONDS=3600'): {'<module>|da98aa89bbe0': 1},
+    ('chain/shared_authority.py', 'GIT_TIMEOUT_RC=124'): {'<module>|ceb35ee7046e': 1},
+    ('chain/shared_authority.py', '__init__(heartbeat_interval_seconds)=900.0'): {'SharedAuthority.__init__|d7c4f45a4618': 1},
+    ('chain/shared_authority.py', '__init__(max_state_retries)=8'): {'SharedAuthority.__init__|d7c4f45a4618': 1},
+    ('chain/shared_authority.py', '__init__(verify_delay_seconds)=10.0'): {'SharedAuthority.__init__|d7c4f45a4618': 1},
+    ('chain/shared_authority.py', 'heartbeat_interval addend=900'): {'SharedAuthority.from_config|0c1109aee796': 1},
+    ('chain/shared_authority.py', 'range=3'): {'SharedAuthority.observe_staleness|585c973ffc58': 1},
+    ('chain/shared_authority.py', 'timeouts=0'): {'GitPushRefStore.compare_and_swap|2e5406a65e22': 1},
+    ('chain/shared_authority.py', 'verify_delay_seconds=10'): {'SharedAuthority.from_config|74f4f144657e': 1},
+    ('chain/shared_batch.py', 'range=8'): {'_BatchAuthority._begin_effect_locked|b1aff509363a': 1, '_BatchAuthority._finish_effect_locked|9226aab15e05': 1, '_BatchAuthority._update_branch_locked|5f47f68deacb': 1, '_BatchAuthority.retry_pending_timeline_effect|bb68e1dad121': 1},
+    ('chain/shared_capacity.py', 'max_focus addend=-1'): {'reserve|0232a7df8e61': 1},
+    ('chain/shared_capacity.py', 'max_open_prs addend=-1'): {'reserve|6eea80d4d1f4': 1},
+    ('chain/shared_capacity.py', 'range=12'): {'release_held_ci_wait|7b2155765ecb': 1, 'reserve|f2f7d8f7c824': 1},
+    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1024'): {'<module>|f5b11c7619fc': 1},
+    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_TOTAL_BYTES=64 * 1024 * 1024'): {'<module>|a4e16b9be024': 1},
+    ('chain/shared_checkpoint.py', '__init__(checkpoint_interval)=15 * 60'): {'WorkerSupervisor.__init__|660ac22635e7': 1},
+    ('chain/shared_checkpoint.py', '__init__(heartbeat_interval)=15 * 60'): {'WorkerSupervisor.__init__|660ac22635e7': 1},
+    ('chain/shared_checkpoint.py', '__init__(poll_interval)=0.25'): {'WorkerSupervisor.__init__|660ac22635e7': 1},
+    ('chain/shared_checkpoint.py', "compare='040000'"): {'_load_artifact|8334ab11b5be': 1},
+    ('chain/shared_checkpoint.py', 'maxsplit=1'): {'_is_obvious_placeholder|47d52cf54943': 1},
+    ('chain/shared_checkpoint.py', 'range=3'): {'restore_for_resource|76b840522c37': 1, 'read_checkpoint_manifest_for_resource|2f3d70521df4': 1},
+    ('chain/shared_checkpoint.py', 'timeout=0'): {'WorkerSupervisor.checkpoint_now|316146647457': 2},
+    ('chain/shared_config.py', 'file_limit addend=8388608'): {'load_manifest|cf65ea05c3fc': 1},
+    ('chain/shared_config.py', 'interval addend=6 * 3600'): {'validate_workflow|555af21e6bed': 1},
+    ('chain/shared_config.py', 'range=4'): {'validate_workflow|0e88c3f39a5c': 1},
+    ('chain/shared_config.py', 'total_limit addend=67108864'): {'load_manifest|6908f51b2a95': 1},
+    ('chain/shared_config.py', 'valid_interval addend=0'): {'validate_workflow|3eceb33875c1': 1},
+    ('chain/shared_environments.py', 'range=12'): {'_register|5acf4c418e53': 1},
+    ('chain/shared_steps.py', '_retryable_state_fields addend=1'): {'_retryable_state_fields|f5750e7b88b8': 1},
+    ('chain/shared_steps.py', 'build_error_retry_at addend=1'): {'shared_build|85651b600672': 1},
+    ('chain/shared_steps.py', 'checkpoint_interval addend=900'): {'_start_supervisor|ca489c3394eb': 1},
+    ('chain/shared_steps.py', 'deadline addend=1'): {'shared_build|85651b600672': 1, '_resting_state_fields|438cc6c81160': 1},
+    ('chain/shared_steps.py', 'deadline addend=2'): {'_resting_state_fields|438cc6c81160': 1},
+    ('chain/shared_steps.py', 'deadline addend=3600'): {'_resting_state_fields|438cc6c81160': 1},
+    ('chain/shared_steps.py', 'delay_seconds=10'): {'shared_scout|cd29b807d536': 1},
+    ('chain/shared_steps.py', 'heartbeat_interval addend=900'): {'_start_supervisor|6160daf2cb58': 1},
+    ('chain/shared_steps.py', 'interval addend=6 * 3600'): {'shared_scout|91d334386e74': 1},
+    ('chain/shared_steps.py', "limit addend='inf'"): {'_open_pr_places_full|7736733d3b01': 1},
+    ('chain/shared_steps.py', "limit_focus addend='inf'"): {'_verify|704f4b95ccdc': 1},
+    ('chain/shared_steps.py', "limit_open addend='inf'"): {'_verify|f566f16dfba0': 1},
+    ('chain/shared_steps.py', 'max_age=0'): {'_open_prs|4ac0ea6b0601': 1, '_open_issues|188686f385a4': 1, '_native_dependency_counts|0024b2ddf665': 1, '_has_repro|00be6d8c05aa': 1, '_reconcile_dependency_readiness|856b7c7fcce5': 1},
+    ('chain/shared_steps.py', 'max_hours addend=8'): {'_resting_state_fields|f2b096ade1f9': 2},
+    ('chain/shared_steps.py', 'max_issues addend=0'): {'shared_scout|6b23f244bbbd': 1},
+    ('chain/shared_steps.py', 'max_pages=1000'): {'_open_prs|4ac0ea6b0601': 1, '_open_issues|188686f385a4': 1, '_native_dependency_counts|0024b2ddf665': 1},
+    ('chain/shared_steps.py', 'range=4'): {'_eligible_issues|e78eae3acbc1': 1, '_handoff_retry_candidates|e78eae3acbc1': 1, 'preview_prs|cfc8e21abfdf': 1, '_choose|cfc8e21abfdf': 1},
+    ('chain/shared_steps.py', 'retries=1'): {'_retryable_state_fields|f5750e7b88b8': 1},
+    ('chain/shared_steps.py', 'retry_cap_hit addend=0'): {'finish|94e822dd9c70': 1},
+    ('chain/shared_steps.py', 'stage addend=1000'): {'finish|6136e0968f64': 1},
+    ('chain/shared_steps.py', 'timeout=0'): {'_final_parked_checkpoint|9b0d1e850b62': 1},
+    ('chain/shared_steps.py', 'tries addend=0'): {'_wake_satisfied|21ba90ffe558': 1},
+    ('chain/shared_steps.py', 'workflow_cap addend=5'): {'shared_scout|d85db0671af3': 1},
+    ('chain/shared_worker.py', '__init__(max_file_bytes)=8 * 1024 * 1024'): {'IsolatedCommand.__init__|dc356325576d': 1},
+    ('chain/shared_worker.py', '__init__(max_total_bytes)=64 * 1024 * 1024'): {'IsolatedCommand.__init__|dc356325576d': 1},
+    ('chain/shared_worker.py', '_private_git_copy(max_file_bytes)=8 * 1024 * 1024'): {'_private_git_copy|e2115f18ebb7': 1},
+    ('chain/shared_worker.py', '_private_git_copy(max_total_bytes)=64 * 1024 * 1024'): {'_private_git_copy|e2115f18ebb7': 1},
+    ('chain/shared_worker.py', "deadline addend='inf'"): {'_container_supervisor|3e0d5ede712c': 1},
+    ('chain/shared_worker.py', 'deadline addend=0.1'): {'_container_supervisor|3e0d5ede712c': 2},
+    ('chain/shared_worker.py', 'isolated_command(max_file_bytes)=8 * 1024 * 1024'): {'isolated_command|ddf62be01962': 1},
+    ('chain/shared_worker.py', 'isolated_command(max_total_bytes)=64 * 1024 * 1024'): {'isolated_command|ddf62be01962': 1},
+    ('chain/shared_worker.py', 'max=0.1'): {'_container_supervisor|3e0d5ede712c': 1},
+    ('chain/shared_worker.py', 'timeout=0.1'): {'_container_supervisor|061e7ecb2262': 1},
+    ('chain/shared_worker.py', 'timeout=3'): {'_stop_container_child|5b2830d9893c': 2, 'ContainerWorkerProcess.stop|196ad22f14ab': 1},
+    ('chain/spend_simulate.py', 'MIN_SAMPLES=3'): {'<module>|a9481991a0e9': 1},
+    ('chain/spend_simulate.py', 'compare=20'): {'estimate|5e3702aa48e2': 1},
+    ('chain/ui_shoot.py', 'compare=5'): {'<module>|174540269f12': 1},
+    ('chain/config.py', 'updates_check_interval_seconds addend=3600'): {'updates_check_interval_seconds|0f09cfe419ab': 1},
+    ('chain/github.py', 'limited=1'): {'Guard.trip.f|154e70a004ae': 1},
+    ('chain/merge_flow.py', 'waiting addend=1'): {'plan|42e011e5143e': 1},
+    ('chain/shared_publisher.py', 'timeline_retry_after_ms addend=3600000'): {'timeline_retry_after_ms|5b9e49882518': 1},
+    ('chain/spend_simulate.py', 'secs addend=0'): {'estimate|49b0cdd9d1ad': 1},
+    ('chain/spend_simulate.py', 'secs addend=1'): {'estimate|49b0cdd9d1ad': 1},
+    ('bin/pr-chain', 'fold_timeout addend=0'): {'fold_timeout|1b368405daa9': 1},
+    ('bin/pr-chain', 'cooldown_seconds addend=0.999'): {
+        'issue_retry_policy|bece839c4685': 1, 'issue_retry_policy|89028960e026': 1},
+    ('bin/pr-chain', 'limit addend=60'): {
+        'batch_runner_retry_pending|f5a9b563c73f': 1, 'batch_retry_runner|f5a9b563c73f': 1},
+    ('bin/pr-chain', 'window_hours addend=3600'): {'issue_retry_policy|820e1b8195fc': 1},
+    ('bin/pr-chain-board', '_updates_interval_hours addend=3600'): {'_updates_interval_hours|2909ed90e536': 1},
+    ('bin/pr-chain-board', 'hours addend=3600'): {'activity_view|d71430d3fd10': 1},
+    ('bin/worktree-janitor', 'idle_hours addend=3600'): {'idle_hours|648e9be73c79': 1},
+}
+
+
+class EveryNumberIsASetting(unittest.TestCase):
+    def test_source_holds_no_hidden_number(self):
+        found, used = [], Counter()
+        expected = {
+            (name, entry, context): count
+            for (name, entry), contexts in FIXED_CONTEXTS.items()
+            for context, count in contexts.items()
+        }
+        for pattern in SCANNED:
+            for path in sorted(ROOT.glob(pattern)):
+                if not path.is_file():
+                    continue
+                name = path.relative_to(ROOT).as_posix()
+                for line, entry, context in scan(path.read_text(encoding="utf-8"), include_context=True):
+                    site = (name, entry, context)
+                    if site in expected and used[site] < expected[site]:
+                        used[site] += 1
+                    else:
+                        found.append(f"{name}:{line}: {entry}")
+        self.assertEqual(found, [], "hardcoded: add a setting to config.TUNING, or a reason to FIXED")
+        self.assertEqual(set(FIXED_CONTEXTS), set(FIXED), "every FIXED reason needs exact source contexts")
+        self.assertEqual(dict(used), expected, "FIXED source contexts that no longer match")
+
+    def test_the_scan_sees_each_kind(self):
+        source = ("X_CAP = 4\ndef f(timeout=9): time.sleep(7)\nrun(timeout=3 * 60)\n"
+                  "def fold_timeout(): return sum(checks) + 120\nfor _ in range(6): pass\n"
+                  "def wait_for_result(duration=0): return 0\n")
+        self.assertEqual({entry for _, entry in scan(source)},
+                         {"X_CAP=4", "f(timeout)=9", "sleep=7", "timeout=3 * 60",
+                          "fold_timeout addend=120", "range=6", "wait_for_result(duration)=0",
+                          "wait_for_result return=0"})
+
+    def test_defaults_are_todays_values(self):
+        self.assertEqual({name: row[0] for name, row in config.TUNING.items()}, DEFAULTS)
+        for name, value in DEFAULTS.items():
+            self.assertIs(type(config.TUNING[name][0]), type(value), name)
+
+    def test_every_setting_is_read_by_the_code(self):
+        text = "".join(path.read_text(encoding="utf-8") for pattern in SCANNED for path in ROOT.glob(pattern)
+                      if path.is_file())
+        read = set(re.findall(r"""\btune\(\s*["'](\w+)["']""", text))
+        self.assertEqual(sorted(set(DEFAULTS) - read), [])
+
+
+class ChangedValuesReachTheCode(unittest.TestCase):
+    def resumed(self, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for number in (12, 13, 14):
+                state = work / "prs" / str(number) / "STATE.json"
+                state.parent.mkdir(parents=True)
+                state.write_text(json.dumps({"status": "WAITING-CI"}))
+            started = []
+
+            def run(_globals, number, _args, **_kwargs):
+                started.append(number)
+                return "IDLE"
+
+            shared = pc.chain_engine.shared_steps
+            with (patch.object(sys, "argv", ["pr-chain", *args]), patch.object(pc, "WORK", work),
+                  patch.object(pc, "STOPFILE", work / "STOP"), patch.object(pc, "DRY", False),
+                  patch.object(pc.CFG, "land_mode", "pr"), patch.object(pc, "backup_config"),
+                  patch.object(pc, "with_lock", side_effect=lambda go, key: go()),
+                  patch.object(pc, "exclusion", return_value=None),
+                  patch.object(pc, "pr_info", return_value={"state": "OPEN"}),
+                  patch.object(pc, "resume_worker_limit", return_value=2),
+                  patch.object(pc, "acquire_resume_worker_slot", side_effect=lambda _limit: SimpleNamespace(close=lambda: None)),
+                  patch.object(shared, "init"), patch.object(shared, "remote_resume_candidates", return_value=[]),
+                  patch.object(pc.chain_engine, "run", side_effect=run), patch("builtins.print")):
+                pc.main()
+            return sorted(started)
+
+    def test_fold_timeout_floor_without_custom_merge_checks(self):
+        with (patch.dict(config.CFG.tuning, {"fold_timeout_floor_seconds": 1200}),
+              patch.object(pc.CFG, "merge_checks", [])):
+            self.assertEqual(pc.fold_timeout(), 1200)
+
+    def test_fold_timeout_overhead_is_tunable(self):
+        with (patch.dict(config.CFG.tuning, {
+                  "fold_timeout_floor_seconds": 1,
+                  "fold_timeout_overhead_seconds": 20,
+                  "merge_check_timeout_seconds": 10,
+              }),
+              patch.object(pc.CFG, "merge_checks", [{"name": "custom-check"}])):
+            self.assertEqual(pc.fold_timeout(), 30)
+
+    def test_ownership_wait_setting_reaches_supervisor(self):
+        supervisor = shared_checkpoint.WorkerSupervisor(heartbeat=lambda: True)
+        supervisor._thread = SimpleNamespace(is_alive=lambda: True)
+        with (patch.dict(config.CFG.tuning, {"ownership_wait_seconds": 2}),
+              patch.object(shared_checkpoint.time, "monotonic", side_effect=[10, 12, 100]) as monotonic,
+              patch.object(supervisor._stop, "wait", return_value=False),
+              self.assertRaises(shared_checkpoint.OwnershipLost)):
+            supervisor.assert_owned()
+        self.assertEqual(monotonic.call_count, 2)
+
+    def test_pending_effect_poll_setting_reaches_wait(self):
+        shared = pc.chain_engine.shared_steps
+        latest = SimpleNamespace(record=SimpleNamespace(
+            pending_effect={"kind": "stage-comment"}, generation="generation", run_id="run"))
+        owner = SimpleNamespace(
+            authority=SimpleNamespace(read=lambda _resource: latest), resource="resource",
+            generation="generation", run_id="run", supervisor=None)
+        waits = []
+        with (patch.dict(config.CFG.tuning, {"pending_effect_poll_seconds": 0.25}),
+              patch.object(shared.time, "monotonic", side_effect=[10, 10, 11]),
+              patch.object(shared.time, "sleep", waits.append),
+              patch.object(shared, "_reconcile_pending_effect", return_value=True)):
+            self.assertTrue(shared._own_write_is_finished(SimpleNamespace(), owner, 1))
+        self.assertEqual(waits, [0.25])
+
+    def test_branch_update_wait_respects_nonmultiple_setting(self):
+        info = {"isCrossRepository": True, "headRefOid": "old"}
+        waits = []
+        with (patch.dict(config.CFG.tuning, {"branch_update_wait_seconds": 6, "branch_update_poll_seconds": 4}),
+              patch.object(pc, "fetch", return_value="main"),
+              patch.object(pc, "branch_head", return_value="old"),
+              patch.object(pc, "needs_main", return_value=True),
+              patch.object(pc, "sh", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")),
+              patch.object(pc, "pr_info", return_value=info), patch.object(pc, "ledger"),
+              patch.object(pc.time, "sleep", waits.append), patch.object(pc, "DRY", False),
+              self.assertRaises(RuntimeError) as raised):
+            pc.fold(1, info)
+        self.assertEqual(waits, [4, 2])
+        self.assertIn("within 6 s", str(raised.exception))
+
+    def test_resume_count(self):
+        with patch.dict(config.CFG.tuning, {"resume_prs_per_pass": 2}):
+            self.assertEqual(self.resumed("resume"), [12, 13])
+            self.assertEqual(self.resumed("resume", "--count", "1"), [12])
+        self.assertEqual(self.resumed("resume"), [12, 13, 14])
+
+    def test_auto_count(self):
+        for args, laps in ((["auto"], 3), (["auto", "--count", "2"], 2)):
+            ran = []
+            with (patch.dict(config.CFG.tuning, {"auto_prs_per_pass": 3}), patch.object(sys, "argv", ["pr-chain", *args]),
+                  patch.object(pc, "DRY", False), patch.object(pc, "backup_config"), patch("builtins.print"),
+                  patch.object(pc, "STOPFILE", ROOT / "no-stop"),
+                  patch.object(pc, "with_lock", side_effect=lambda go, key: go()),
+                  patch.object(pc, "_run_workflow", side_effect=lambda *a, ran=ran, **k: ran.append(1) or "DONE")):
+                pc.main()
+            self.assertEqual(len(ran), laps, args)
+
+    def test_ci_poll_wait(self):
+        waits = []
+        with (patch.dict(config.CFG.tuning, {"ci_poll_seconds": 7}), patch.object(pc, "DRY", False),
+              patch.object(pc, "pr_checks", side_effect=[OSError("x"), {"headRefOid": "new"}]),
+              patch.object(pc.time, "sleep", waits.append)):
+            self.assertEqual(pc.wait_ci(1, "old"), "HEAD-MOVED")
+        self.assertEqual(waits, [7])
+
+    def test_ci_poll_does_not_extend_configured_wait_deadline(self):
+        clock, waits = [0], []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            clock[0] += seconds
+
+        with (patch.dict(config.CFG.tuning, {"ci_wait_minutes": 1, "ci_poll_seconds": 3600}),
+              patch.object(pc, "DRY", False), patch.object(pc, "pr_checks", side_effect=OSError("offline")),
+              patch.object(pc.time, "time", side_effect=lambda: clock[0]),
+              patch.object(pc.time, "sleep", side_effect=sleep)):
+            self.assertEqual(pc.wait_ci(1, "head"), "TIMEOUT")
+        self.assertLessEqual(clock[0], 60, f"CI wait exceeded its configured deadline by sleeping {waits}")
+
+    def test_command_time_limit(self):
+        with patch.dict(config.CFG.tuning, {"command_timeout_seconds": 11}), patch.object(pc, "_spawn") as spawn:
+            pc.sh("true")
+        self.assertEqual(spawn.call_args.kwargs["timeout"], 11)
+
+    def test_changed_ui_viewport_settings_reach_the_prompt(self):
+        sizes = {
+            "ui_screenshot_desktop_width_pixels": 1000,
+            "ui_screenshot_desktop_height_pixels": 700,
+            "ui_screenshot_tablet_width_pixels": 900,
+            "ui_screenshot_tablet_height_pixels": 1100,
+            "ui_screenshot_phone_width_pixels": 360,
+            "ui_screenshot_phone_height_pixels": 780,
+        }
+        with patch.dict(config.CFG.tuning, sizes):
+            self.assertEqual(pc.ui_viewports(), "desktop=1000x700,tablet=900x1100,phone=360x780")
+
+    def test_changed_ui_wait_settings_reach_the_prompt(self):
+        with patch.dict(config.CFG.tuning, {
+            "ui_screenshot_load_wait_milliseconds": 1200,
+            "ui_screenshot_theme_wait_milliseconds": 250,
+        }):
+            self.assertEqual(pc.ui_waits(), "load=1200,theme=250")
+
+    def test_environment_registry_settings_reach_normal_registration(self):
+        shared = pc.chain_engine.shared_steps
+        captured = {}
+        ctx = SimpleNamespace(pc=SimpleNamespace(DRY=False, REPO="org/repo"),
+                              shared=SimpleNamespace(workflow={}, config={}))
+        with (patch.dict(config.CFG.tuning, {"environment_refresh_seconds": 120, "environment_stale_seconds": 300}),
+              patch.object(config, "SHARED_PATHS", {"environments": Path("/tmp/env-registry.json")}),
+              patch.object(shared, "_authority", return_value=SimpleNamespace(store="store")),
+              patch.object(shared, "_run_identity", return_value=("environment", "run")),
+              patch.object(shared, "checkpoint_config_version", return_value="fingerprint"),
+              patch("shared_environments.register", side_effect=lambda *args, **kwargs: captured.update(kwargs))):
+            shared._register_environment(ctx)
+        self.assertEqual((captured["refresh_seconds"], captured["stale_after_seconds"]), (120, 300), captured)
+
+    def test_environment_registry_keeps_workflow_heartbeat_when_not_tuned(self):
+        shared = pc.chain_engine.shared_steps
+        captured = {}
+        ctx = SimpleNamespace(
+            pc=SimpleNamespace(DRY=False, REPO="org/repo"),
+            shared=SimpleNamespace(
+                workflow={"parallel_services": {"heartbeat": {"interval_seconds": 120, "missed_before_stale": 2}}},
+                config={"settings": {"repo": {"slug": "org/repo"}}, "workflow": {}},
+            ),
+        )
+        with (patch.dict(config.CFG.tuning, {}, clear=True),
+              patch.object(config, "SHARED_PATHS", {"environments": Path("/tmp/env-registry.json")}),
+              patch.object(shared, "_authority", return_value=SimpleNamespace(store="store")),
+              patch.object(shared, "_run_identity", return_value=("environment", "run")),
+              patch("shared_environments.register", side_effect=lambda *args, **kwargs: captured.update(kwargs))):
+            shared._register_environment(ctx)
+        self.assertEqual((captured["refresh_seconds"], captured["stale_after_seconds"]), (120, 240), captured)
+
+    def test_build_rest_max_hours_caps_both_rest_state_paths(self):
+        head = "a" * 40
+        limits = dict(pc.LIM, rest_hours_max=8)
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "STATE.json"
+            state_path.write_text(json.dumps({"head": head, "rests": {head: 2}}))
+            local = {}
+            state_pc = SimpleNamespace(
+                LIM=limits,
+                state_path=lambda _pr: state_path,
+                pr_info=lambda *_args, **_kwargs: {},
+                branch_head=lambda _info: None,
+                log=lambda _message: None,
+            )
+            ctx = SimpleNamespace(pr=1, head=head, prev=None, shared=SimpleNamespace(restored_state={}), pc=state_pc)
+            with (patch.dict(config.CFG.tuning, {"build_rest_max_hours": 2}),
+                  patch.object(pc, "LIM", limits), patch.object(pc, "state_path", lambda _pr: state_path),
+                  patch.object(pc, "live_head", return_value=head), patch.object(pc, "set_state", side_effect=lambda _pr, **row: local.update(row)),
+                  patch.object(pc, "chain_label"), patch.object(pc, "ledger"), patch.object(pc, "release"),
+                  patch.object(pc, "cleanup_pr"), patch.object(pc, "DRY", True)):
+                shared = pc.chain_engine.shared_steps._resting_state_fields(ctx)
+                pc.die(1, "RESTING", "repeated failure")
+        self.assertLess(shared["rest_until"] - time.time(), 3 * 3600)
+        self.assertLess(local["rest_until"] - time.time(), 3 * 3600)
+
+
+class Loading(unittest.TestCase):
+    def load(self, tuning):
+        cfg = config.Cfg()
+        cfg.load({"tuning": tuning}, env={}, near=ROOT, fallback=ROOT)
+        return cfg
+
+    def test_value_is_kept(self):
+        self.assertEqual(self.load({"ci_poll_seconds": 5, "ci_minutes_estimate": 9}).tuning,
+                         {"ci_poll_seconds": 5, "ci_minutes_estimate": 9})
+
+    def test_fractional_pending_effect_poll_interval_is_accepted(self):
+        self.assertEqual(self.load({"pending_effect_poll_seconds": 0.5}).tuning,
+                         {"pending_effect_poll_seconds": 0.5})
+
+    def test_bad_values_are_refused_by_name(self):
+        for name, value in (("ci_poll_seconds", "60"), ("ci_poll_seconds", True), ("ci_poll_seconds", 1.5),
+                            ("ci_poll_seconds", -1), ("resume_prs_per_pass", -2), ("github_low_water_fraction", 2),
+                            ("ci_minutes_estimate", float("nan")), ("no_such_setting", 1)):
+            with self.assertRaises(SystemExit) as raised:
+                self.load({name: value})
+            message = str(raised.exception)
+            self.assertIn(name, message)
+            self.assertNotIn("\n", message)
+        with self.assertRaises(SystemExit):
+            self.load([1])
+
+    def test_shared_json_configuration(self):
+        settings = json.loads((Path(__file__).with_name("test-settings.json")).read_text())
+        path = Path(fixture_config.make({**settings, "tuning": {"ci_poll_seconds": "soon"}}))
+        with self.assertRaises(SystemExit) as raised:
+            config._configure_manifest(path)
+        self.assertIn("ci_poll_seconds", str(raised.exception))
+
+    def test_fingerprint_ignores_tuning(self):
+        from shared_steps import checkpoint_config_version
+
+        manifest = {"settings": {"repo": {"slug": "a/b"}}, "workflow": {}}
+        tuned = {"settings": {**manifest["settings"], "tuning": {"ci_poll_seconds": 5}}, "workflow": {}}
+        empty = {"settings": {**manifest["settings"], "tuning": {}}, "workflow": {}}
+        self.assertEqual(checkpoint_config_version(manifest), checkpoint_config_version(tuned))
+        self.assertEqual(checkpoint_config_version(manifest), checkpoint_config_version(empty))
+
+
+if __name__ == "__main__":
+    unittest.main()
