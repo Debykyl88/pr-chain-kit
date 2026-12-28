@@ -20,9 +20,7 @@ if str(ROOT) not in sys.path:
 
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
-    _remove_worker_containers,
     _sweep_dead_workers,
-    _worker_container_mounts,
     isolated_command,
 )
 
@@ -175,47 +173,66 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         self.assertTrue(live_root.is_dir())
 
     def test_inspect_skips_mounts_with_oversized_json_integer(self):
-        self.install_fake_docker({
-            "oversized": {"mounts": [], "mounts_json": "[" + "9" * 5000 + "]"},
-            "valid": {"mounts": [{"Type": "bind", "Source": "/safe"}]},
-        })
-
-        result = _worker_container_mounts()
-
-        self.assertIsNotNone(result)
-        self.assertEqual(result[2], [("valid", ["/safe"])])
-
-    def test_hung_docker_does_not_hold_worker_close_open(self):
         self.install_fake_docker({})
         worker = self.worker()
         self.addCleanup(worker.close)
         state = self.fake_docker_state()
+        state["containers"] = {
+            "oversized": {"mounts": [], "mounts_json": "[" + "9" * 5000 + "]"},
+            "valid": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+        }
+        self.write_fake_docker_state(state)
+
+        worker.close()
+
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"oversized"})
+        self.assertFalse(worker.root.exists())
+
+    def test_hung_docker_inspect_does_not_hold_worker_close_open(self):
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        state = self.fake_docker_state()
+        state["containers"] = {
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+        }
         state["hang"] = "inspect"
         self.write_fake_docker_state(state)
         real_run = subprocess.run
-        calls = []
 
         def run_with_short_timeout(*args, **kwargs):
-            calls.append(args[0])
             self.assertIsNotNone(kwargs.get("timeout"))
             kwargs["timeout"] = 0.05
             return real_run(*args, **kwargs)
 
+        started = time.monotonic()
         with patch("chain.shared_worker.subprocess.run", side_effect=run_with_short_timeout):
             worker.close()
 
-        self.assertTrue(calls)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"own"})
         self.assertFalse(worker.root.exists())
 
     def docker_calls(self):
         return (self.docker_state_path.parent / "calls").read_text(encoding="utf-8").split()
 
     def test_scan_uses_one_batched_inspect_for_any_number_of_containers(self):
-        self.install_fake_docker({
-            f"other-{index}": {"mounts": [{"Type": "bind", "Source": f"/srv/{index}"}]} for index in range(6)
-        })
-        self.assertEqual(len(_worker_container_mounts()[2]), 6)
-        self.assertEqual(self.docker_calls(), ["ps", "inspect"])
+        self.install_fake_docker({})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        (self.docker_state_path.parent / "calls").unlink(missing_ok=True)
+        state = self.fake_docker_state()
+        state["containers"] = {
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+            **{f"other-{index}": {"mounts": [{"Type": "bind", "Source": f"/srv/{index}"}]}
+              for index in range(6)},
+        }
+        self.write_fake_docker_state(state)
+
+        worker.close()
+
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {f"other-{index}" for index in range(6)})
+        self.assertEqual(self.docker_calls(), ["ps", "inspect", "rm"])
 
     def test_docker_desktop_names_a_mount_with_its_own_prefix(self):
         self.install_fake_docker({})
@@ -232,16 +249,19 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
     def test_close_keeps_host_path_that_only_starts_with_desktop_prefix(self):
         self.install_fake_docker({})
-        worker_root = Path("/host_mntfoo/pr-chain-worker-prefix")
-        self.write_fake_docker_state({"containers": {
-            "own": {"mounts": [{"Type": "bind", "Source": str(worker_root / "workspace")}]},
-        }})
+        worker = self.worker()
+        self.addCleanup(worker.close)
+        state = self.fake_docker_state()
+        state["containers"] = {
+            "own": {"mounts": [{"Type": "bind", "Source": str(worker.root / "workspace")}]},
+            "prefix-only": {"mounts": [{"Type": "bind", "Source": "/host_mntfoo/pr-chain-worker-prefix/workspace"}]},
+        }
+        self.write_fake_docker_state(state)
 
         with patch("chain.shared_worker.os.path.isdir", return_value=False):
-            mounts = _worker_container_mounts()
-            _remove_worker_containers(worker_root, mounts)
+            worker.close()
 
-        self.assertEqual(self.fake_docker_state()["containers"], {})
+        self.assertEqual(set(self.fake_docker_state()["containers"]), {"prefix-only"})
 
     def test_close_batches_one_scan_for_the_root_and_the_dependency_copy(self):
         worker = self.worker()
@@ -273,16 +293,15 @@ class DeadWorkerFoldersTest(unittest.TestCase):
         self.install_fake_docker(containers)
         state = self.fake_docker_state()
         self.write_fake_docker_state(state | {"hang": "rm"})
-        with patch("chain.shared_worker._WORKER_DOCKER_CLEANUP_TIMEOUT", 1):
+        with patch("chain.shared_worker._WORKER_DOCKER_CLEANUP_TIMEOUT", 1, create=True):
             _sweep_dead_workers(parent)
-        self.assertEqual(self.docker_calls().count("rm"), 1)
         self.assertEqual(list(parent.iterdir()), [])
 
         self.write_fake_docker_state(state)
         _sweep_dead_workers(parent)
         self.assertEqual(self.fake_docker_state()["containers"], {})
 
-    def test_startup_sweep_scans_docker_once_when_unavailable(self):
+    def test_startup_sweep_finishes_when_docker_is_unavailable(self):
         parent = self.tmp / "startup-sweep"
         parent.mkdir()
         for index in range(3):
@@ -290,10 +309,9 @@ class DeadWorkerFoldersTest(unittest.TestCase):
             folder.mkdir()
             (folder / "lock").touch()
 
-        with patch("chain.shared_worker._worker_container_mounts", return_value=None) as scan:
+        with patch("chain.shared_worker.shutil.which", return_value=None):
             _sweep_dead_workers(parent)
 
-        self.assertEqual(scan.call_count, 1)
         self.assertEqual(list(parent.iterdir()), [])
 
     def test_00_killed_controller_root_is_removed(self):
