@@ -4134,6 +4134,9 @@ def shared_resume_dispatch(ctx, args):
             ctx.approved = state
             return "resume_land_try"
         if kind == "feedback":
+            if getattr(ctx.shared, "over_limit", False):
+                ctx.why = "approval changed before an over-limit landing could continue; feedback work needs a place"
+                return "unknown"
             seed = (
                 ctx.pc.prepare_shared_human_seed(ctx.pr, state, payload)
                 if hasattr(ctx.pc, "prepare_shared_human_seed")
