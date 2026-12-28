@@ -47,6 +47,7 @@ uses classic branch protection when it is available. If the same exact plan-upgr
 sources unavailable, the helper requires the chain's configured checks on the PR head. Other ruleset or classic
 protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
+Review and audit briefs call out red or running non-required checks. Red entries include the failed step and a sanitized log tail when an Actions log is available; reviewers explain whether each red check came from the PR, also fails on the base for another reason, or is unrelated. A red optional check does not stop the chain by itself.
 Merge-flow requires the newest run for each required check name to pass; with no required names, at least one check
 must be reported and the newest run for every reported check name must pass.
 A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
