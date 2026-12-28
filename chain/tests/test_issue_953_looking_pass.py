@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class LookingPass(unittest.TestCase):
     def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3,
-               activity_write_failure=False, activity_unavailable=False):
+               activity_write_failure=False, activity_unavailable=False, external_live_pass=False,
+               external_scan_unavailable=False):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
@@ -49,8 +50,9 @@ class LookingPass(unittest.TestCase):
             loop.time = types.SimpleNamespace(time=lambda: clock.now, sleep=nap, strftime=lambda *_a: "00:00:00",
                                               localtime=lambda *_a: None, monotonic=lambda: clock.now)
             def live_runs(_work):
-                active = working or (working_after_first_auto and started.count("auto") > 0)
-                return iter([{"kind": "pr", "number": 7, "pid": pid} for pid in passes[:1]] if active else [])
+                active = external_live_pass or working or (working_after_first_auto and started.count("auto") > 0)
+                live_pids = ([900] if external_live_pass else []) + passes[:1]
+                return iter([{"kind": "pr", "number": 7, "pid": pid} for pid in live_pids] if active else [])
 
             activity = loop.shared_activity
             if activity_write_failure:
@@ -64,12 +66,17 @@ class LookingPass(unittest.TestCase):
                 activity_store_available=lambda _work: not activity_unavailable,
             )
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
-            loop.chains_out = lambda: int(external_idle_pass) + sum(kind != "batch-step" for kind in started)
+            loop.chains_out = lambda: int(external_idle_pass or external_live_pass or external_scan_unavailable) + sum(
+                kind != "batch-step" for kind in started
+            )
             loop.spawn_logged_current = spawn
             process_list = types.SimpleNamespace(
-                stdout="900 /usr/bin/python -B /kit/bin/pr-chain resume --repo org/app\n" if external_idle_pass else ""
+                stdout=("900 /usr/bin/python -B /kit/bin/pr-chain resume --repo org/app\n"
+                        if external_idle_pass or external_live_pass else "")
             )
-            with patch.object(loop.subprocess, "run", return_value=process_list), patch("builtins.print"):
+            scan_patch = (patch.object(loop.subprocess, "run", side_effect=OSError("process list unavailable"))
+                          if external_scan_unavailable else patch.object(loop.subprocess, "run", return_value=process_list))
+            with scan_patch, patch("builtins.print"):
                 loop.main()
             return started
 
@@ -95,6 +102,14 @@ class LookingPass(unittest.TestCase):
         started = self.starts(10, external_idle_pass=True)
         self.assertEqual(started.count("auto"), 3, started)
         self.assertEqual(started.count("resume"), 0, started)
+
+    def test_a_live_pass_left_by_a_previous_loop_counts_towards_the_two_pass_limit(self):
+        started = self.starts(4, external_live_pass=True)
+        self.assertEqual(started.count("resume"), 1, f"one external pass plus one local pass is the limit: {started}")
+
+    def test_an_unverified_external_pass_does_not_allow_another_pass(self):
+        started = self.starts(0.1, external_scan_unavailable=True)
+        self.assertEqual(started.count("resume"), 0, f"unknown external activity must not start a pass: {started}")
 
     def test_a_live_pass_still_holds_a_thread_when_its_activity_cannot_be_written(self):
         started = self.starts(1 / 6, working=True, activity_write_failure=True)
