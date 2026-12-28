@@ -185,6 +185,13 @@ class BlockedShot(unittest.TestCase):
                 "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
             "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
+    def test_a_non_vite_package_write_stays_a_finding(self):
+        finding = self.REFUSED.replace(
+            "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
+            "EROFS: read-only file system, open '/work/web/frontend/node_modules/kept/index.js'",
+        )
+        self.assertFalse(self.blocked(finding))
+
     def test_a_proof_that_writes_to_a_wrong_place_goes_to_the_fixer(self):
         for wrong in ("ENOENT: no such file or directory, mkdir '/work/out/shots'",
                       "EROFS: read-only file system, open '/work/web/frontend/tests/out.png'",
