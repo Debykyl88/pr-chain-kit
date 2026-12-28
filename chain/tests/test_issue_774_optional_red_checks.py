@@ -191,6 +191,15 @@ class OptionalCheckReview(unittest.TestCase):
         self.assertEqual(len(briefs), 2)
         self.assertIn("incomplete verdict", briefs[1].casefold())
 
+    def test_generic_issue_word_does_not_name_unrelated_check(self):
+        verdict = (f"PASS\nhead {HEAD}\nAccepts:\n- behavior - met by x.py:1 - proven by test\n"
+                   "Optional check decisions:\n- `test` — unrelated: this check runs an unrelated package audit.\n"
+                   "Commands:\n- focused check\nNot read: none\nFindings:\nnone\nFollow-up: none\n")
+        missing = self.pc.missing_optional_check_reviews(
+            verdict, [{"name": "test", "state": "red"}], "Regression test: validate the affected behavior."
+        )
+        self.assertEqual(missing, [])
+
     def test_review_prompt_requires_a_decision_for_each_red_check(self):
         prompt = (ROOT / "chain/prompts/review.md").read_text()
         self.assertIn("caused by this pull request", prompt)
