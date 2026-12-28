@@ -185,6 +185,21 @@ class BlockedShot(unittest.TestCase):
                 "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
             "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
+    def test_a_rejected_build_directory_does_not_count_as_chain_provided(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary) / "worktree"
+            entry.make_repo(work)
+            (work / "web/src").mkdir(parents=True)
+            (work / "web/src/app.tsx").write_text("source\n")
+            git(work, "add", "-A")
+            git(work, "commit", "--quiet", "-m", "tracked source")
+            with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/src",), ui_frontend_dir="")):
+                self.assertEqual(pc.ui_build_folders("ui", work), [])
+                verdict = (f"FAIL\nhead h0\nFindings:\n- P2 none: THE shot - cannot be produced "
+                           f"(EROFS: read-only file system, open '{work}/web/src/generated.js') - proof failed\n")
+                self.assertFalse(pc.shot_blocked_by_sandbox(verdict, work))
+
     def test_a_non_vite_package_write_stays_a_finding(self):
         finding = self.REFUSED.replace(
             "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
