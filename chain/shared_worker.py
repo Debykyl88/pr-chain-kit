@@ -389,47 +389,33 @@ def _legacy_worker_active(folder: Path) -> bool:
 
 
 def _worker_container_mounts():
-    """Return Docker container IDs and bind-mount sources when the local CLI answers."""
+    """Return Docker container IDs and bind-mount sources when the local CLI answers.
+
+    One call for all containers: an `inspect` for each would add its own time limit, and it hangs on a stuck container.
+    """
     runtime = shutil.which("docker")
     if runtime is None:
         return None
     env = _docker_runtime_environment(runtime)
     try:
         listed = subprocess.run(
-            [runtime, "ps", "-aq"], env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, text=True,
+            [runtime, "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Mounts}}"], env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False,
+            encoding="utf-8", errors="replace",
         )
-    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if listed.returncode:
         return None
 
     containers = []
-    for container_id in listed.stdout.splitlines():
-        container_id = container_id.strip()
-        if not container_id:
-            continue
-        try:
-            inspected = subprocess.run(
-                [runtime, "inspect", "--format", "{{json .Mounts}}", container_id],
-                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=_WORKER_DOCKER_CLEANUP_TIMEOUT, check=False, text=True,
-            )
-        except (OSError, subprocess.TimeoutExpired, UnicodeError):
-            continue
-        if inspected.returncode:
-            continue
-        try:
-            mounts = json.loads(inspected.stdout)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(mounts, list):
-            continue
-        sources = [mount["Source"] for mount in mounts
-                   if isinstance(mount, dict) and mount.get("Type") == "bind"
-                   and isinstance(mount.get("Source"), str)]
-        containers.append((container_id, sources))
+    for line in listed.stdout.splitlines():
+        container_id, _, mounts = line.partition("\t")
+        # A bind mount shows its source path, a volume its name. ponytail: a comma in the temp folder's own path splits
+        # the source, and that container stays; `inspect` for such a line if it ever matters.
+        sources = [source for source in mounts.split(",") if source.startswith("/")]
+        if container_id and sources:
+            containers.append((container_id, sources))
     return runtime, env, containers
 
 
@@ -462,7 +448,9 @@ def _worker_root_from_source(source: str, parent: Path) -> Path | None:
     return None
 
 
-def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id: str) -> None:
+def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id: str) -> bool:
+    """Remove one container. False: Docker gave no answer, so do not ask it again now."""
+    answered = True
     try:
         result = subprocess.run(
             [runtime, "rm", "-f", container_id], env=dict(env), stdin=subprocess.DEVNULL,
@@ -471,11 +459,12 @@ def _remove_worker_container(runtime: str, env: Mapping[str, str], container_id:
         )
         status = "removed" if result.returncode == 0 else "removal failed"
     except (OSError, subprocess.TimeoutExpired):
-        status = "removal failed"
+        status, answered = "removal failed", False
     try:
         print(f"worker container {container_id}: {status}", file=sys.stderr)
     except (OSError, ValueError):
         pass
+    return answered
 
 
 def _remove_worker_containers(folder: Path, result) -> None:
@@ -484,7 +473,9 @@ def _remove_worker_containers(folder: Path, result) -> None:
     runtime, env, containers = result
     for container_id, sources in list(containers):
         if any(_path_is_within(source, folder) for source in sources):
-            _remove_worker_container(runtime, env, container_id)
+            if not _remove_worker_container(runtime, env, container_id):
+                containers.clear()  # the next startup sweep finds them by their missing folder
+                return
             containers.remove((container_id, sources))
 
 
@@ -495,7 +486,9 @@ def _sweep_orphaned_worker_containers(parent: Path, result) -> None:
     for container_id, sources in list(containers):
         roots = (_worker_root_from_source(source, parent) for source in sources)
         if any(root is not None and not root.exists() for root in roots):
-            _remove_worker_container(runtime, env, container_id)
+            if not _remove_worker_container(runtime, env, container_id):
+                containers.clear()  # the next startup sweep finds them by their missing folder
+                return
             containers.remove((container_id, sources))
 
 
@@ -1346,12 +1339,13 @@ class IsolatedCommand:
     def close(self) -> None:
         if not self._closed:
             self._closed = True
+            container_mounts = _worker_container_mounts()
             if self.dependency_copy is not None:
                 private, lock = self.dependency_copy
-                _remove_worker_containers(private, _worker_container_mounts())
+                _remove_worker_containers(private, container_mounts)
                 shutil.rmtree(private, ignore_errors=True)
                 lock.close()
-            _remove_worker_containers(self.root, _worker_container_mounts())
+            _remove_worker_containers(self.root, container_mounts)
             shutil.rmtree(self.root, ignore_errors=True)
             self._root_lock.close()
 
