@@ -29,7 +29,7 @@ SAVES = {
 
 
 class ShortPasses(unittest.TestCase):
-    def resume(self, *, threads, claims=()):
+    def resume(self, *, threads, claims=(), malformed=()):
         """One pass over the four pull requests; returns those it ran itself, in order, and every outcome."""
         ran = []
         with tempfile.TemporaryDirectory() as folder:
@@ -37,7 +37,7 @@ class ShortPasses(unittest.TestCase):
             for number, state in SAVES.items():
                 files.append(Path(folder) / "prs" / str(number) / "STATE.json")
                 files[-1].parent.mkdir(parents=True)
-                files[-1].write_text(json.dumps(state))
+                files[-1].write_text("[]" if number in malformed else json.dumps(state))
             with (
                 patch.object(pc, "WORK", Path(folder)), patch.object(pc, "STOPFILE", Path(folder) / "STOP"),
                 patch.object(pc, "DRY", False), patch.object(pc, "pr_state_files", return_value=files),
@@ -49,10 +49,12 @@ class ShortPasses(unittest.TestCase):
                 patch.object(pc, "resume_worker_limit", return_value=threads),
                 patch.object(pc, "acquire_resume_worker_slot", return_value=types.SimpleNamespace(close=lambda: None)),
                 patch.object(pc, "_run_workflow", side_effect=lambda number, *_a, **_k: ran.append(number) or "DONE"),
-                patch.object(pc, "upgrade_waits", return_value=False), patch("builtins.print"),
+                patch.object(pc, "upgrade_waits", return_value=False), patch.object(pc, "log") as logged,
+                patch("builtins.print"),
             ):
                 results = pc.shared_resume_all(types.SimpleNamespace(count=None), workers=1)
-        return ran, dict(results)
+        answer = ran, dict(results)
+        return (*answer, logged.call_args_list) if malformed else answer
 
     def test_a_new_commit_after_the_pictures_is_left_to_a_free_thread(self):
         ran, results = self.resume(threads=3)
@@ -142,6 +144,13 @@ class ShortPasses(unittest.TestCase):
     def test_a_newer_shared_state_decides(self):
         ran, _ = self.resume(threads=3, claims=[(12, {"status": "LAND-STOPPED", "head": NEW})])
         self.assertIn(12, ran)
+
+    def test_resume_logs_non_object_saved_state(self):
+        _ran, _results, logged = self.resume(threads=3, malformed={12})
+
+        self.assertTrue(
+            any("#12 resume skipped: saved work is not an object" in call.args[0] for call in logged), logged
+        )
 
 
 if __name__ == "__main__":
