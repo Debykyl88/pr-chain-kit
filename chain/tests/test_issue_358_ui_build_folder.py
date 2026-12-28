@@ -28,12 +28,22 @@ def step(name, path):
         return name + ' written'
     except OSError as exc:
         return name + ' refused'
+def through(name, make):
+    link = web / 'dist' / name
+    try:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        make(link)
+    except OSError as exc:
+        return name + ' not made'
+    return step(name, link)
 report.write_text('PASS\\n' + '\\n'.join([
     step('build', web / 'dist/assets/index.js'), step('source', web / 'src/app.tsx'),
     step('new source', web / 'src/new.tsx'), step('other', web.parent / 'other/dist/index.js'),
     'npm changes nothing: ' + os.environ.get('npm_config_dry_run', 'no'),
     step('vite temp', web / 'node_modules/.vite-temp/vite.config.ts'),
-    step('vite cache', web / 'node_modules/.vite/deps/_metadata.json')]))
+    step('vite cache', web / 'node_modules/.vite/deps/_metadata.json'),
+    through('symlink', lambda link: link.symlink_to('../src/app.tsx')),
+    through('hard link', lambda link: os.link(web / 'src/app.tsx', link))]))
 """
 
 
@@ -77,6 +87,13 @@ class BuildFolder(unittest.TestCase):
         self.assertEqual(self.stage("ui")[:4], ["build written", "source refused", "new source refused", "other refused"])
         self.assertFalse((self.work / "web/dist").exists(), "the build came back into the pull request's folder")
         self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_a_link_in_the_build_folder_cannot_change_source(self):
+        # The sandbox checks the file that a link leads to, not the folder that holds the link.
+        symlink, hard_link = self.stage("ui")[7:]
+        self.assertEqual(symlink, "symlink refused")
+        self.assertIn(hard_link, ("hard link refused", "hard link not made"))
+        self.assertEqual((self.work / "web/src/app.tsx").read_text(), "source\n")
 
     def test_a_ui_reviewer_can_write_vite_caches_in_private_dependencies(self):
         packages = self.helper.root / "installed-packages"
