@@ -2336,7 +2336,10 @@ def _wake_satisfied(ctx, selected, snapshot):
             "STACK-DOWN", "ERROR", "RECOVERY-RETRY", "STAGE-BROKEN"
         )
         stage_break = condition.startswith("stage-break:")
-        if stage_break or (machine_status and state.get("stage_failure_key")):
+        # A saved status the claim no longer waits for is from an older run: its stage says nothing about this claim (#748).
+        if stage_break or (machine_status and state.get("stage_failure_key") and not claim_status_mismatch(
+            snapshot, state, selected["number"], getattr(ctx.pc, "FLOW", None)
+        )):
             saved = dict(state)
             if stage_break:
                 saved["status"] = saved.get("status") or "STAGE-BROKEN"
