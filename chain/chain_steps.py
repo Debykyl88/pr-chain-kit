@@ -178,9 +178,9 @@ def failed_in_a_row(pc, pr):
         if not isinstance(row, dict) or row.get("pr") != pr:
             continue
         stage = row.get("stage")
-        if stage == "verdict" and row.get("verdict") == "FAIL":  # an audit writes this row too, kind "gate"
+        if stage in ("verdict", "audit") and row.get("verdict") == "FAIL":
             fails += 1
-        elif (stage == "verdict" and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released")
+        elif (stage in ("verdict", "audit") and row.get("verdict") == "PASS" or stage in ("stuck-lifted", "needs-person-released")
               or stage == "redesign" and row.get("head") not in (None, "DISPUTE", "FETCH-FAILED")):
             break
     return fails
@@ -664,7 +664,7 @@ def same_findings(ctx, args):
     pc = ctx.pc
     if not ctx.src.startswith(("human feedback", "review replaced")):  # a review or an audit failed (#1034)
         fails = failed_in_a_row(pc, ctx.pr)
-        if fails >= pc.LIM["redesign_after_fails"] and not pc.metadata_only_findings(pc.finding_history(ctx.pr)):
+        if fails >= pc.LIM["redesign_after_fails"] and not pc.metadata_only_findings(ctx.vp.read_text()):
             return _redesign(ctx, f"failed review {fails} times in a row")
     key = pc.finding_key(ctx.vp.read_text())
     if key == ctx.prev_key:
