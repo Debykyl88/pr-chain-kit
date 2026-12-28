@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class LookingPass(unittest.TestCase):
     def starts(self, minutes, *, working=False, working_after_first_auto=False, external_idle_pass=False, threads=3,
-               activity_write_failure=False):
+               activity_write_failure=False, activity_unavailable=False):
         """Run the real loop on a stand-in clock. No job ever ends. Returns what started, in order."""
         with tempfile.TemporaryDirectory(prefix="looking-pass-") as directory:
             root = Path(directory)
@@ -54,10 +54,15 @@ class LookingPass(unittest.TestCase):
 
             activity = loop.shared_activity
             if activity_write_failure:
-                activity.Activity(work).update(
-                    types.SimpleNamespace(kind="pr", number=7, generation="test"), "build"
-                )
-            loop.shared_activity = types.SimpleNamespace(Activity=activity.Activity, live_runs=live_runs)
+                with patch.object(activity, "write_json_atomic", side_effect=OSError("read-only work directory")):
+                    activity.Activity(work).update(
+                        types.SimpleNamespace(kind="pr", number=7, generation="test"), "build"
+                    )
+            loop.shared_activity = types.SimpleNamespace(
+                Activity=activity.Activity,
+                live_runs=live_runs,
+                activity_store_available=lambda _work: not activity_unavailable,
+            )
             loop.nap, loop.poll_budget, loop.start_pause, loop.backoff_until = nap, lambda: None, lambda: 0, lambda _slot: 0
             loop.chains_out = lambda: int(external_idle_pass) + sum(kind != "batch-step" for kind in started)
             loop.spawn_logged_current = spawn
@@ -99,6 +104,11 @@ class LookingPass(unittest.TestCase):
         started = self.starts(10, activity_write_failure=True)
         self.assertEqual(started.count("auto"), 3, started)
         self.assertEqual(started.count("resume"), 1, f"no second pass without a live run: {started}")
+
+    def test_unrecordable_live_pass_keeps_its_thread_and_does_not_allow_a_second_pass(self):
+        started = self.starts(10, activity_write_failure=True, activity_unavailable=True)
+        self.assertEqual(started.count("auto"), 2, f"unknown activity must hold a thread: {started}")
+        self.assertEqual(started.count("resume"), 1, f"unknown activity must not permit a second pass: {started}")
 
     def test_a_working_pass_stays_visible_when_the_activity_directory_is_blocked(self):
         with tempfile.TemporaryDirectory(prefix="blocked-activity-") as directory:
