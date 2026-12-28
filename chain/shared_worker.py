@@ -522,7 +522,18 @@ def _sweep_orphaned_worker_containers(parent: Path, result) -> None:
     runtime, env, containers = result
     for container_id, sources in list(containers):
         roots = (_worker_root_from_source(source, parent) for source in sources)
-        if any(root is not None and not root.exists() for root in roots):
+        orphaned = False
+        for root in roots:
+            if root is None:
+                continue
+            try:
+                root.stat()
+            except FileNotFoundError:
+                orphaned = True
+                break
+            except OSError:
+                continue
+        if orphaned:
             if not _remove_worker_container(runtime, env, container_id):
                 containers.clear()  # the next startup sweep finds them by their missing folder
                 return
