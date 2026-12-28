@@ -118,6 +118,13 @@ class OptionalCheckReview(unittest.TestCase):
         self.assertIn(OPTIONAL, briefs[0])
         self.assertEqual(self.log_calls, [])
 
+    def test_in_progress_checkrun_with_no_conclusion_is_listed_as_running(self):
+        self.rollup[1].update(status="IN_PROGRESS", conclusion=None)
+        evidence, attention = self.pc.ci_evidence(HEAD, include_attention=True)
+        self.assertIn(f"- `{OPTIONAL}`: running", evidence)
+        self.assertEqual(attention, [{"name": OPTIONAL, "state": "running"}])
+        self.assertEqual(self.log_calls, [])
+
     def test_red_status_context_reads_actions_log_from_target_url(self):
         self.rollup = [{"__typename": "StatusContext", "context": OPTIONAL, "state": "FAILURE",
                         "targetUrl": "https://github.com/owner/repo/actions/runs/9003/job/103"}]
