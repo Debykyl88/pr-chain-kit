@@ -76,6 +76,15 @@ class RedesignAfterFails(unittest.TestCase):
             with self.subTest(head=head):
                 self.assertEqual(self.after([FAIL] * 8 + [dict(REDESIGN, head=head), FAIL]), "redesign")
 
+    def test_audit_summary_does_not_count_a_failed_audit_twice(self):
+        rows = [row for _ in range(4) for row in (dict(AUDIT, stage="verdict"), AUDIT)]
+        self.assertEqual(self.after(rows), "new")
+
+    def test_a_body_only_redesign_does_not_reset_the_failure_streak(self):
+        rows = [dict(FAIL, head=HEAD) for _ in range(8)]
+        rows += [dict(pr=PR, stage="redesign", head=HEAD, pushed=False), dict(FAIL, head=HEAD)]
+        self.assertEqual(self.after(rows), "redesign")
+
     def test_after_the_last_redesign_the_pull_request_is_stuck(self):
         self.assertEqual(self.after([FAIL] * 8, redesigns=2), "stuck")
 
