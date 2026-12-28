@@ -428,7 +428,7 @@ To see which machines are managing the repository, open the `environments` file 
 Release and parking retry a heartbeat from the same run. If finalization still fails while its claim remains active, the controller starts the persisted stale-observation clock immediately. On restart, it keeps a valid persisted clock and discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
-If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn.
+If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn. Inside one priority, PRs without conflicts come first, then the PR whose last agent run on this computer is longest ago. A PR that never had an agent run comes before all of those.
 
 After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
 

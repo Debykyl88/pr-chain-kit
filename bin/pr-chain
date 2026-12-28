@@ -888,6 +888,25 @@ def agent_run_count(pr):
     return count
 
 
+def last_agent_runs():
+    """{PR number: local time its latest agent run was recorded}. An order only, so unreadable rows are skipped."""
+    try:
+        lines = LEDGER.read_text().splitlines()
+    except OSError:
+        return {}
+    last = {}
+    for line in lines:
+        if '"agent"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("stage") == "agent" and row.get("pr") and row.get("ts"):
+            last[row["pr"]] = max(last.get(row["pr"], ""), str(row["ts"]))
+    return last
+
+
 def last_end(pr):
     """The ledger row of this PR's latest finished run plus "at" (its time in epoch seconds), or {}. Read from the ledger
     because a stopped run releases its claim, and later writes move STATE.json's time (#640). Raises when unreadable."""

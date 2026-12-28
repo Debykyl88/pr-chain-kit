@@ -1988,7 +1988,9 @@ def _rank_open_prs(ctx, prs, issues, order):
             priorities.get(n, len(order))
             for n in _linked_issue_numbers(ctx, pr, require_repository=True)
         ])
-    prs.sort(key=lambda row: (row["prio"], row.get("mergeStateStatus") == "DIRTY", row["number"]))
+    # Equal priorities take turns: never served first, then the longest wait. By number, failed reviews kept coming back first (#1036).
+    served = getattr(ctx.pc, "last_agent_runs", dict)()
+    prs.sort(key=lambda row: (row["prio"], row.get("mergeStateStatus") == "DIRTY", served.get(row["number"], ""), row["number"]))
 
 
 def preview_prs(pc):
