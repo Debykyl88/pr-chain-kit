@@ -5659,7 +5659,7 @@ def ui_review(pr, rnd, head, a, extra=None):
                 problems.update(screenshot_problems(shots))
                 if problems:
                     screenshot_failure = problems
-            if screenshot_failure:
+            if screenshot_failure and not ui_sandbox_blocked:
                 vp.write_text(
                     f"NO-VERDICT\nhead {head}\nThe screenshot harness still produced unacceptable "
                     f"screenshots after one retry: {describe_problems(screenshot_failure)}\n"
@@ -5682,16 +5682,16 @@ def ui_review(pr, rnd, head, a, extra=None):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
         return None, vp, head
-    if screenshot_failure:
-        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
-               unacceptable_screenshots=describe_problems(screenshot_failure), **res)
-        return "NO-VERDICT", vp, head
     verdict = parse_verdict(vp)
     text = vp.read_text() if vp.exists() else ""
     if (verdict is None and text.lstrip("`*# \n").upper().startswith("STACK-BROKEN")
             or verdict == "FAIL" and ui_sandbox_blocked):
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="STACK-BROKEN", model=a.ui_model, **res)
         return "STACK-DOWN", vp, head  # the chain's own stack is at fault: retry later, never a PR fixer, nothing posted
+    if screenshot_failure:
+        ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict="NO-VERDICT", model=a.ui_model,
+               unacceptable_screenshots=describe_problems(screenshot_failure), **res)
+        return "NO-VERDICT", vp, head
     if dirty_after_agent and verdict is None:
         ledger(pr=pr, stage="ui-verdict", round=rnd, head=head, verdict=None, model=a.ui_model,
                readonly_violation=True, **res)
