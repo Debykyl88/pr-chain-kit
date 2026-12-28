@@ -33,6 +33,7 @@ class NoTestCanFailFirst(unittest.TestCase):
     def test_the_reviewer_repeats_the_proof_instead_of_restoring_the_old_code(self):
         rule = step("review.md", "6. Red-first for a bug fix:", "7. Check the repo rules")
         self.assertIn("old test passes, new one fails; restore code and record both results", rule)
+        self.assertIn("record new test passing on restored code", rule)
         self.assertIn("run the exact test on base and head versions", rule)
         self.assertIn("record both outputs", rule)
         self.assertIn("Missing proof is P2", rule)
