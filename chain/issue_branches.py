@@ -17,7 +17,7 @@ def remote_issue_branches(output, issue_states=None):
         if branch.startswith("pr-chain-"):
             continue
         match = ISSUE_BRANCH.search(branch)
-        if not match:
+        if not match or not _issue_number_boundaries_are_safe(branch, match):
             continue
         number = int(match.group(1))
         if number < 1:
@@ -30,6 +30,15 @@ def remote_issue_branches(output, issue_states=None):
                 continue
         branches.append({"number": number, "branch": branch, "sha": fields[0]})
     return sorted(branches, key=lambda item: (item["number"], item["branch"]))
+
+
+def _issue_number_boundaries_are_safe(branch, match):
+    """Reject Unicode identifier continuations around the issue number; `_` is a known suffix delimiter."""
+    before = branch[match.start() - 1] if match.start() else ""
+    after = branch[match.end():match.end() + 1]
+    before_continues = bool(before and ("a" + before).isidentifier())
+    after_continues = bool(after and after != "_" and ("a" + after).isidentifier())
+    return not before_continues and not after_continues
 
 
 def _pr_state(pr):
