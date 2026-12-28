@@ -7101,7 +7101,8 @@ def batch_red(b, bad, rollup, live, rows):
 
 def batch_overdue(b, rollup):
     """(minutes the batch is past, "") when its unfinished checks are over time, else (None, note for the log).
-    A batch is slow only when no job has run for ci_wait_max_minutes; a running job holds it up to batch_ci_max_minutes."""
+    A batch is slow only when no job has run for ci_wait_max_minutes; a running required job holds it up to
+    batch_ci_max_minutes."""
     def epoch(stamp):
         try:
             return calendar.timegm(time.strptime(stamp or "", "%Y-%m-%dT%H:%M:%SZ"))
@@ -7112,7 +7113,9 @@ def batch_overdue(b, rollup):
     now, opened = time.time(), epoch(b["opened"])
     if now - opened <= limit * 60:
         return None, ""
-    running = [c for c in rollup if str(c.get("status") or "").upper() == "IN_PROGRESS"]
+    running = [c for c in rollup
+               if (c.get("name") or c.get("context")) in kit.CHECKS
+               and str(c.get("status") or "").upper() == "IN_PROGRESS"]
     last = max([opened] + [epoch(c.get("completedAt")) for c in rollup])
     if running:
         started = max([opened] + [epoch(c.get("startedAt")) for c in running])

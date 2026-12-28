@@ -78,7 +78,7 @@
   },
   "batch_ci_max_minutes": {
    "value": 360,
-   "what": "maximum minutes a job may run before its batch is closed as slow"
+   "what": "maximum minutes a required check job may run before its batch is closed as slow"
   },
   "max_steps": {
    "value": 400,
