@@ -174,7 +174,13 @@ class IssueBranchPicker(unittest.TestCase):
             def prs(self, state="open", **_kwargs):
                 return []
 
-        for branch in ("fix/issue-36échec", "fixéissue-36"):
+        for branch in (
+            "fix/issue-36échec",
+            "fixéissue-36",
+            "fix/issue-36\u0301chec",
+            "fixe\u0301issue-36",
+            "fix/issue-36\u203ffeature",
+        ):
             with self.subTest(branch=branch):
                 def sh(*args, _branch=branch, **_kwargs):
                     output = f"{sha}\trefs/heads/{_branch}\n" if "ls-remote" in args else ""
