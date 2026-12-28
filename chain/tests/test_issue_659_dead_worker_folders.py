@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from chain.shared_worker import (  # noqa: E402
     _hold_folder,
+    _sweep_dead_workers,
     _worker_container_mounts,
     isolated_command,
 )
@@ -167,6 +168,20 @@ class DeadWorkerFoldersTest(unittest.TestCase):
 
         self.assertTrue(calls)
         self.assertFalse(worker.root.exists())
+
+    def test_startup_sweep_scans_docker_once_when_unavailable(self):
+        parent = self.tmp / "startup-sweep"
+        parent.mkdir()
+        for index in range(3):
+            folder = parent / f"pr-chain-worker-stale-{index}"
+            folder.mkdir()
+            (folder / "lock").touch()
+
+        with patch("chain.shared_worker._worker_container_mounts", return_value=None) as scan:
+            _sweep_dead_workers(parent)
+
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(list(parent.iterdir()), [])
 
     def test_00_killed_controller_root_is_removed(self):
         code = ("import sys; from chain.shared_worker import isolated_command; "
