@@ -2,12 +2,16 @@
 import ast
 import importlib
 import sys
+import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain" / "tests"))
-scan = importlib.import_module("test_issue_727_tuning").scan
+tuning = importlib.import_module("test_issue_727_tuning")
+scan = tuning.scan
 
 
 class SourceGuard(unittest.TestCase):
@@ -127,6 +131,23 @@ class SourceGuard(unittest.TestCase):
         self.assertIn((4, "timeout=30"), found)
         self.assertIn((5, "timeout=45"), found)
         self.assertIn((6, "timeout=60"), found)
+
+    def test_imported_project_timeout_parameter_is_reported(self):
+        source = "from github import run as run_gh\nrun_gh(['api'], None, None, False, 30)\n"
+        self.assertIn((2, "timeout=30"), scan(source))
+
+    def test_a_fixed_literal_only_exempts_its_known_source_location(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "chain" / "container_egress.py"
+            path.parent.mkdir()
+            path.write_text("def network_request():\n    client.call(timeout=2)\n", encoding="utf-8")
+            line_allowlist = getattr(tuning, "FIXED_LINES", None)
+            location_patch = patch.object(tuning, "FIXED_LINES", set()) if line_allowlist is not None else nullcontext()
+            with (patch.object(tuning, "ROOT", root), patch.object(tuning, "SCANNED", ("chain/*.py",)),
+                  patch.object(tuning, "FIXED", {("chain/container_egress.py", "timeout=2"): "known safe stop wait"}),
+                  location_patch, self.assertRaises(AssertionError)):
+                tuning.EveryNumberIsASetting().test_source_holds_no_hidden_number()
 
     def test_local_timeout_parameter_positional_literal_is_reported(self):
         source = "def fetch(timeout):\n    return timeout\nfetch(30)\n"
