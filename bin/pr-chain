@@ -6177,9 +6177,17 @@ def shared_resume_all(a, workers=None):
             if state.get("status") == "AWAIT-HUMAN":
                 try:
                     info = seen.get(number) or pr_info(number)  # not seen: only the shared state knows of it
-                except Exception:  # noqa: BLE001 -- an unreadable PR stays in the pass; the shared run decides
+                    head = info.get("headRefOid") if isinstance(info, dict) else None
+                    if not isinstance(head, str) or not head:
+                        log(f"#{number} resume skipped: current PR head is missing or malformed")
+                        del by_number[number]
+                        continue
+                    moved = shared_steps.moved_since_the_gate(info, state)
+                except Exception as exc:  # noqa: BLE001 -- an unreadable head cannot safely restart a review in this pass
+                    log(f"#{number} resume skipped: current PR head could not be read: {str(exc)[:140]}")
+                    del by_number[number]
                     continue
-                if shared_steps.moved_since_the_gate(info, state):
+                if moved:
                     # A whole new review takes hours, and everything after it in this pass would wait for it (#902).
                     results.append((number, "new commit: free for the next thread"))
                     del by_number[number]
