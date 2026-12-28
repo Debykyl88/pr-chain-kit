@@ -156,6 +156,16 @@ def test_every_card_is_in_one_lane():
     assert sorted(LANE_IDS) == sorted(CARDS), sorted(set(LANE_IDS) ^ set(CARDS))
 
 
+def test_foreign_platform_ci_failures_show_person_hold_on_both_cards():
+    flow = json.loads((ROOT / "chain" / "flow.json").read_text(encoding="utf-8"))
+    assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
+    for card in ("fold", "ci"):
+        body = CARDS[card]
+        assert "unsupported platform" in body and "platform_hold" in body and "NEEDS-PERSON" in body, (
+            f"{card} card does not explain that unsupported-platform CI failures wait for a person"
+        )
+
+
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
@@ -163,4 +173,5 @@ if __name__ == "__main__":
     test_each_card_links_to_its_program_rows_after_rendering()
     test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
+    test_foreign_platform_ci_failures_show_person_hold_on_both_cards()
     print("the Wiki diagram covers the program")
