@@ -192,6 +192,25 @@ class BlockedShot(unittest.TestCase):
                 "ENOENT: no such file or directory, mkdir .../web/frontend/dist",
             "EROFS: read-only file system, open '/work/web/frontend/node_modules/.vite-temp/vite.config.ts'")))
 
+    def test_a_refusal_through_a_child_link_into_source_stays_a_finding(self):
+        pc = entry.SharedWorkerEntryTest.pc
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary) / "worktree"
+            build, source = work / "web/dist", work / "web/src/app.tsx"
+            build.mkdir(parents=True)
+            source.parent.mkdir(parents=True)
+            source.write_text("source\n")
+            symlink = build / "symlink"
+            symlink.symlink_to("../src/app.tsx")
+            hardlink = build / "hardlink"
+            os.link(source, hardlink)
+            with patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/dist",), ui_frontend_dir="")):
+                for linked_path in (symlink, hardlink):
+                    finding = ("FAIL\nhead h0\nFindings:\n- P2 none: THE shot - cannot be produced "
+                               f"(EROFS: read-only file system, open '{linked_path}') - proof failed\n")
+                    opened = ("web/dist", str(build))
+                    self.assertFalse(pc.shot_blocked_by_sandbox(finding, work, opened), linked_path.name)
+
     def test_a_rejected_build_directory_does_not_count_as_chain_provided(self):
         pc = entry.SharedWorkerEntryTest.pc
         with tempfile.TemporaryDirectory() as temporary:
