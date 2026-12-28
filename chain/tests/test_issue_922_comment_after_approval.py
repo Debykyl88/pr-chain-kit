@@ -101,7 +101,11 @@ class CommentAfterApproval(unittest.TestCase):
 
     def test_await_human_resume_reuses_feedback_from_the_batch_check(self):
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
-        saved = {**STATE, "status": "AWAIT-HUMAN"}
+        saved = {
+            **STATE,
+            "status": "AWAIT-HUMAN",
+            "why": "trusted feedback after BATCH-READY: a comment after the approval asks for changes; sending it through the human gate",
+        }
         (self.work / "prs" / str(PR) / "STATE.json").write_text(json.dumps(saved))
         ctx = types.SimpleNamespace(
             pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
