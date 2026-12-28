@@ -21,6 +21,12 @@ def run_lock(work, kind, number, *, allow_unlocked_read=False):
         if not path.is_dir():
             yield
             return
+    except OSError:
+        if (not allow_unlocked_read or not work.is_dir() or path.exists()
+                or not os.access(work, os.R_OK | os.X_OK)):
+            raise
+        yield
+        return
     try:
         handle = (path / f".{kind}-{number}.lock").open("a")
     except OSError:
