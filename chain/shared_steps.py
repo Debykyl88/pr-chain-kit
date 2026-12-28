@@ -3932,7 +3932,10 @@ def shared_resume_dispatch(ctx, args):
     if status in ("LAND-STOPPED", "BATCH-READY"):
         return "resume_land_try"
     if status == "AWAIT-HUMAN":
-        kind, payload = ctx.pc.human_signal(ctx.pr, state)
+        why = str(state.get("why") or "")
+        signal = (getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                  if why.startswith("trusted feedback after BATCH-READY:") else ctx.pc.human_signal)
+        kind, payload = signal(ctx.pr, state)
         if kind == "approved":
             ctx.approved = state
             return "resume_land_try"
