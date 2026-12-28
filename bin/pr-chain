@@ -6850,11 +6850,45 @@ def batch_opened(b):
     log(f"batch #{b['pr']} opened for {', '.join(f'#{n}' for n in prs)}")
 
 
+def _runs_once(path):
+    """One read of the Actions runs without the waits of gh_json: a clean-up must not hold the batch step."""
+    return json.loads(sh("gh", "api", f"repos/{REPO}/actions/runs{path}", check=True).stdout)
+
+
+def _batch_unfinished_runs(b):
+    """The Actions runs of exactly this batch commit that still wait or run. [] when GitHub does not answer."""
+    try:
+        found = _runs_once(f"?head_sha={b['commit']}&per_page=100")["workflow_runs"]
+        ours = {b["branch"], f"refs/pull/{b['pr']}/head"}  # the second name: GitHub's own code scan
+        return [r["id"] for r in found
+                if r["head_sha"] == b["commit"] and r["head_branch"] in ours and r["status"] != "completed"]
+    except Exception as exc:  # noqa: BLE001 -- the clean-up never stops a close
+        log(f"batch #{b['pr']}: its workflow runs are unreadable, none is cancelled: {str(exc)[:160]}")
+        return []
+
+
+def _batch_cancel_runs(b, runs):
+    """Take the runs of a closed batch out of the line, so the next batch does not wait behind them (#1021)."""
+    for run in runs:
+        try:
+            page = _runs_once(f"/{run}/jobs?per_page=100")
+            # A cancelled job can leave files behind on a computer of our own and turn the next test red (#960).
+            if page["total_count"] > len(page["jobs"]) or any(
+                    j["status"] == "in_progress" and "self-hosted" in (j.get("labels") or []) for j in page["jobs"]):
+                log(f"batch #{b['pr']}: run {run} goes on, a self-hosted computer may be working on it")
+                continue
+            sh("gh", "run", "cancel", str(run), "-R", REPO)
+            log(f"batch #{b['pr']}: asked GitHub to cancel run {run}")
+        except Exception as exc:  # noqa: BLE001 -- the clean-up never stops a close
+            log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
+
+
 def batch_close(b, why):
     """Close the batch PR and drop its branch. False when GitHub still shows it open (kept, tried again next lap)."""
     if DRY:
         log(f"[dry] would close batch #{b['pr']}: {why}")
         return True
+    runs = _batch_unfinished_runs(b)  # read before the close: a workflow that the close starts is not one of them
     try:
         # The PR close is a reconciled state change. Its branch deletion is a
         # separate exact-OID batch ref update below.
@@ -6872,6 +6906,7 @@ def batch_close(b, why):
         log(f"batch #{b['pr']} is closed; its branch remains for safe reconciliation: {str(exc)[:160]}")
     log(f"batch #{b['pr']} closed: {why}")
     ledger(stage="batch-close", batch=b["pr"], prs=sorted(int(n) for n in b["heads"]), why=why)
+    _batch_cancel_runs(b, runs)
     return True
 
 
@@ -7205,6 +7240,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
             _shared_batch_delete_branch(
                 b["branch"], _shared_batch_operation_id("delete-closed", num, b["branch"], b.get("commit", ""))
             )
+            _batch_cancel_runs(b, _batch_unfinished_runs(b))
             return batch_settle_red(b, rows), ours
         return dict(b, pr=None), ours
     if view.get("isDraft"):  # a person holds it: no ready, no merge, no close, no second batch

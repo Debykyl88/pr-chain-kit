@@ -208,7 +208,7 @@ def _state_details(argv, repo):
         ("label", "create"): {"--color", "-c", "--description", "-d", "--force"},
         ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
         ("issue", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
-        ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(),
+        ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(), ("run", "cancel"): set(),
     }
     if (group, sub) not in allowed:
         return None
@@ -226,9 +226,11 @@ def _state_details(argv, repo):
     if group == "label" and sub == "create":
         return {"repository": repo, "action": "label-create", "name": args[3],
                 "color": _option(args, "--color", "-c"), "description": _option(args, "--description", "-d")}
-    if group not in ("pr", "issue") or not args[3].isdigit():
+    if group not in ("pr", "issue", "run") or not args[3].isdigit():
         return None
     details = {"repository": repo, "number": int(args[3])}
+    if group == "run":
+        return {**details, "action": "run-cancel"}
     if sub == "edit":
         add, remove = _option(args, "--add-label"), _option(args, "--remove-label")
         body = _option(args, "--body-file", "-F")
@@ -252,6 +254,8 @@ def _observe_state(details, *, env=None):
 
     base = "repos/" + details["repository"]
     action = details["action"]
+    if action == "run-cancel":  # nothing waits for a cancel and it can be sent again, so any outcome settles it (#1021)
+        return Confirmed({"returncode": 0, "stdout": ""})
     if action == "label-create":
         path = f"{base}/labels/{quote(details['name'], safe='')}"
     else:
@@ -283,9 +287,10 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     if details is None:
         return publisher.command(argv, send, operation_id=operation_id)
     def dispatch():
-        if send().returncode:
+        code = send().returncode
+        if code and details["action"] != "run-cancel":
             raise PendingEffect("GitHub state change requires reconciliation")
-        return {"returncode": 0, "stdout": ""}
+        return {"returncode": code, "stdout": ""}
     result = publisher.perform(operation_id, "github-state", details, dispatch,
                                lambda d: _observe_state(d, env=env))
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
