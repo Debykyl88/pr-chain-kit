@@ -1772,8 +1772,6 @@ def _eligible_issues(ctx, prs, issue_rows=None):
         if open_blockers:
             pc.log(f"issue #{n} skipped: {open_blockers} open native blocker(s)")
             continue
-        if _REPRO_REQUIRED_LABEL in _label_names(issue) and not _has_repro(ctx, issue):
-            continue
         names = _label_names(issue)
         ranks = {"ready_for_agent": "status/ready-for-agent" not in names, "bug": "bug" not in names,
                  "oldest_issue_number": n}
@@ -1891,8 +1889,6 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=
     """Return the first available row, preferring ranked rows with one of these numbers or a satisfied CI wake."""
     fallback = None
     for row in rows:
-        if kind == "issue" and not _has_repro(ctx, row):
-            continue
         state, snapshot, _ = _read_candidate_claim(ctx, kind, row["number"])
         if state == "unresolved":
             raise SharedStepError(f"unknown ownership for {kind} #{row['number']}")
@@ -1926,6 +1922,8 @@ def _first_available(ctx, kind, rows, preferred_numbers=None, prefer_waiting_ci=
             link.kind.value == "pr" and ctx.pc.pr_info(link.number)["state"] == "OPEN"
             for link in snapshot.record.linked_resources
         ):
+            continue
+        if kind == "issue" and not _has_repro(ctx, row):
             continue
         if not preferred_numbers and not prefer_waiting_ci:
             return row
@@ -2773,14 +2771,27 @@ def shared_pick_issue(ctx, args):
             return "picked"
         return _explicit_issue_pick_outcome(ctx, number, route)
     issue = selected.get("issue")
+    route = None
     if issue is None:
         prs = [row for row in _open_prs(ctx) if _pr_is_candidate(ctx, row)]
-        issue = next((row for row in _eligible_issues(ctx, prs) if _has_repro(ctx, row)), None)
+        previous_selected = ctx.shared.selected
+        for candidate in _eligible_issues(ctx, prs):
+            candidate_route = _route_candidate(ctx, "issue", candidate["number"])
+            if candidate_route in ("unresolved", "unrestorable"):
+                issue, route = candidate, candidate_route
+                break
+            if candidate_route not in ("ready", "stale", "handoff_retry"):
+                continue
+            if _has_repro(ctx, candidate):
+                issue, route = candidate, candidate_route
+                break
         if issue is None:
+            ctx.shared.selected = previous_selected
             return "pr_fallback" if prs else "none_free"
+        selected = ctx.shared.selected or selected
     number = issue.get("number")
     selected["branch"] = _issue_branch(issue)
-    route = _route_candidate(ctx, "issue", number)
+    route = route or _route_candidate(ctx, "issue", number)
     ctx.shared.issue = issue
     if route == "handoff_retry":
         details = _confirmed_handoff_retry(
