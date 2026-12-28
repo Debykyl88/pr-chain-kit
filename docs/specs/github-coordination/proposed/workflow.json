@@ -405,7 +405,9 @@
       "do": "same_findings",
       "next": {
         "same": "RESTING",
-        "new": "fix"
+        "new": "fix",
+        "redesign": "redesign",
+        "stuck": "stuck_report"
       },
       "settings": {
         "enabled": true
@@ -1177,7 +1179,7 @@
     "STUCK": {
       "group": "stopped",
       "label": "chain/stuck",
-      "means": "rest_stop rests and redesign_tries redesigns, same area keeps failing",
+      "means": "rest_stop rests or redesign_after_fails failed reviews in a row, and redesign_tries redesigns, same area keeps failing",
       "then": "one comment and one design issue; a real new push lifts it"
     },
     "NEEDS-PERSON": {
@@ -1300,6 +1302,10 @@
     "rest_stop": {
       "value": 10,
       "what": "rests across all heads before the redesign agent"
+    },
+    "redesign_after_fails": {
+      "value": 8,
+      "what": "failed reviews and audits in a row, across all heads, before the redesign agent takes the findings instead of the fixer"
     },
     "redesign_tries": {
       "value": 2,
