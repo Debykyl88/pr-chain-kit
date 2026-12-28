@@ -60,10 +60,9 @@ class ResumeEveryParkedPR(unittest.TestCase):
 
     def test_the_loops_own_command_resumes_every_parked_pr(self):
         loop = (ROOT / "bin/pr-chain-loop").read_text()
-        started_with = re.findall(r'spawn_logged_current\(log, "resume"((?:, "[^"]*")*)', loop)
-        self.assertEqual(len(started_with), 1, "the loop starts resume in one place")
-        extra = re.findall(r'"([^"]*)"', started_with[0])
-        self.assertEqual(self.command("resume", *extra), [12, 13, 14])
+        started_with = re.findall(r'spawn_logged_current\(\s*log, "resume", ACTIVITY_CONTRACT\b', loop)
+        self.assertEqual(len(started_with), 1, "the loop starts resume with its activity contract in one place")
+        self.assertEqual(self.command("resume", "--activity-contract=1"), [12, 13, 14])
 
     def test_a_count_still_limits_the_pass(self):
         self.assertEqual(self.command("resume", "--count", "1"), [12])

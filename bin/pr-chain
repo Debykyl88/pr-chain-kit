@@ -7815,6 +7815,8 @@ def main():
             # the loop starts resume without --count: a limit there would leave every parked PR but the lowest waiting (#719)
             s.add_argument("--count", type=int, default=1 if name == "auto" else None,
                            help="how many PRs to take (default: auto 1, resume every parked PR)")
+        if name == "resume":
+            s.add_argument("--activity-contract", type=int, choices=(1,), help=argparse.SUPPRESS)
     sub.add_parser("batch-step", help="run one batch landing turn without starting a long PR chain")
     sub.add_parser("status")
     adopt = sub.add_parser("adopt-checkpoint", help="explicitly accept a saved checkpoint under the current recovery configuration")

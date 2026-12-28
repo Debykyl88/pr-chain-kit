@@ -86,7 +86,8 @@ class UpgradeDrainResumeTests(unittest.TestCase):
 
             loop.spawn_logged_current = spawn
             loop.main()
-            self.assertEqual(started, [("resume",), ("batch-step",)], "a waiting upgrade must not stop approved PRs from landing")
+            self.assertEqual(started, [("resume", "--activity-contract=1"), ("batch-step",)],
+                             "a waiting upgrade must not stop approved PRs from landing")
             self.assertEqual(registered[0].get("pr"), [123, 789])
 
 

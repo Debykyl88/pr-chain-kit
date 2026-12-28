@@ -58,6 +58,7 @@ UPDATE_ROOT = None
 UPDATE_MODULE = None
 UPDATE_RELEASE = Path(__file__).resolve().parents[1]
 HANDOVER = "PR_CHAIN_LOOP_JOBS"  # the running jobs of a loop that restarts on another release
+ACTIVITY_CONTRACT = "--activity-contract=1"  # current resume workers fail closed before work when marker publication fails
 try:
     kit_root = Path(config.__file__).resolve().parents[1]
     sys.path.insert(0, str(kit_root))
@@ -280,6 +281,8 @@ UNKNOWN_PID = -1  # an external process scan failed; keep its activity against c
 def resume_activity(running, scan_external=False):
     """PIDs of idle and active resume passes; unknown activity counts as active and blocks another pass (#953)."""
     pids = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
+    trusted = {p.pid for name, (p, *_rest) in running.items()
+               if str(name).startswith("resume") and not isinstance(p, JobFromBefore)}
     external_unknown = False
     if scan_external:
         try:
@@ -300,6 +303,8 @@ def resume_activity(running, scan_external=False):
                 if repo is not None and repo.lower() != CONF.slug.lower():
                     continue
             pids.add(pid)
+            if ACTIVITY_CONTRACT in fields[1].split():
+                trusted.add(pid)
     if not pids and not external_unknown:
         return set(), set()
     try:
@@ -312,7 +317,8 @@ def resume_activity(running, scan_external=False):
         available = probe(WORK) if probe is not None else True
     except (OSError, ValueError):
         working, available = set(), False
-    unknown = pids - working if not available else set()
+    missing = pids - working
+    unknown = missing if not available else missing - trusted
     # Unknown PIDs appear in both sets: capacity counts them as working, and slot selection cannot mistake them for idle.
     looking, working = pids - working, working | unknown
     if external_unknown:
@@ -523,7 +529,11 @@ def main():
             if chain_count is None:
                 looking, _working = {UNKNOWN_PID}, {UNKNOWN_PID}
             else:
-                looking, _working = resume_activity(running, chain_count > local_chains)
+                scan_external = (chain_count > local_chains or any(
+                    str(name).startswith("resume") and isinstance(p, JobFromBefore)
+                    for name, (p, *_rest) in running.items()
+                ))
+                looking, _working = resume_activity(running, scan_external)
             local_resumes = {p.pid for name, (p, *_rest) in running.items() if str(name).startswith("resume")}
             external_resumes = (looking | _working) - local_resumes
             if last_resume == 0.0 and external_resumes:
@@ -531,7 +541,9 @@ def main():
             free_resume = resume_slot(running, last_resume, time.time(), backoff_until, looking, _working)
             if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
-                launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
+                launched = spawn_logged_current(
+                    log, "resume", ACTIVITY_CONTRACT, allow_exec=not running, allow_during_drain=True
+                )
                 if launched is not None:
                     p, pos = launched
                     running[free_resume] = [p, log, pos]
@@ -560,7 +572,11 @@ def main():
                 chain_count = chains_out()
                 if chain_count is None:
                     break  # an incomplete process scan cannot release capacity for another job
-                looking, working = resume_activity(running, chain_count > local_chains)
+                scan_external = (chain_count > local_chains or any(
+                    str(name).startswith("resume") and isinstance(p, JobFromBefore)
+                    for name, (p, *_rest) in running.items()
+                ))
+                looking, working = resume_activity(running, scan_external)
                 resuming = len(working)
                 n_out = max(local_chains, chain_count) - len(looking - working)
                 if n_out - resuming >= max(limit - resuming, 1):
