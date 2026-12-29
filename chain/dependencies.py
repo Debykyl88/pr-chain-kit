@@ -27,6 +27,7 @@ _RENOVATE_ROW_RE = re.compile(
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
 _DETAILS_TAG_RE = re.compile(r"<\s*(?P<closing>/)?\s*details\b[^>]*>", re.IGNORECASE)
+_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)")
 _UPDATE_COUNT_RE = re.compile(r"\b(?P<count>\d+)\s+updates?\b", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
@@ -112,7 +113,13 @@ def _outside_details(text: str) -> str:
     pieces: list[str] = []
     depth = 0
     start = 0
+    inline_code_spans = iter(_INLINE_CODE_SPAN_RE.finditer(visible_text))
+    inline_code_span = next(inline_code_spans, None)
     for match in _DETAILS_TAG_RE.finditer(visible_text):
+        while inline_code_span and inline_code_span.end() <= match.start():
+            inline_code_span = next(inline_code_spans, None)
+        if inline_code_span and inline_code_span.start() <= match.start() < inline_code_span.end():
+            continue
         if match.group(0).rstrip().endswith("/>"):
             continue
         if match.group("closing"):
