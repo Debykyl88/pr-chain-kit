@@ -24,10 +24,16 @@ from chain.shared_authority import GitPushRefStore, RefStoreError
 
 
 def _wait_for_child(proc: subprocess.Popen[str], pidfile: Path) -> None:
-    """Return when the fake git's child has written its number. A busy computer needs seconds for that, a hang takes 120."""
+    """Wait for the fake git child marker; fail if it is still missing after 120 seconds."""
     deadline = time.monotonic() + 120
     while proc.poll() is None and time.monotonic() < deadline and not (pidfile.exists() and pidfile.read_text()):
         time.sleep(0.01)
+    if not (pidfile.exists() and pidfile.read_text()):
+        raise AssertionError("fake git's child did not write child.pid within 120 seconds")
+
+
+def _assert_timeout_returns_promptly(test_case: unittest.TestCase, started: float) -> None:
+    test_case.assertLess(time.monotonic() - started, 10)
 
 
 class GitHangTest(unittest.TestCase):
@@ -63,7 +69,7 @@ class GitHangTest(unittest.TestCase):
         with self.assertRaisesRegex(RefStoreError, "timed out after 1s"):
             with mock.patch.object(subprocess.Popen, "communicate", after_fake_git_runs):
                 self.store._git("ls-remote", "--refs", "origin", "refs/heads/main")
-        self.assertLess(time.monotonic() - started[0], 10)
+        _assert_timeout_returns_promptly(self, started[0])
 
     def test_unchecked_call_returns_nonzero_when_git_hangs(self) -> None:
         started = []
@@ -78,7 +84,7 @@ class GitHangTest(unittest.TestCase):
             result = self.store._git("ls-remote", "--refs", "origin", "refs/heads/main", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("timed out", result.stderr)
-        self.assertLess(time.monotonic() - started[0], 10)
+        _assert_timeout_returns_promptly(self, started[0])
 
     def test_git_gets_slow_transfer_guard_without_overriding_an_existing_value(self) -> None:
         echo_git = Path(self.store.repo_path).parent / "echo-bin" / "git"
