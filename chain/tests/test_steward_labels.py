@@ -265,6 +265,41 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(result["items"][0]["status"], "labeled")
         self.assertEqual(gh.writes, [("label", "issue", 26, "bug")])
 
+    def test_malformed_comment_response_does_not_post_a_duplicate(self):
+        marker = "<!-- pr-chain-steward:type_labels:issue:30 -->"
+        item = issue(30, "fix: keep the existing explanation")
+        item["comments"] = [{
+            "author": {"login": "chain-bot"},
+            "body": f"Steward identified `bug` from the `fix:` title prefix. {marker}",
+        }]
+
+        class NullCommentsGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                result = super().run(args, **kwargs)
+                if args[1:2] == ["view"]:
+                    current = json.loads(result.stdout)
+                    current["comments"] = None
+                    return self.completed(current)
+                return result
+
+        gh = NullCommentsGitHub(issues=[item])
+        with self.assertRaisesRegex(RuntimeError, "comment list"):
+            self.run_pass(gh, mode="act", write_cap=2)
+        self.assertEqual(gh.writes, [])
+
+    def test_empty_github_json_response_is_reported_as_invalid(self):
+        class EmptyLabelResponseGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                if args[:2] == ["label", "list"]:
+                    self.calls.append(list(map(str, args)))
+                    return subprocess.CompletedProcess(["gh"], 0, "", "")
+                return super().run(args, **kwargs)
+
+        gh = EmptyLabelResponseGitHub()
+        with self.assertRaisesRegex(RuntimeError, "invalid JSON"):
+            self.run_pass(gh, mode="act")
+        self.assertEqual(gh.writes, [])
+
     def test_unrelated_publisher_comment_marker_does_not_suppress_steward_comment(self):
         marker = "<!-- pr-chain-steward:type_labels:issue:27 -->"
         item = issue(27, "fix: retry after an unrelated comment")
