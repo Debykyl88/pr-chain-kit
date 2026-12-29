@@ -269,6 +269,8 @@ changes/             issue-specific added, changed, or fixed fragments folded in
 examples/            kit_ui_stack.py, the template's example [ui] stack script
 tests/               browser proof scripts (.mjs) for board behavior
 .github/             the tests of every pull request, the nightly release and the release workflow
+.claude-plugin/      marketplace.json
+plugin/              plugin/.claude-plugin/plugin.json, plugin/skills/setup/SKILL.md
 ```
 
 ## Tests
