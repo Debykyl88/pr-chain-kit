@@ -246,12 +246,14 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
     seen: set[tuple[str, str, str]] = set()
     for text in (title or "", _outside_details(body or "")):
         inline_code_spans = _inline_code_spans(text)
+        span_index = 0
         for match in _BUMP_RE.finditer(text):
-            if any(
-                start <= match.start() and match.end() <= end
-                for start, end in inline_code_spans
-            ):
-                continue
+            while span_index < len(inline_code_spans) and inline_code_spans[span_index][1] <= match.start():
+                span_index += 1
+            if span_index < len(inline_code_spans):
+                start, end = inline_code_spans[span_index]
+                if start <= match.start() and match.end() <= end:
+                    continue
             pkg = (match.group("pkg_bt") or match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
@@ -261,12 +263,14 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
             if item not in seen:
                 seen.add(item)
                 found.append(item)
+        span_index = 0
         for match in _RENOVATE_ROW_RE.finditer(text):
-            if any(
-                start <= match.start() and match.end() <= end
-                for start, end in inline_code_spans
-            ):
-                continue
+            while span_index < len(inline_code_spans) and inline_code_spans[span_index][1] <= match.start():
+                span_index += 1
+            if span_index < len(inline_code_spans):
+                start, end = inline_code_spans[span_index]
+                if start <= match.start() and match.end() <= end:
+                    continue
             pkg = (match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
