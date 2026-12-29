@@ -124,6 +124,7 @@ class CommentAfterApproval(unittest.TestCase):
             return []
 
         self.patch("gh_events", events)
+        self.assertIsNone(pc.approval_withdrawn(stale, STATE))
         self.assertEqual(pc.comment_after_approval(PR, STATE), ("approved", "2026-01-01T12:00:00Z"))
 
     def test_the_pull_request_is_not_planned_into_a_group(self):
