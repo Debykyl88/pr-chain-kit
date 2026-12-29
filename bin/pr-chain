@@ -5338,7 +5338,7 @@ def reproduction_failed(report, issue_body):
     )
     action_denial = re.compile(
         r"\b(?:not|never|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|were not|weren't|"
-        r"unable to|not allowed to|failed to|refused to|avoided)\b",
+        r"would not|wouldn't|unable to|not allowed to|failed to|refused to|avoided|prevented from|refrained from)\b",
         re.I,
     )
 
@@ -5351,9 +5351,22 @@ def reproduction_failed(report, issue_body):
                     or re.search(rf"\bno(?:\s+[\w'-]+){{0,2}}\s+{result_pattern}", result, re.I)):
                 return True
         return bool(re.search(
-            r"\bno\s+(?:action|step|attempt|reproduction|repro)\s+(?:was\s+)?"
-            r"(?:run|tried|attempted|performed|made|done|carried out|completed)\b|"
-            r"\b(?:action|step|attempt|reproduction|repro)\b.{0,24}\b(?:left undone|unperformed|never happened|did not happen|didn't happen)\b|"
+            r"\bno\s+(?:user\s+)?(?:action|step|attempt|reproduction|repro)\s+(?:was\s+)?"
+            r"(?:run|tried|attempted|performed|made|done|carried out|completed|happened|occurred|took place)\b|"
+            r"\bnothing\s+(?:(?:was|is|has been)\s+)?(?:done|performed|run|tried|attempted|carried out|completed)\b|"
+            r"\b(?:never|not|did not|didn't|could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
+            r"(?:actually\s+)?(?:attempt(?:ed|ing)?|try|tried|perform(?:ed|ing)?|run|ran|execute(?:d|ing)?|"
+            r"do|did|carry out|complete(?:d|ing)?)\b|"
+            r"\b(?:action|step|attempt|reproduction|repro)\b.{0,24}\b(?:left undone|unperformed|never happened|did not happen|"
+            r"didn't happen|never took place|did not take place|didn't take place|never occurred|did not occur|didn't occur|"
+            r"(?:was|were|is|are|has been|have been|had been)\s+(?:not|never)\s+"
+            r"(?:performed|done|run|tried|attempted|made|carried out|completed|executed|started)|"
+            r"(?:was|were|is|are|has been|have been|had been)\s+(?:skipped|omitted|bypassed|ignored))\b|"
+            r"\b(?:skipped|omitted|bypassed|ignored|avoided|refused)\b.{0,24}\b"
+            r"(?:action|step|attempt|reproduction|repro)\b|"
+            r"\b(?:was|were|is|are|stayed|stays|remained|remains|has been|have been)\s+"
+            r"(?:(?:never|not|still|completely|entirely|actually)\s+)*"
+            r"(?:untouched|unpressed|unclicked|untapped|unused)\b|"
             r"\b(?:left|kept|stayed|remained)\s+(?:[\w'-]+\s+){0,2}"
             r"(?:untouched|unpressed|unclicked|untapped|unused)\b",
             result,
