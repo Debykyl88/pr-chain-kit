@@ -125,6 +125,33 @@ class SharedStateTest(unittest.TestCase):
         ).stdout.splitlines()
         self.assertEqual(refs, [])
 
+    def test_report_reads_shared_claims_from_a_direct_remote_url(self):
+        config.SHARED_CONFIG = {"shared": {"remote": str(self.remote)}}
+        row = {
+            "number": 6,
+            "state": "OPEN",
+            "title": "fix: report with a remote URL",
+            "labels": [],
+            "author": {"login": "chain-bot"},
+        }
+
+        def runner(args, **_kwargs):
+            if args[:2] == ["label", "list"]:
+                value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+            elif args[:2] == ["issue", "list"]:
+                value = [row]
+            elif args[:2] == ["pr", "list"]:
+                value = []
+            else:
+                raise AssertionError(args)
+            return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+        result = steward.run(
+            self._cfg(self.clones[0], mode="report"), self.root / "work-remote-url", runner=runner
+        )
+
+        self.assertEqual(result["items"][0]["status"], "report")
+
     def test_act_passes_from_distinct_workdirs_coordinate_through_shared_claims(self):
         row = {
             "number": 2,
