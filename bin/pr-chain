@@ -6633,13 +6633,30 @@ def dismiss_human_feedback(pr, vp):
 
 
 def human_signal(pr, st, info=None):
-    """('approved'|'feedback'|None, payload) from what trusted people did on the PR after the gate comment."""
+    """One cached ('approved'|'feedback'|None, payload) snapshot of trusted activity after the gate comment."""
     since = st["gate_at"]
+    projection = gh_json("api", f"repos/{REPO}/issues/{pr}", "--jq", "{updated_at, labels}")
+    updated_at = projection.get("updated_at")
+    fresh_info = {"labels": projection.get("labels") or []}
+    seen = state_path(pr).with_name("comments.quiet")
+    mark = f"{since} {updated_at}"
+    if isinstance(updated_at, str) and updated_at and seen.is_file():
+        cached_mark, separator, cached_signal = seen.read_text().partition("\n")
+        if cached_mark == mark:
+            if separator:
+                kind, payload = json.loads(cached_signal)
+                if kind == "feedback":
+                    payload = [tuple(note) for note in payload]
+                    dismissed = set(st.get("dismissed_feedback", []))
+                    payload = [note for note in payload if feedback_key(note) not in dismissed]
+                    if not payload:
+                        return None, None
+                return kind, payload
+            return None, None
     labeled = [e["created_at"] for e in gh_events(f"repos/{REPO}/issues/{pr}/events")
                if e.get("event") == "labeled" and e.get("label", {}).get("name") == HUMAN_LABEL
                and (e.get("actor") or {}).get("login") in TRUSTED and e["created_at"] > since]
-    projection = info if info is not None else gh_client().pr(pr)
-    have = HUMAN_LABEL in {lb["name"] for lb in projection["labels"]}
+    have = HUMAN_LABEL in {lb["name"] for lb in fresh_info["labels"]}
     approved_at = max(labeled) if labeled and have else None
     notes = []
     for c in gh_events(f"repos/{REPO}/issues/{pr}/comments"):
@@ -6658,10 +6675,14 @@ def human_signal(pr, st, info=None):
     approval_notes = notes
     notes = [n for n in notes if feedback_key(n) not in st.get("dismissed_feedback", [])]
     if approved_at and not [n for n in approval_notes if n[0] > approved_at]:
-        return "approved", approved_at
-    if notes:
-        return "feedback", sorted(notes)
-    return None, None
+        signal = "approved", approved_at
+    elif notes:
+        signal = "feedback", sorted(notes)
+    else:
+        signal = None, None
+    if isinstance(updated_at, str) and updated_at and not DRY and seen.parent.is_dir():
+        seen.write_text(mark + ("\n" + json.dumps(signal, ensure_ascii=False) if signal[0] else ""))
+    return signal
 
 
 def pr_updated(pr):
@@ -8411,29 +8432,8 @@ def held_label(info):
 
 
 def comment_after_approval(pr, st):
-    """A human signal since the gate, or (None, None) when none was found (#922). The signal is reused until a fresh
-    pull request `updatedAt` differs from the value beside its STATE. A read failure raises."""
-    seen = state_path(pr).with_name("comments.quiet")
-    info = gh_client().pr(pr, max_age=0)
-    updated_at = info.get("updatedAt")
-    mark = f"{st['gate_at']} {updated_at}"
-    if updated_at and seen.is_file():
-        cached_mark, separator, cached_signal = seen.read_text().partition("\n")
-        if cached_mark == mark:
-            if separator:
-                kind, payload = json.loads(cached_signal)
-                if kind == "feedback":
-                    payload = [tuple(note) for note in payload]
-                    dismissed = set(st.get("dismissed_feedback", []))
-                    payload = [note for note in payload if feedback_key(note) not in dismissed]
-                    if not payload:
-                        return None, None
-                return kind, payload
-            return None, None
-    signal = human_signal(pr, st, info)
-    if not DRY and seen.parent.is_dir():
-        seen.write_text(mark + ("\n" + json.dumps(signal, ensure_ascii=False) if signal[0] else ""))
-    return signal if signal[0] else (None, None)
+    """Compatibility name for the single post-gate signal snapshot (#922)."""
+    return human_signal(pr, st)
 
 
 def approval_withdrawn(info, st=None):
@@ -8455,8 +8455,10 @@ def approval_withdrawn(info, st=None):
             kind, _payload = comment_after_approval(info["number"], st)
             if kind == "feedback":
                 return "a comment after the approval asks for changes"
-            if kind == "approved" and withdrawn == f"the {HUMAN_LABEL} label is missing":
-                withdrawn = None  # the projection above missed a later approval; the fresh signal proves the label is back
+            if kind == "approved" and withdrawn in (
+                f"the {HUMAN_LABEL} label is missing", "changes requested", "approval dismissed"
+            ):
+                withdrawn = None  # the older PR projection missed the latest trusted approval
         except Exception:  # noqa: BLE001 -- another withdrawal already keeps this PR out of the landing
             if withdrawn is None:
                 raise
