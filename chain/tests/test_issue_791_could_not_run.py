@@ -196,6 +196,12 @@ class CouldNotRun(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertEqual(self.build(report, issue)[1], [])
 
+    def test_generic_never_attempted_result_does_not_close(self):
+        issue = "## Steps to reproduce\n1. Verify the settings page.\n"
+        report = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Verify the settings page. | "
+                  "Result: I never attempted the step; no failure appeared.\n\nBLOCKED cannot reproduce")
+        self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
