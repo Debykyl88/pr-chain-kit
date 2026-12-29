@@ -54,6 +54,25 @@ class CommentAfterApproval(unittest.TestCase):
     def test_a_later_change_request_withdraws_the_approval(self):
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
 
+    def test_dismissed_post_approval_feedback_is_not_replayed_from_cache(self):
+        kind, payload = pc.comment_after_approval(PR, STATE)
+        self.assertEqual(kind, "feedback")
+        seed = pc.prepare_shared_human_seed(PR, STATE, payload)
+        pc.dismiss_human_feedback(PR, seed)
+        saved = json.loads(pc.state_path(PR).read_text())
+        saved.update(
+            status="AWAIT-HUMAN",
+            why="trusted feedback after BATCH-READY: a comment after the approval asks for changes",
+        )
+        pc.state_path(PR).write_text(json.dumps(saved))
+        self.assertIsNone(pc.human_signal(PR, saved)[0])
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=self.info, external_entry="resume",
+            external_context={}, shared=types.SimpleNamespace(
+                verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
+                restored_state={"saved_state": saved}))
+        self.assertEqual(pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {}), "unknown")
+
     def test_a_comment_that_says_approved_or_that_the_chain_wrote_changes_nothing(self):
         for body in ("approved", f"{pc.MARK}note -->\nstatus"):
             with self.subTest(body=body):
