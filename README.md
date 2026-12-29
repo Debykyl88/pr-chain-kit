@@ -196,6 +196,7 @@ an approved PR's branch is left alone:
 4. Main moves or a PR gets a new push: the batch PR is closed and planned again. A pushed PR runs its chain again. A
    batch PR closed by someone else is planned again on the next lap. That close, like the three at the end of step 3,
    is a strike for each waiting PR's head; a second strike at the same head rests the PR instead of planning it again.
+   The unfinished GitHub Actions runs of a closed batch are cancelled, except one that is working on a self-hosted runner.
 5. Red checks: the PRs are split in half and each half gets its own batch; a single red PR goes to a fixer, and rests
    when the same head is red a second time.
 6. A PR that clashes with main, or whose base is older than the limit, takes main through the chain. A PR that clashes
