@@ -5235,11 +5235,17 @@ def reproduction_failed(report):
             re.I,
         ):
             continue
+        if re.search(
+            r"\b(?:code|source|implementation|readme|documentation|docs?|grep|ripgrep|runner|device|availability|"
+            r"log(?:s|file)?|inspect(?:ed|ing)?|search(?:ed|ing)?)\b",
+            line,
+            re.I,
+        ):
+            continue
         has_reproduction_action = re.search(
-            r"\b(?:open(?:ed|ing)|click(?:ed|ing)|press(?:ed|ing)|typ(?:ed|ing)|enter(?:ed|ing)|"
-            r"submit(?:ted|ting)|ran|running|execut(?:ed|ing)|navigat(?:ed|ing)|load(?:ed|ing)|"
-            r"request(?:ed|ing)|sent|sending|select(?:ed|ing)|visit(?:ed|ing)|connect(?:ed|ing)|"
-            r"captur(?:ed|ing)|install(?:ed|ing))\b",
+            r"\b(?:click(?:ed|ing)|press(?:ed|ing)|typ(?:ed|ing)|enter(?:ed|ing)|"
+            r"submit(?:ted|ting)|ran|running|execut(?:ed|ing)|navigat(?:ed|ing)|"
+            r"request(?:ed|ing)|sent|sending|select(?:ed|ing)|visit(?:ed|ing)|connect(?:ed|ing))\b",
             attempt,
             re.I,
         )
