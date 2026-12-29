@@ -159,10 +159,10 @@ class ClosedGroupRuns(unittest.TestCase):
             raise github.Limited("core", time.time() + 60)
 
         self.refuse = limited
-        with self.assertRaises(github.Limited):  # it ends the lap; the next one finds the group closed and cleans up
-            self.close()
-        self.assertEqual(self.state, "CLOSED")
+        self.assertTrue(self.close())
+        self.assertEqual((self.state, self.cancelled), ("CLOSED", []))
         self.assertEqual(self.pending(), [None, None])
+        self.assertTrue(any("run 11 is not cancelled" in line for line in self.logs), self.logs)
 
     def test_a_cancel_that_a_dead_lap_left_open_is_settled_by_the_next_one(self):
         self.runs[1]["status"] = "completed"
