@@ -154,13 +154,35 @@ def _table_cells(line: str) -> tuple[str, ...]:
 def _package_table_rows(text: str) -> tuple[tuple[str, str, str], ...]:
     packages: list[tuple[str, str, str]] = []
     lines = text.splitlines()
+    line_starts: list[int] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        line_starts.append(offset)
+        offset += len(line)
+    multiline_code_spans = tuple(
+        match.span() for match in _INLINE_CODE_SPAN_RE.finditer(text) if len(match.group(0).splitlines()) > 1
+    )
+    inline_code_lines: set[int] = set()
+    span_index = 0
+    for line_index, line_start in enumerate(line_starts):
+        while span_index < len(multiline_code_spans) and multiline_code_spans[span_index][1] <= line_start:
+            span_index += 1
+        if span_index < len(multiline_code_spans):
+            span_start, span_end = multiline_code_spans[span_index]
+            if span_start <= line_start < span_end:
+                inline_code_lines.add(line_index)
     index = 0
     while index < len(lines):
+        if index in inline_code_lines:
+            index += 1
+            continue
         if tuple(cell.casefold() for cell in _table_cells(lines[index])) != ("package", "from", "to"):
             index += 1
             continue
         index += 1
         while index < len(lines):
+            if index in inline_code_lines:
+                break
             cells = _table_cells(lines[index])
             if not cells:
                 break
