@@ -279,6 +279,18 @@ def resume_slot(running, last_resume, now, backoff_of):
     return slot if slot and now >= backoff_of(slot) else None
 
 
+def looking(running):
+    """The running resume slots whose pass works on no PR right now (#953)."""
+    return [s for s in RESUME_SLOTS if s in running and shared_activity.is_looking(WORK, running[s][0].pid)]
+
+
+def threads_out(running):
+    """(threads in use, resume passes among them). The batch step uses none, and neither does a pass that only looks (#953)."""
+    looks = len(looking(running))
+    resuming = sum(str(name).startswith("resume") for name in running) - looks
+    return max(len(running) - int("batch-step" in running), chains_out()) - looks, resuming
+
+
 def limited(res, rc):
     """A GitHub block ended this child: exit 75 (github.EX_LIMITED), or a RESULT line that starts with LIMITED."""
     return rc == github.EX_LIMITED or (res or "").startswith("LIMITED")
@@ -465,7 +477,8 @@ def main():
             # A resume child never waits for a free thread, so approved PRs do not wait for a long chain to end.
             # Two passes overlap, so a waiting upgrade starts new ones only for its first minutes: then the last one can end (#363).
             waited = time.time() - (draining.get("requested_at") or time.time()) if draining is not None else 0
-            free_resume = resume_slot(running, last_resume, time.time(), backoff_until)
+            # A pass that only looks is not stuck on a fixer, so nothing starts beside it (#953).
+            free_resume = None if looking(running) else resume_slot(running, last_resume, time.time(), backoff_until)
             if free_resume and waited < CONF.updates_drain_resume_minutes * 60:
                 log = WORK / "logs" / f"{free_resume}.log"  # resume.log for the first child, resume2.log for the second
                 launched = spawn_logged_current(log, "resume", allow_exec=not running, allow_during_drain=True)
@@ -490,11 +503,10 @@ def main():
             # NO-BUILD is enforced by shared selection for issue work while it still permits eligible PRs.
             # Resume children use up the limit too, but one thread always stays for new work: a pass over every parked PR can
             # last for hours (#719).
-            resuming = sum(str(name).startswith("resume") for name in running)
-            while (
-                (n_out := max(len(running) - int("batch-step" in running), chains_out())) - resuming
-                < max(limit - resuming, 1) and time.time() >= next_auto
-            ):
+            while time.time() >= next_auto:
+                n_out, resuming = threads_out(running)  # counted again before each start: a pass may have begun to work
+                if n_out - resuming >= max(limit - resuming, 1):
+                    break
                 if last_batch_step and time.time() - last_batch_step >= 170:
                     break  # leave one loop nap to reach the 180 s batch deadline on time
                 slot = auto_slot(running)

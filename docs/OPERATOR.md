@@ -47,6 +47,7 @@ uses classic branch protection when it is available. If the same exact plan-upgr
 sources unavailable, the helper requires the chain's configured checks on the PR head. Other ruleset or classic
 protection API errors stop the land.
 Optional red checks do not stop a land; a required check that is failing or still pending does.
+Review and audit briefs call out red or running non-required checks. Red entries include the failed step and a sanitized log tail when an Actions log is available; reviewers explain whether each red check came from the PR, also fails on the base for another reason, or is unrelated. A red optional check does not stop the chain by itself.
 Merge-flow requires the newest run for each required check name to pass; with no required names, at least one check
 must be reported and the newest run for every reported check name must pass.
 A batch PR with a null body, malformed merge-flow marker JSON, or an unterminated marker is rejected as an invalid window.
@@ -291,9 +292,13 @@ pr-chain janitor              # preview cleanup of finished worktrees; --apply r
 pr-chain path                 # where the kit's own files live
 ```
 
-`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first. `--count 0` skips resume work.
+`resume` takes every eligible parked PR. `--count N` limits the pass to N of them, lowest number first; interrupted runs come last. `--count 0` skips resume work.
 A PR parked before its review (also `WAITING-CI`) is not reviewed inside the pass: `resume` looks at its checks once, marks the head whose checks have
-finished, and the next free `auto` thread takes it. With one thread, or with `--count`, `resume` runs the review itself.
+finished, and the next free `auto` thread takes it. A free thread that knows no finished one looks at the parked pull
+requests itself, because a `resume` pass can be busy with one pull request for hours (#902). A pull request that got a new
+commit while it waited for a person is left to a free thread too. A free thread also
+lands one that is still `READY` because its last save was lost (#918). With one thread, or with `--count`, `resume` runs the
+review itself. A pass lands what is finished before it retries an interrupted run (`RECOVERY-RETRY`) or a batch fixer.
 
 `--main` selects the Git revision used for history-based follow-up statistics. Its value is passed after Git's end-of-options marker, so a flag-like value cannot broaden the history to all refs.
 
@@ -418,6 +423,11 @@ can read. Use the isolated runner for work that should lack that access.
 An environment allowlist still applies if configured. A credential-only
 allowlist does not preserve the host environment.
 
+When a stage worker ends, PR Chain removes Docker containers whose bind-mount
+sources are inside that worker's private folder. The startup sweep also removes
+containers mounted from worker folders that no longer exist. Unrelated
+containers, Docker images, and networks are left alone.
+
 An isolated worker gets a brief in which every host path of a mounted folder is replaced with the path of its own copy, including a path followed by a comma, period, backtick or parenthesis.
 
 On Linux, a local worker uses Bubblewrap. Linux and macOS controllers can also run workers inside Linux containers. For example, on an Apple silicon Mac, start Docker Desktop, make the worker image available locally, then set `runner.type` to `container` and `runner.image` to that image. Include the model CLI and its stage tools in the image. Before claiming work, the controller checks the Docker endpoint, server OS and local image. Each worker receives a private checkout, a copy of its stage output directory and the configured read-only inputs. Container execution requires a local Docker CLI and Unix socket. The supervisor removes the container on timeout or controller exit.
@@ -468,6 +478,7 @@ is missing from this page or the README.
 | | `paths_regex` | `(\.tsx$\|\.css$\|\.html$)` | a diff touching these paths needs a UI review |
 | | `proof_regex` | `frontend/tests/.+\.mjs$` | browser-proof test files the UI reviewer is told to run |
 | | `frontend_dir` | `""` | the frontend folder; its `node_modules` is linked from the main checkout |
+| | `build_dirs` | `["<frontend_dir>/dist"]` | folders the UI reviewer may write to build the frontend; the host UI stage also gets Vite caches in its private dependency copy |
 | | `stamp_file` | `""` | a tracked file the UI stack stamps for its build; worktree cleanup restores it |
 | | `stack_script` | unset | starts the app stack (`up` / `down`); unset = UI PRs end `STACK-DOWN` |
 | | `shoot_script` | `chain/ui_shoot.py` | takes the screenshots |
@@ -533,7 +544,9 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   enforces the limit when schedulers select at the same time.
 - The loop runs at most two `pr-chain resume` children and starts at most one every 180 seconds. Each child runs ready
   continuations up to the configured thread count. The second starts only
-  while the first is still running, for example while the first waits on a fixer. If the free slot is on a cooldown
+  while the first still works on a PR, for example while it waits on a fixer. A pass that only looks (no PR claimed
+  yet) uses no thread. It says so with a lock on `<work>/resume-looking`, which ends with its process; without that lock it counts
+  as working. If the free slot is on a cooldown
   after failures, the loop waits for it and does not use the other slot. Each child skips a PR whose work another
   process holds. The loop also starts `pr-chain batch-step` on its own 180-second cadence, even while both resume
   children are busy. The batch turn closes and plans batches under the `batch-step` lock. When the open batch ends, it
@@ -542,6 +555,12 @@ current loop can continue; when the loop is stopped, **Start Loop** clears the r
   Output goes to `<work>/logs/resume.log`, `<work>/logs/resume2.log`, and `<work>/logs/batch-step.log`.
 - Threads: `<work>/board-config.json` `{"threads": 1..8}`, editable on the board. `pick` marks only
   `limits.prs_at_once` PRs free (set it with `[limits] prs_at_once` in `pr-chain.toml`); with 1, threads above 1 run nothing.
+- Places: a pull request or issue holds one of the `limits.prs_at_once` places while a run works on it and while an open
+  pull request is parked in `WAITING-CI` or has an unconfirmed GitHub write. Every other parked state gives the place
+  back. A pull request that a person
+  approved after its screenshots, at the head that has the approval, lands without a place when all are taken, and the log
+  says so. After a new push it needs a place for its new review. Free threads take an approved pull request, like one whose
+  checks have finished, before new issues; they do not wait for the `resume` pass.
 - The board (pages `/`, `/prs`, `/issues`, `/spend`, `/wiki`, `/config`; JSON under `/api/`) never writes to GitHub.
   It skips valid JSON ledger lines whose top-level value is not an object, then continues reading later rows.
   The Pull Requests and Issues pages show a settled empty message after GitHub successfully returns no items for the selected state.
