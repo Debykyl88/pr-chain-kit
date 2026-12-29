@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import github
 import shared_steps
 import shared_visibility
-from shared_publisher import PendingEffect
+from shared_publisher import PendingEffect, Publisher
 from shared_visibility import Visibility
 from test_shared_checkpoint import make_finish_context, make_pr_claim_fixture
 
@@ -96,6 +96,21 @@ class LabelWrites(unittest.TestCase):
         self.assertIsNone(self.claim().record.pending_effect)
         self.event("land")
         self.assertEqual(self.labels, ["triage", "chain/land"])
+
+    def test_a_missing_legacy_label_definition_does_not_block_the_next_event(self):
+        self.defined.clear()
+        path = f"repos/{self.resource.repository}/labels"
+
+        def lost_reply():
+            raise ConnectionError("lost reply")
+
+        with self.assertRaises(PendingEffect):
+            Publisher(self.authority, self.claim()).perform(
+                "legacy-missing-definition", "label-definition", {"path": path, "label": "chain/ready"}, lost_reply)
+        self.event("ready")
+        self.assertIsNone(self.claim().record.pending_effect)
+        self.assertEqual(self.labels, ["triage", "chain/ready"])
+        self.assertIn("chain/ready", self.defined)
 
     def context(self, node):
         ctx, _ = make_finish_context(self.root / "host", self.repo, self.authority, self.resource, self.policy, self.info,
