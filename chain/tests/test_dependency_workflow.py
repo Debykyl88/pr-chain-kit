@@ -960,6 +960,34 @@ def test_dependency_classifier_ignores_nested_and_unclosed_details() -> None:
     ), result.packages
 
 
+def test_dependency_classifier_ignores_details_tags_in_fenced_code() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    for fence in ("```", "~~~~"):
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": "chore(deps): update libraries",
+                "body": (
+                    "Updates aiohttp from 3.14.4 to 3.14.5.\n\n"
+                    f"Example markup:\n{fence}html\n<details>\n{fence}\n\n"
+                    "Updates redis from 6.0.0 to 8.0.0."
+                ),
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "major" and result.needs_human, result
+        assert result.packages == (
+            ("aiohttp", "3.14.4", "3.14.5"),
+            ("redis", "6.0.0", "8.0.0"),
+        ), result.packages
+
+
 def test_dependency_classifier_holds_when_declared_package_count_is_short() -> None:
     deps = _load_dependencies()
     cfg = types.SimpleNamespace(
