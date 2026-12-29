@@ -23,7 +23,7 @@ merge gate rejects, which costs a whole fixer round before any review starts.
 2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
    If not reproduced, build nothing. Report commands and output, then end with:
    - End with `BLOCKED cannot reproduce` only after trying all steps, viewports and inputs. List each attempt under `## Checks run` as
-     `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <observed result>`; list untried steps under `## Not done`.
+     `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`; list untried steps under `## Not done`.
      Free-form descriptions and commit names do not count as attempts.
    - End with `BLOCKED cannot run here: <what is missing>` if a forbidden service, unavailable system/device or unmerged change
      prevents an attempt; the issue stays open. Availability checks and code reading/searches do not count as attempts.
