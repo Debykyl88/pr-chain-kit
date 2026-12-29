@@ -218,6 +218,33 @@ class SharedRerunEffectTests(unittest.TestCase):
         self.assertIsNone(record.pending_effect)
         self.assertNotIn("old-rerun", record.effect_results)
 
+    def test_legacy_command_rerun_finds_run_after_first_page(self):
+        with self.assertRaises(PendingEffect):
+            Publisher(self.hosts[0], self.snapshot).command(
+                self.argv,
+                lambda: subprocess.CompletedProcess(self.argv, 1, "", "already rerun"),
+                operation_id="old-rerun-page-two",
+            )
+        pending = self.hosts[1].read(self.snapshot.record.resource)
+        first_page = [{"id": run_id, "run_attempt": 1} for run_id in range(900000, 900100)]
+
+        def read(argv, **_kwargs):
+            route = argv[1]
+            if route.endswith("?per_page=100"):
+                payload = {"workflow_runs": first_page}
+            elif route.endswith("?per_page=100&page=2"):
+                payload = {"workflow_runs": [completed_run()]}
+            elif route.endswith(f"/actions/runs/{RUN_ID}"):
+                payload = completed_run()
+            else:
+                raise AssertionError(route)
+            return self.api_row(payload)
+
+        with mock.patch("github.run", side_effect=read):
+            self.assertTrue(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
+        record = self.hosts[1].read(self.snapshot.record.resource).record
+        self.assertIsNone(record.pending_effect)
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
