@@ -191,6 +191,8 @@ class Visibility:
     def _ensure_label(self, name):
         path = f"repos/{self.record.resource.repository}/labels"
         if not isinstance(_label_definition(self.request, path, name), Confirmed):
+            if not self.pub.authority.verify(self.record.resource, self.record.generation, self.record.run_id):
+                raise LostOwnership("ownership changed while a stage label was checked")
             self.request("POST", path, {"name": name, "color": "ededed"})
 
     def _label(self, path, name, adding, present):
@@ -202,6 +204,8 @@ class Visibility:
                 raise LostOwnership("ownership changed before a stage label was written")
             if adding:
                 self._ensure_label(name)
+                if not self.pub.authority.verify(record.resource, record.generation, record.run_id):
+                    raise LostOwnership("ownership changed while a stage label was prepared")
                 rows = self.request("POST", path, {"labels": [name]})
             else:
                 rows = self.request("DELETE", path + "/" + quote(name, safe=""))
