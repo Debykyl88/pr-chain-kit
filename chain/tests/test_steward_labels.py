@@ -32,6 +32,7 @@ def issue(number, title, labels=None, author="chain-bot"):
         "state": "OPEN",
         "title": title,
         "labels": [{"name": name} for name in labels or []],
+        "comments": [],
         "author": {"login": author},
     }
 

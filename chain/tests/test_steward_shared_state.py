@@ -158,6 +158,7 @@ class SharedStateTest(unittest.TestCase):
             "state": "OPEN",
             "title": "fix: concurrent stewards",
             "labels": [],
+            "comments": [],
             "author": {"login": "chain-bot"},
         }
         list_barrier = Barrier(2)
@@ -331,6 +332,7 @@ class SharedStateTest(unittest.TestCase):
             "state": "OPEN",
             "title": "fix: recover an interrupted act",
             "labels": [],
+            "comments": [],
             "author": {"login": "chain-bot"},
         }
         writes = []
