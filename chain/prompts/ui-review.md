@@ -38,15 +38,15 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 2. Get THE shot. Try these in order and stop at the first that works; write each attempt and its last output line in plan.md.
    a. The PR's own recipe: follow `## How to see it` in pr.md literally.
    b. The PR's browser proof: `git -C {{WT}} diff --name-only {{MAIN}}...{{HEAD}} -- '{{FE}}/tests/*.mjs'`.
-      A proof stages replies, peers and timing against the real built frontend and saves screenshots. Read its first 30 lines
-      and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). Never build
-      in the worktree: it is read-only. A proof that needs a build gets {{DIR}}/stack/dist through its switch. From `{{WT}}/{{FE}}` run
+      It stages replies, peers and timing on the built frontend. Read its first 30 lines and
+      `grep -n "process.env" <proof file>` shows the scenario, build-folder and browser-path switches. If `dist/index.html` is
+      missing and disposable {{WT}} is writable, run `npm run build 2>&1 | tail -5` from `{{WT}}/{{FE}}`, writing only to the
+      project's build folder. If {{WT}} is read-only, use {{DIR}}/stack/dist through the proof's switch. Run
       `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof > {{DIR}}/proof.log 2>&1; tail -30 {{DIR}}/proof.log`
-      (the switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<name>`).
-      It can take 15 minutes. Stop it only when its log and folder have not changed for 10 minutes.
-      Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
-      top level of {{SHOTS}} are posted on the PR.
-      Run only the scenario(s) this PR adds or changes. A proof needs no running stack.
+      (set the scenario env var and browser path; scratch HOME has no browser). It can take 15 minutes; stop only when the log
+      and folder have not changed for 10 minutes. Copy the one or two screenshots showing the behavior to
+      `{{SHOTS}}/proof-<name>.png`; only top-level PNGs are posted. Run only scenarios this PR adds or changes; a proof needs no
+      running stack.
    c. Your own staging on the given stack: copy {{UI_SHOOT}} and the `screenshot_quality.py` beside it into {{DIR}}, edit
       the shooter copy (the page object is `pg`), and use Playwright route interception or injected events to feed the page the reply, peer message or error it needs.
    d. Terminal (Kind C): the script already ran the tmux specs this PR adds or changes and saved every checked screen as
