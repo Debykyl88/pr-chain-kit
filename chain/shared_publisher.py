@@ -80,6 +80,10 @@ class Publisher:
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if kind == "github-run-rerun" and outcome is Absent:
+                if self.authority.drop_effect(self.snapshot, operation_id):
+                    return {"returncode": 1, "stdout": ""}
+                raise PendingEffect(f"{kind} changed before reconciliation")
             if details.get("action") == "run-cancel":
                 self.authority.drop_effect(self.snapshot, operation_id)
                 raise PendingEffect(f"{kind} is pending reconciliation")
@@ -344,7 +348,7 @@ def _observe_run_rerun(details, *, env=None):
     if attempt > details["run_attempt"]:
         return Confirmed({"returncode": 0, "stdout": ""})
     if attempt == details["run_attempt"]:
-        return Confirmed({"returncode": 1, "stdout": ""})
+        return Absent
     return Unknown
 
 
@@ -439,6 +443,8 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
             raise
     group = pending.get("batch")
     lost = outcome is Absent and resend and bool(group)
+    if pending["kind"] == "github-run-rerun" and outcome is Absent:
+        return authority.drop_effect(snapshot, pending["operation_id"])
     if not isinstance(outcome, Confirmed) and not lost:
         if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
             if group:

@@ -151,7 +151,9 @@ class SharedRerunEffectTests(unittest.TestCase):
     def test_same_attempt_records_the_refusal_without_pending_effect(self):
         result = self.publish_refusal([completed_run(), completed_run()])
         self.assertEqual(result.returncode, 1)
-        self.assertIsNone(self.hosts[0].read(self.snapshot.record.resource).record.pending_effect)
+        record = self.hosts[0].read(self.snapshot.record.resource).record
+        self.assertIsNone(record.pending_effect)
+        self.assertNotIn("issue-788-rerun", record.effect_results)
 
     def test_dead_claim_pending_rerun_reconciles_by_attempt(self):
         with self.assertRaises(PendingEffect):
@@ -165,6 +167,18 @@ class SharedRerunEffectTests(unittest.TestCase):
                 self.hosts[1], pending, {},
             ))
         self.assertIsNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
+
+    def test_dead_claim_pending_rerun_drops_when_attempt_is_unchanged(self):
+        with self.assertRaises(PendingEffect):
+            self.publish_refusal([completed_run(), completed_run(attempt=None)])
+        pending = self.hosts[1].read(self.snapshot.record.resource)
+        with mock.patch("github.run", return_value=self.api_row(completed_run())):
+            self.assertTrue(shared_publisher.reconcile_pending_publication(
+                self.hosts[1], pending, {},
+            ))
+        record = self.hosts[1].read(self.snapshot.record.resource).record
+        self.assertIsNone(record.pending_effect)
+        self.assertNotIn("issue-788-rerun", record.effect_results)
 
 
 if __name__ == "__main__":
