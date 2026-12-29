@@ -1068,6 +1068,32 @@ def test_dependency_classifier_ignores_details_tags_in_inline_code() -> None:
     assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
 
 
+def test_dependency_classifier_ignores_escaped_inline_code_delimiters() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<details>\nLiteral \\` marker\n</details>\n"
+                "Updates `openssl` from 3.0.0 to 5.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "major" and result.needs_human, result
+    assert result.packages == (
+        ("redis", "8.2.0", "8.2.1"),
+        ("openssl", "3.0.0", "5.0.0"),
+    ), result.packages
+
+
 def test_dependency_classifier_ignores_inline_code_dependency_examples() -> None:
     deps = _load_dependencies()
     cfg = types.SimpleNamespace(
