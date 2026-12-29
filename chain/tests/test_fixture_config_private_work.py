@@ -3,8 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-import fixture_config  # noqa: E402
-
+import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
