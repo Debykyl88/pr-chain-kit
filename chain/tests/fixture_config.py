@@ -1,8 +1,9 @@
 """The configuration every fixture test starts from: a private configuration folder for this test process.
 
 Tests change models, prompts and board settings, so they must never share one folder. `path()` builds a fresh folder
-from the kit's stock files plus test-settings.json the first time it is called, and returns its config.json. Child
-processes get the same folder through PR_CHAIN_CONFIG. Loading this module also gives the test check slots of its own.
+from the kit's stock files plus test-settings.json the first time it is called, and returns its config.json. Each
+fixture also gets a private work folder. Child processes get the same folder through PR_CHAIN_CONFIG. Loading this
+module also gives the test check slots of its own.
 """
 import atexit
 import json
@@ -33,6 +34,7 @@ def make(settings: dict | None = None, *, runner: str | None = "host") -> str:
     if settings is None:
         settings = json.loads(Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
     settings = json.loads(json.dumps(settings))
+    settings.setdefault("paths", {})["work"] = str(base / "work")
     if runner and "type" not in (settings.get("runner") or {}):
         settings["runner"] = {**(settings.get("runner") or {}), "type": runner}
     return str(shared_config.create_manifest(base / "config", ROOT, settings))
