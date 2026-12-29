@@ -27,6 +27,7 @@ def make(settings: dict | None = None, *, runner: str | None = "host") -> str:
 
     runner="host" runs agents as plain child processes, so agent tests work on macOS and Linux alike (the stock runner
     needs Linux bubblewrap). Pass runner=None to keep whatever `settings` says."""
+    private_default = settings is None
     sys.path.insert(0, str(ROOT / "chain"))
     import shared_config
     base = Path(tempfile.mkdtemp(prefix="pr-chain-test-config-"))
@@ -34,7 +35,11 @@ def make(settings: dict | None = None, *, runner: str | None = "host") -> str:
     if settings is None:
         settings = json.loads(Path(__file__).with_name("test-settings.json").read_text(encoding="utf-8"))
     settings = json.loads(json.dumps(settings))
-    settings.setdefault("paths", {})["work"] = str(base / "work")
+    paths = settings.setdefault("paths", {})
+    work = paths.get("work")
+    work_path = Path(work).expanduser().resolve() if isinstance(work, str) and work else None
+    if private_default or work_path is None or work_path.is_relative_to(Path.home().resolve()):
+        paths["work"] = str(base / "work")
     if runner and "type" not in (settings.get("runner") or {}):
         settings["runner"] = {**(settings.get("runner") or {}), "type": runner}
     return str(shared_config.create_manifest(base / "config", ROOT, settings))
