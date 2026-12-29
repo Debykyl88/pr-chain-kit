@@ -118,6 +118,21 @@ class CommentAfterApproval(unittest.TestCase):
         pc._batch_step_body(types.SimpleNamespace())
         self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
+    def test_review_decision_does_not_hide_post_approval_feedback(self):
+        self.info["reviewDecision"] = "CHANGES_REQUESTED"
+        self.assertEqual(pc.human_signal(PR, STATE)[0], "feedback")
+        planned, ended, resumed = [], [], []
+        self.patch("pr_info", lambda _n, **_kw: self.info)
+        self.patch("exclusion", lambda *_a: None)
+        self.patch("die", lambda n, status, why: ended.append((n, status)) or status)
+        self.patch("batch_plan", lambda b, live, ready, *_a: planned.extend(set(ready) - _a[0]))
+        self.patch("run_chain", lambda n, *_a, **_kw: resumed.append(n) or "AWAIT-HUMAN")
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
+
     def test_feedback_closes_an_open_group_as_changed(self):
         base, commit = "c" * 40, "b" * 40
         batch = {"pr": 900, "heads": {str(PR): HEAD}, "branch": "batch-900", "commit": commit, "base": base,
