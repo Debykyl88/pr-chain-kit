@@ -124,6 +124,15 @@ class CouldNotRun(unittest.TestCase):
     def test_the_wrong_control_does_not_match_an_issue_step(self):
         report = "## Checks run\nAttempt: Pressed Delete at 390px; no failure appeared.\n\nBLOCKED cannot reproduce"
         self.assertEqual(self.build(report)[1], [])
+        issue_body = "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"
+        report = ("## Checks run\nAttempt: Pressed Save at 390px on the browser's Downloads page instead of the profile form; "
+                  "no errors appeared.\n\nBLOCKED cannot reproduce")
+        cases = [(report, issue_body),
+                 ("## Checks run\nAttempt: Opened the profile form; no failure appeared.\n\nBLOCKED cannot reproduce",
+                  "## Steps to reproduce\n1. Open the profile form.\n2. Press Save at 390px.\n")]
+        for report, issue_body in cases:
+            with self.subTest(report=report):
+                self.assertEqual(self.build(report, issue_body)[1], [])
 
     def test_commit_metadata_without_an_attempt_does_not_close(self):
         report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
