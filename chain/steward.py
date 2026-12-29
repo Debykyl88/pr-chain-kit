@@ -31,6 +31,13 @@ def _write_options(args, allowed, required=()):
     while index < len(args):
         value = str(args[index])
         if value.startswith("--"):
+            flag, separator, inline_value = value.partition("=")
+            if separator:
+                if flag not in allowed or not inline_value:
+                    return False
+                flags.append(flag)
+                index += 1
+                continue
             if value not in allowed or index + 1 >= len(args):
                 return False
             next_value = str(args[index + 1])
@@ -529,7 +536,12 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                                     result["writes"] += 1
                                 if act_claim is not True:
                                     act_claim.assert_owned()
-                                gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
+                                label_arg = str(label)
+                                if label_arg.startswith("-"):
+                                    edit_args = [kind, "edit", str(number), f"--add-label={label_arg}", *repo_arg]
+                                else:
+                                    edit_args = [kind, "edit", str(number), "--add-label", label_arg, *repo_arg]
+                                gh("edit", edit_args)
                                 result["writes"] += 1
                                 status = "labeled"
                             except Exception:
