@@ -398,7 +398,8 @@ class BlockedShot(unittest.TestCase):
             patches = [
                 patch.object(pc, "WORK", root),
                 patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
-                                                           ui_frontend_dir="web/frontend")),
+                                                           ui_frontend_dir="web/frontend",
+                                                           ui_load_per_core_limit=3)),
                 patch.object(pc, "UI_STACK", "fixture-stack"),
                 patch.object(pc, "pr_info", return_value={"title": "fixture", "body": "", "author": {"login": "owner"}, "files": []}),
                 patch.object(pc, "fetch", return_value="main"),
@@ -443,7 +444,8 @@ class BlockedShot(unittest.TestCase):
             patches = [
                 patch.object(pc, "WORK", root),
                 patch.object(pc, "CFG", SimpleNamespace(ui_build_dirs=("web/frontend/dist",),
-                                                           ui_frontend_dir="web/frontend")),
+                                                           ui_frontend_dir="web/frontend",
+                                                           ui_load_per_core_limit=3)),
                 patch.object(pc, "UI_STACK", "fixture-stack"),
                 patch.object(pc, "pr_info", return_value={"title": "fixture", "body": "", "author": {"login": "owner"}, "files": []}),
                 patch.object(pc, "fetch", return_value="main"),
