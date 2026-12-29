@@ -8324,7 +8324,7 @@ def batch_open_step(b, live, ready, rows, chains, stacked, skip=None):
     tries = (b.get("land_tries") or {}).get(commit, 0)
     if tries < BATCH_LAND_TRIES:  # at the limit only a close is left (an earlier one failed)
         r = land(num, commit, f"merge-flow batch of {reviewers}")
-        if r == "MERGED" and pr_state(num) == "MERGED":
+        if r == "MERGED":
             batch_landed(b, rows)
             return b, False
         if r.startswith("LAND-FAILED") and chain_steps.LAND_DRIFT.search(r):
