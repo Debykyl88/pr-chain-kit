@@ -118,6 +118,30 @@ class CommentAfterApproval(unittest.TestCase):
         pc._batch_step_body(types.SimpleNamespace())
         self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
+    def test_feedback_closes_an_open_group_as_changed(self):
+        base, commit = "c" * 40, "b" * 40
+        batch = {"pr": 900, "heads": {str(PR): HEAD}, "branch": "batch-900", "commit": commit, "base": base,
+                 "opened": "2099-01-01T00:00:00Z"}
+        pc.BATCH.write_text(json.dumps(batch))
+        closed, resumed = [], []
+        self.patch("batch_ready", lambda: {PR: STATE})
+        self.patch("pr_info", lambda _pr: self.info)
+        self.patch("pr_state", lambda _pr: "OPEN")
+        self.patch("exclusion", lambda *_args: None)
+        self.patch("gh_json", lambda *_args: {"state": "OPEN", "baseRefName": pc.CFG.branch, "headRefOid": commit})
+        self.patch("sh", lambda *_args, **_kw: types.SimpleNamespace(stdout=base, returncode=0))
+        self.patch("batch_close", lambda _batch, why: closed.append(why) or True)
+        self.patch("batch_settle_red", lambda saved, _rows: dict(saved, pr=None))
+        self.patch("batch_plan", lambda *_args: None)
+        self.patch("run_chain", lambda n, *_args, **_kwargs: resumed.append(n) or "AWAIT-HUMAN")
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual(len(closed), 1)
+        self.assertIn("changed or left the batch", closed[0])
+        self.assertEqual(resumed, [PR])
+
     def test_await_human_resume_reuses_feedback_from_the_batch_check(self):
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
         saved = {
