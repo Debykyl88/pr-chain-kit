@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 if __package__:
@@ -27,7 +28,13 @@ DAY = 86400
 
 
 def _epoch(ts):
-    """Ledger rows carry local wall-clock time (time.strftime, no zone). mktime reads it in this machine's zone."""
+    """Read offset-aware agent timestamps and legacy local wall-clock ledger timestamps."""
+    try:
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is not None:
+            return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
     try:
         return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
     except (TypeError, ValueError, OverflowError):
