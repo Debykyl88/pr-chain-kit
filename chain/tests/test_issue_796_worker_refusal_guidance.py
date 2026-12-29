@@ -1,0 +1,79 @@
+"""Issue 796: committer briefs explain secret-like fixtures and preserve refusal details."""
+import fixture_config  # noqa: E402,I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+loader = importlib.machinery.SourceFileLoader("pc796", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+sys.path.insert(0, str(ROOT / "chain"))
+import shared_checkpoint  # noqa: E402
+
+
+class WorkerRefusalGuidanceTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="issue-796-")
+        self.addCleanup(self.temporary.cleanup)
+        self.work = Path(self.temporary.name) / "work"
+        self.work.mkdir()
+        pc.WORK = self.work
+
+    def render_saved_prompt(self, name, **values):
+        prompt = Path(self.temporary.name) / "saved-prompt.md"
+        prompt.write_text("Saved prompt from an older release.\n", encoding="utf-8")
+        with patch.object(pc.config, "prompt_file", return_value=prompt):
+            return pc.render(name, **values)
+
+    def test_every_committer_brief_adds_the_rule_to_saved_prompt_text(self):
+        for name in ("build.md", "fix.md", "review-fix.md", "redesign.md"):
+            with self.subTest(prompt=name):
+                brief = self.render_saved_prompt(name, ISSUE=796, PR=797)
+                self.assertIn("complete secret-like value as a literal", brief)
+                self.assertIn("at runtime from separate string parts", brief)
+
+    def test_refusal_details_are_saved_for_issue_and_pr_and_added_to_next_brief(self):
+        path = "chain/tests/test_issue_796_fixture.py"
+        message = "isolated worker result was not accepted: worker committed unsafe content at " + path
+        cases = (("build", "i796", "build.md", {"ISSUE": 796}, "issues", "796"),
+                 ("fix", 797, "fix.md", {"PR": 797}, "prs", "797"))
+        fixture_value = "ghp_" + "aB3" * 12
+
+        with patch.object(pc, "provider_for_model", return_value=("fixture", {})), patch.object(pc, "ledger"):
+            for role, resource, template, values, folder, number in cases:
+                with self.subTest(resource=folder):
+                    outdir = self.work / folder / number / "attempt"
+                    pc._shared_agent_failure(role, "fixture", resource, outdir, None, message)
+                    state_path = self.work / folder / number / "STATE.json"
+                    saved = json.loads(state_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved["worker_refusal"], {
+                        "reason": "secret-like content",
+                        "path": path,
+                    })
+                    brief = self.render_saved_prompt(template, **values)
+                    self.assertIn("Previous worker refusal", brief)
+                    self.assertIn(path, brief)
+                    self.assertNotIn(fixture_value, brief)
+                    self.assertNotIn(fixture_value, state_path.read_text(encoding="utf-8"))
+
+    def test_runtime_assembled_fixture_is_allowed_but_complete_literal_is_refused(self):
+        assembled_source = 'key = "ghp_" + "aB3" * 12\n'
+        shared_checkpoint._check_content("fixture.py", "100644", assembled_source.encode(), 1024)
+
+        literal_value = "ghp_" + "aB3" * 12
+        literal_source = f"key = {literal_value!r}\n"
+        with self.assertRaisesRegex(shared_checkpoint.CheckpointPolicyError, "secret-like"):
+            shared_checkpoint._check_content("fixture.py", "100644", literal_source.encode(), 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()
