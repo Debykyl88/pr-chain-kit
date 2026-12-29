@@ -3718,7 +3718,7 @@ def file_followups(pr, vp, area=None):
                 details = (pending or {}).get("details") or {}
                 if (pending and pending.get("kind") == "github-timeline"
                         and details.get("action") == "create" and details.get("body") == body):
-                    owner.authority.drop_effect(current, pending["operation_id"])
+                    owner.authority.finish_effect(current, pending["operation_id"], {"returncode": 1, "stdout": ""})
             continue
         available = []
         for label in labels:
@@ -3766,7 +3766,7 @@ def file_followups(pr, vp, area=None):
                 details = (pending or {}).get("details") or {}
                 if (pending and pending.get("kind") == "github-timeline"
                         and details.get("action") == "create" and details.get("body") == body):
-                    owner.authority.drop_effect(current, pending["operation_id"])
+                    owner.authority.finish_effect(current, pending["operation_id"], {"returncode": 1, "stdout": ""})
             why = " ".join(str(exc).split())[:160] or type(exc).__name__
             log(f"#{pr} follow-up issue not filed: {why}")
             ledger(pr=pr, stage="followup-issue", ok=False, labels=labels, error=why)

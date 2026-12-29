@@ -232,13 +232,13 @@ class P3FollowupPublication(unittest.TestCase):
 
     def test_saved_attempt_clears_pending_effect_after_restart(self):
         self.lose_issue_answer = True
-        original_drop = self.authority.drop_effect
+        original_finish = self.authority.finish_effect
 
-        def stop_after_attempt(_snapshot, _operation_id):
+        def stop_after_attempt(_snapshot, _operation_id, _result):
             raise OSError("simulated stop after saving the attempt")
 
         with (patch.object(pc, "current_shared_operation_scope", return_value="first-run"),
-              patch.object(self.authority, "drop_effect", side_effect=stop_after_attempt),
+              patch.object(self.authority, "finish_effect", side_effect=stop_after_attempt),
               self.assertRaises(OSError)):
             self.run_followup()
 
@@ -248,7 +248,7 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertTrue(state.get("followup_attempted"))
         self.assertIsNotNone(self.authority.read(self.resource).record.pending_effect)
 
-        with (patch.object(self.authority, "drop_effect", side_effect=original_drop),
+        with (patch.object(self.authority, "finish_effect", side_effect=original_finish),
               patch.object(pc, "current_shared_operation_scope", return_value="restarted-run")):
             self.run_followup()
 
