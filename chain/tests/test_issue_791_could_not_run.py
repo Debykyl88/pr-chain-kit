@@ -185,6 +185,17 @@ class CouldNotRun(unittest.TestCase):
             with self.subTest(report=report):
                 self.assertEqual(self.build(report, issue)[1], [])
 
+    def test_general_action_absence_phrases_do_not_close(self):
+        issue = "## Steps to reproduce\n1. Press Save at 390px.\n"
+        results = ("The Save action never took place; no failure appeared.",
+                   "The attempt was not carried out; no failure appeared.",
+                   "The Save step was skipped; no failure appeared.")
+        for result in results:
+            report = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+                      f"Result: {result}\n\nBLOCKED cannot reproduce")
+            with self.subTest(result=result):
+                self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
