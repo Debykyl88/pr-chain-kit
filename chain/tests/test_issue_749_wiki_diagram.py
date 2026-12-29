@@ -159,10 +159,19 @@ def test_every_card_is_in_one_lane():
 def test_foreign_platform_ci_failures_show_person_hold_on_both_cards():
     flow = json.loads((ROOT / "chain" / "flow.json").read_text(encoding="utf-8"))
     assert flow["nodes"]["ci_red"]["next"]["platform_hold"] == "NEEDS-PERSON"
+    rendered = render_wiki()
     for card in ("fold", "ci"):
-        body = CARDS[card]
-        assert "unsupported platform" in body and "platform_hold" in body and "NEEDS-PERSON" in body, (
-            f"{card} card does not explain that unsupported-platform CI failures wait for a person"
+        body = re.sub(r"<[^>]+>", " ", rendered["details"][card])
+        assert all(
+            phrase in body
+            for phrase in (
+                "unsupported platform",
+                "self-hosted runner remains lost after a rerun",
+                "platform_hold",
+                "NEEDS-PERSON",
+            )
+        ), (
+            f"{card} rendered card does not explain both CI hold routes"
         )
 
 
