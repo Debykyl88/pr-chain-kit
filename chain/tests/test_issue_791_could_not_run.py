@@ -155,17 +155,17 @@ class CouldNotRun(unittest.TestCase):
 
     def test_structured_results_cannot_contradict_the_action_or_target(self):
         cases = (
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
-             "Result: I did not press Save at 390px; no failure appeared.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+              "Result: I did not press Save at 390px; no failure appeared.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Press Save at 390px.\n"),
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
-             "Result: I did it on the Downloads page instead; no errors appeared.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+              "Result: I did it on the Downloads page instead; no errors appeared.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
-             "Result: I read the source and saw no failure.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+              "Result: I read the source and saw no failure.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
-             "Result: The browser's Downloads page was active at the time; no errors appeared.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+              "Result: The browser's Downloads page was active at the time; no errors appeared.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
         )
         for report, issue in cases:
@@ -174,11 +174,11 @@ class CouldNotRun(unittest.TestCase):
 
     def test_passive_action_denial_and_same_word_wrong_target_do_not_close(self):
         cases = (
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
-             "Result: Save was never pressed; no failure appeared.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+              "Result: Save was never pressed; no failure appeared.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Press Save at 390px.\n"),
-            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
-             "Result: The profile page was active; no errors appeared.\n\nBLOCKED cannot reproduce",
+            (("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+              "Result: The profile page was active; no errors appeared.\n\nBLOCKED cannot reproduce"),
              "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
         )
         for report, issue in cases:
