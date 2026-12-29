@@ -2411,6 +2411,15 @@ def issue_branch_statuses(rows):
         return {}
 
 
+def issue_branch_status_row(branch_status):
+    entries = [entry.partition(": ") for entry in branch_status.split(" | ")]
+    if not branch_status or any(not separator for _, separator, _ in entries):
+        return branch_status
+    states = " | ".join(detail for _, _, detail in entries)
+    branches = " | ".join(branch for branch, _, _ in entries)
+    return f"{states} · {branches}"
+
+
 def issue_row(r, referenced_prs=(), branch_status=""):
     build = issue_chain(r["number"]) or {}
     numbers = {q["number"] for q in r.get("closedByPullRequestsReferences") or []}
@@ -2424,7 +2433,7 @@ def issue_row(r, referenced_prs=(), branch_status=""):
                 at=r.get("updatedAt") or "", created=r.get("createdAt") or "", closed=r.get("closedAt"),
                 prs=[dict(n=n, chain=(chain_state(n) or {}).get("status", "")) for n in sorted(numbers)],
                 chain=build.get("status", ""), chain_why=build.get("search_why", build.get("why", "")),
-                branch_status=branch_status)
+                branch_status=branch_status, branch_status_row=issue_branch_status_row(branch_status))
 
 
 def issue_rows(which):

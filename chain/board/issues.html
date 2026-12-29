@@ -151,7 +151,7 @@ function listHtml(){const q=$('q').value.trim().toLowerCase(),rows=items.filter(
  $('list').innerHTML=rows.length?rows.map(i=>{const bits=[],budget=i.budget_estimate?`<span class="budget">budget estimate: model ${money(i.budget_estimate.model_usd)} · compute ${money(i.budget_estimate.compute_usd)}</span>`:'';if(i.state!=='OPEN'&&i.reason&&i.reason!=='COMPLETED')bits.push(low(i.reason));
    const branchPrs=new Set([...(i.branch_status||'').matchAll(/(?:Merged|Open|Closed) PR #(\d+)/g)].map(m=>Number(m[1])));
    i.prs.filter(p=>!branchPrs.has(p.n)).forEach(p=>bits.push(`PR #${p.n}${p.chain?` <span class="${vcls(p.chain)}">${low(p.chain)}</span>`:''}`));
-   if(i.branch_status)bits.push(esc(i.branch_status));
+   if(i.branch_status)bits.push(esc(i.branch_status_row||i.branch_status));
    if(i.tok)bits.push(tk(i.tok)+' tokens'+us(i.usd));
    if(i.chain)bits.push(`build <span class="${vcls(i.chain)}">${low(i.chain)}</span>`);
    if(i.labels.length)bits.push(esc(i.labels.join(', ')));if(i.who.length)bits.push(esc(i.who.join(', ')));const meta=bits.join(' · ')||'no labels';
