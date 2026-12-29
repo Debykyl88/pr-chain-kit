@@ -225,7 +225,15 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
     found: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     for text in (title or "", _outside_details(body or "")):
+        inline_code_spans = tuple(
+            match.span() for match in _INLINE_CODE_SPAN_RE.finditer(text)
+        )
         for match in _BUMP_RE.finditer(text):
+            if any(
+                start <= match.start() and match.end() <= end
+                for start, end in inline_code_spans
+            ):
+                continue
             pkg = (match.group("pkg_bt") or match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
@@ -236,6 +244,11 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
                 seen.add(item)
                 found.append(item)
         for match in _RENOVATE_ROW_RE.finditer(text):
+            if any(
+                start <= match.start() and match.end() <= end
+                for start, end in inline_code_spans
+            ):
+                continue
             pkg = (match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
             new = _clean_version(match.group("new"))
