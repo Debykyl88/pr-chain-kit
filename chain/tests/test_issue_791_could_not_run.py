@@ -164,6 +164,9 @@ class CouldNotRun(unittest.TestCase):
             ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
              "Result: I read the source and saw no failure.\n\nBLOCKED cannot reproduce",
              "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+             "Result: The browser's Downloads page was active at the time; no errors appeared.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
         )
         for report, issue in cases:
             with self.subTest(report=report):
