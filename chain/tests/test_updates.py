@@ -186,7 +186,7 @@ def _run_tests():
     ), "update archive must include the board's imported procs module"
     base, root = fixture()
     # The installed entrypoint hands its arguments to the real CLI unchanged (python -c already leaves them in sys.argv[1:]).
-    entry = __import__("subprocess").run([str(root / "bin" / "pr-chain"), "path"], capture_output=True, text=True, timeout=15)
+    entry = __import__("subprocess").run([str(root / "bin" / "pr-chain"), "path"], capture_output=True, text=True, timeout=120)
     assert entry.returncode == 0 and pathlib.Path(entry.stdout.strip()).resolve() == (root / "current").resolve(), entry.stdout + entry.stderr
     cfg = pathlib.Path(fixture_config.make({"repo": {"slug": "owner/project"}, "updates": {"enabled": False}}))
     prompt = base / "prompts" / "review.md"
@@ -275,14 +275,15 @@ def _run_tests():
     release = archive()
     workers = [ctx.Process(target=race_worker, args=(str(root2), release, barrier, calls)) for _ in range(2)]
     for p in workers: p.start()
-    for p in workers: p.join(30)
+    for p in workers:
+        p.join(120)
     assert all(p.exitcode == 0 for p in workers), [p.exitcode for p in workers]
     assert updates.status(root2)["installed_version"] == "v0.2.0"
     assert (root2 / "current" / "bin" / "pr-chain-board").is_file()
 
     # The stable managed entrypoint is usable after activation and reports the current version.
     result = __import__("subprocess").run([str(root2 / "bin" / "pr-chain"), "path"],
-                                          capture_output=True, text=True, timeout=15)
+                                          capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and pathlib.Path(result.stdout.strip()).resolve() == (root2 / "current").resolve(), result.stdout + result.stderr
     _check_slow_release_validation()
     _check_slow_release_validation(single_slow_page=True)

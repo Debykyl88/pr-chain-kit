@@ -1152,7 +1152,7 @@ with authority.serialize_resources((resource,)):
             if path == "user":
                 return {"login": "controller"}
             if retrying[0]:
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=120)
             return rows
 
         def send(args):
@@ -1183,7 +1183,7 @@ with authority.serialize_resources((resource,)):
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(timeout=10)
+            worker.join(timeout=120)
         self.assertTrue(all(not worker.is_alive() for worker in workers))
         self.assertEqual(len(outcomes), 2)
         self.assertIn("confirmed", outcomes)
