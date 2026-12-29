@@ -1087,5 +1087,21 @@ def test_health_check_home_cleanup_error_keeps_pause(monkeypatch, tmp_path):
     assert pc.model_limits()["solo"]["next_check"] == now + 10 * 60
 
 
+def test_unreadable_pause_registry_does_not_crash_pick(monkeypatch, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    limits_path = work / "model-limits.json"
+    limits_path.write_text("{broken")
+    monkeypatch.setattr(pc, "WORK", work)
+    monkeypatch.setattr(pc, "MODEL_LIMITS", limits_path)
+    monkeypatch.setattr(pc, "is_our_author", lambda _login: True)
+    head = "a" * 40
+    pc.set_state(811, status="MODEL-LIMIT", head=head, why="model pause state is unreadable")
+
+    reason = pc.owner_reason({"number": 811, "headRefOid": head, "author": {"login": "owner"}}, "")
+
+    assert reason == "model pause state is unreadable; agent starts are blocked", reason
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
