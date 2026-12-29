@@ -35,6 +35,7 @@ class NoTestCanFailFirst(unittest.TestCase):
         self.assertIn("old test passes, new one fails; restore code and record both results", rule)
         self.assertIn("record new test passing on restored code", rule)
         self.assertIn("run the exact test on base and head versions", rule)
+        self.assertIn("verify requested value", rule)
         self.assertIn("record both outputs", rule)
         self.assertIn("Missing proof is P2", rule)
 
