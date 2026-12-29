@@ -314,7 +314,7 @@ async function controlAction(action){
 }
 function pick(n,push){if(n===sel&&det&&!det.error)return;sel=n;det=n?BoardCache.read('pr:'+n):null;Runs.select('pr',n);approvalMsg=null;controlMsg='';runMore=12;runMsg=null;openC=new Set();only=false;bodyOpen=false;openF=new Set();diff=null;diffErr='';cq='';markSeen();document.body.classList.toggle('d',!!n);if(push)history.pushState(null,'',n?'#'+n:location.pathname);listHtml();detHtml();$('det').scrollTop=0;loadDet()}
 $('list').onclick=e=>{if(e.target.closest('[data-action]'))return;const r=e.target.closest('.row');if(r)pick(+r.dataset.n,true)};
-$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){which=P.which=s;save();const cached=BoardCache.read('prs:list:'+which);prs=cached?cached.prs:[];listHtml.loaded=!!cached;listHtml();loadList()}};
+$('sw').onclick=e=>{const s=e.target.dataset.s;if(s&&s!==which){if(listRefreshTimer!==null)clearTimeout(listRefreshTimer);listRefreshTimer=null;listRefreshPolled=false;which=P.which=s;save();const cached=BoardCache.read('prs:list:'+which);prs=cached?cached.prs:[];listHtml.loaded=!!cached;listHtml();loadList()}};
 $('q').value=P.q;$('q').oninput=()=>{P.q=$('q').value;save();listHtml()};
 $('tools').onclick=e=>{const t=e.target;if('sort' in t.dataset)P.sort={updated:'number',number:'size',size:'updated'}[P.sort];else if(t.dataset.f)P.flt[t.dataset.f]=!P.flt[t.dataset.f];else return;save();listHtml()};
 $('det').addEventListener('input',e=>{if(e.target.id==='cq'){cq=e.target.value;cqApply()}});
