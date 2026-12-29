@@ -29,40 +29,23 @@ LOADING_GONE = r"""() => {
         return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
             rect.left < innerWidth && rect.top < innerHeight;
     };
-    // Ellipsis is a language-neutral pending-status cue; semantic labels and sentence-shaped copy are static.
-    const safeEllipsisCopy = new Set(["choose a folder, then wait…", "more options…"]);
-    const isStaticCopyContext = (element) => {
-        for (let node = element; node; node = node.parentElement) {
-            const tag = String(node.tagName || "").toUpperCase();
-            const role = typeof node.getAttribute === "function" ? node.getAttribute("role") : node.role;
-            if (/^(?:A|BUTTON|H[1-6]|NAV|SUMMARY)$/u.test(tag) || /^(?:button|link|menuitem|tab)$/iu.test(role || "")) {
-                return true;
-            }
-        }
-        return false;
-    };
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
-        const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\p{L}\p{N}_-]+\s+){1,2}werden geladen)/iu;
-        const loadingWords = "(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\\p{L}\\p{N}_-]+\\s+){1,2}werden geladen)";
+        // Text-only messages need a loading token; an ellipsis alone is common static copy.
+        const loadingRoot = /^(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\p{L}\p{N}_-]+\s+){1,2}werden geladen|(?:正在)?(?:加载|載入)[\p{L}\p{N}_-]*)/iu;
+        const loadingWords = "(?:loading|cargando|carregando|chargement|caricamento|lade|lädt|wird geladen|(?:[\\p{L}\\p{N}_-]+\\s+){1,2}werden geladen|(?:正在)?(?:加载|載入)[\\p{L}\\p{N}_-]*)";
         const statusWords = "[\\p{L}\\p{N}_-]+(?:\\s+[\\p{L}\\p{N}_-]+){0,2}";
         const progress = "\\(?\\d{1,3}(?:\\.\\d+)?%?\\)?";
         const completionStatus = new RegExp(`^${loadingWords}\\s+(?:complete|completed|done|finished|ready|successful)(?:[.!?…]|\\.{3})?(?:\\s+${progress})?$`, "iu").test(message);
-        const ellipsisMessage = message.replace(/\.{3}/gu, "…");
-        const isSafeEllipsisCopy = safeEllipsisCopy.has(ellipsisMessage.toLowerCase());
-        const sentenceCopy = /[,;:]|\b(?:and|or|then|because|which|that)\b/iu.test(message) || /[.!?]…$/u.test(ellipsisMessage);
-        const completedCopy = /\b[\p{L}\p{N}_-]+(?:ed|en)…$/iu.test(ellipsisMessage);
-        const genericEllipsisStatus = /…(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/u.test(ellipsisMessage) &&
-            !completionStatus && !isSafeEllipsisCopy && !isStaticCopyContext(text.currentNode.parentElement) &&
-            !sentenceCopy && !completedCopy;
         const loadingWithEllipsis = new RegExp(`^${loadingWords}(?:\\s+${statusWords})?(?:…|\\.{3})(?:\\s+${progress})?$`, "iu").test(message);
         const loadingWithProgress = new RegExp(`^${loadingWords}(?:\\s+${statusWords})?\\s+${progress}$`, "iu").test(message);
         const shortLoadingStatus = new RegExp(`^${loadingWords}[.!?]?$`, "iu").test(message) ||
+            /^loading folders$/iu.test(message) ||
             (!completionStatus && (loadingWithEllipsis || loadingWithProgress));
         const explicitLoadingStatus = loadingRoot.test(message) &&
             /(?:please\s+wait|while\s+we\s+(?:check|load)|this\s+(?:may|can)\s+take)\b/i.test(message);
-        const loadingMessage = shortLoadingStatus || explicitLoadingStatus || genericEllipsisStatus;
+        const loadingMessage = shortLoadingStatus || explicitLoadingStatus;
         if (loadingMessage && visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
