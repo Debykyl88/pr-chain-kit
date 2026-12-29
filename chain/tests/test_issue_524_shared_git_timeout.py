@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import shlex
 import signal
@@ -322,6 +323,32 @@ class CheckpointFetchTimeoutTest(unittest.TestCase):
             shared_checkpoint.fetch_checkpoint(repo, ref, "a" * 40, resource=resource)
         self.assertLess(time.monotonic() - started[0], 10)
         self.assertEqual(envfile.read_text(), "0|never")
+
+
+class GitTimeoutGuardTest(unittest.TestCase):
+    def test_wait_for_child_fails_when_pid_marker_never_appears(self) -> None:
+        class StillRunning:
+            def poll(self) -> None:
+                return None
+
+        with tempfile.TemporaryDirectory() as raw:
+            pidfile = Path(raw) / "child.pid"
+            with mock.patch.object(time, "monotonic", side_effect=[0.0, 121.0]):
+                with self.assertRaisesRegex(AssertionError, "child.pid"):
+                    _wait_for_child(StillRunning(), pidfile)  # type: ignore[arg-type]
+
+    def test_timeout_guard_does_not_run_another_test_case(self) -> None:
+        guard_file = Path(__file__).with_name("test_issue_853_git_timeout_guard.py")
+        guard_tree = ast.parse(guard_file.read_text(encoding="utf-8"))
+        duplicate_calls = [
+            node for node in ast.walk(guard_tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "case"
+        ]
+        self.assertFalse(duplicate_calls, "the timeout guard must not run GitHangTest again")
 
 
 if __name__ == "__main__":
