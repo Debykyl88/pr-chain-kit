@@ -438,7 +438,10 @@ def publish_run_rerun(publisher, argv, send, *, repo, operation_id, env=None):
     if run_id is None:
         return publisher.command(argv, send, operation_id=operation_id)
     details = {"repository": repo, "run_id": run_id}
-    current = _read_run(details, env=env)
+    try:
+        current = _read_run(details, env=env)
+    except github.NotFound:
+        return subprocess.CompletedProcess(argv, 1, "", "workflow run was not found")
     if current.get("status") != "completed" or current.get("conclusion") == "success":
         return subprocess.CompletedProcess(argv, 0, "", "")
     attempt = current.get("run_attempt")

@@ -4651,7 +4651,10 @@ def foreign_ci_hold(pr, head, bad, foreign):
 
 def _run_is_already_going_or_green(run_id):
     """A fresh Actions read can make an old red check obsolete before its rerun is sent."""
-    run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+    try:
+        run = gh_json("api", f"repos/{REPO}/actions/runs/{run_id}")
+    except github.NotFound:
+        return False
     if not isinstance(run, dict) or not isinstance(run.get("status"), str):
         raise RuntimeError(f"GitHub returned an invalid workflow run {run_id}")
     return run["status"] != "completed" or run.get("conclusion") == "success"
