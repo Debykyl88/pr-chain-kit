@@ -65,7 +65,7 @@ tr.hit td{background:var(--raise)}
 <div class="card" id="flow"></div>
 <div class="detail" id="detail"></div>
 
-<h2>Chain Program <span>flow.json: the steps of one chain, in order, and where each outcome goes. Editing this routing changes a chain only with PR_CHAIN_ENGINE=flow</span></h2>
+<h2>Chain Program <span>flow.json: the steps of one chain, in order, and where each outcome goes. Shared workflow steps are listed after those rows. Editing this routing changes a chain only with PR_CHAIN_ENGINE=flow</span></h2>
 <div class="card"><table id="prog"></table></div>
 
 <h2>Limits <span>flow.json limits and agent_calls; only -1 means no limit</span></h2>
@@ -161,6 +161,7 @@ const STEPS={
 };
 const LANES=[['loop','Loop Lap',['resume','batch','pick','run','preflight','auto','update','nap']],['own','Ownership',['claim','restore','handoff']],['chain','Each Chain',['carry','fold','review','fix','audit','ui','followups','gate','ci','merge']],['stuck','If Stuck',['takeover','redesign','escalate']],['rules','Rules',['guide']]];
 const BACK={fix:'↺ Review'};
+const CARD_NODE_IDS=new Set(Object.values(STEPS).flatMap(s=>s.n||[]));
 let F=null,D=null,S=null,cur='review',tab=0;const draft={};
 async function load(){try{D=await(await fetch('/api/config')).json()}catch(e){$('flow').textContent='Board server not answering';return}
  try{S=await(await fetch('/api/state')).json()}catch(e){S=null}
@@ -173,7 +174,7 @@ function flow(){$('flow').innerHTML=LANES.map(([k,name,ids])=>`<div class="lane"
  `<div class="ends">Ends: ${F?Object.keys(F.end_states).filter(k=>!F.end_states[k].unused).map(k=>`<a data-e="${esc(k)}">${esc(k)}</a>`).join(''):''}</div>`}
 function detail(){const s=STEPS[cur],ps=s.prompts.filter(n=>D.prompts.some(p=>p.name===n));if(tab>=ps.length)tab=0;
  const named=Object.keys(D.named||{}).map(n=>'cmd:'+n),val=s.role?D.models[s.role][0]:'',opts=[...new Set([val,...named])];
- const own=(s.n||[]).filter(n=>F&&F.nodes[n]);
+ const own=(s.n||[]).filter(n=>F&&(F.nodes[n]||CARD_NODE_IDS.has(n)));
  const left=`<div class="card"><h3>${s.t}</h3><p>${esc(s.d)}</p>${s.r.length?'<ul>'+s.r.map(x=>`<li>${esc(x)}</li>`).join('')+'</ul>':''}
  ${s.role?`<div class="kv"><span class="k">Model</span><select id="model">${opts.map(o=>`<option${o===val?' selected':''}>${esc(o)}</option>`).join('')}</select>
  <span class="k">Runs as</span><span class="mono dim">${esc(D.labels[s.role]||'')}</span><span class="k">Source</span><span class="mono f">${esc(D.models[s.role][1])}</span></div>
@@ -192,12 +193,17 @@ function detail(){const s=STEPS[cur],ps=s.prompts.filter(n=>D.prompts.some(p=>p.
   $('saveprompt').onclick=()=>post({save_prompt:{name:n,text:draft[n]}},$('prmsg'),()=>delete draft[n]);
   $('detail').querySelectorAll('[data-t]').forEach(a=>a.onclick=()=>{tab=+a.dataset.t;detail()})}}
 const lim=v=>v===-1?'no limit':String(v);
-const order=()=>Object.keys(F.nodes);  // the order flow.json lists them: the page reads like the file
-const link=t=>`<a href="#${F.nodes[t]?'n':'e'}-${esc(t)}">${esc(t)}</a>`;
+const order=()=>[...Object.keys(F.nodes),...Array.from(CARD_NODE_IDS).filter(n=>!F.nodes[n])];  // flow.json order, then shared-only rows
+const link=t=>`<a href="#${(F.nodes[t]||CARD_NODE_IDS.has(t))?'n':'e'}-${esc(t)}">${esc(t)}</a>`;
 function prog(){if(!F){$('prog').innerHTML='<tr><td class="n">flow.json is not readable</td></tr>';return}
- $('prog').innerHTML=order().map(n=>{const d=F.nodes[n],L=d.limit?`counts ${esc(d.count)}; past ${esc(lim(F.limits[d.limit]?.value))} (${esc(d.limit)}) it goes to ${link(d.on_limit)}`:'';
+ const flowRows=Object.keys(F.nodes).map(n=>{const d=F.nodes[n],L=d.limit?`counts ${esc(d.count)}; past ${esc(lim(F.limits[d.limit]?.value))} (${esc(d.limit)}) it goes to ${link(d.on_limit)}`:'';
   const what=esc(d.do)+(d.kind==='agent'?` <span class="f">agent, ${esc(d.args.role)} model</span>`:'');
-  return `<tr id="n-${esc(n)}"><td class="k">${esc(n)}</td><td class="w">${what}${L?`<br><span class="n">${L}</span>`:''}</td><td class="n">${Object.entries(d.next).map(([o,t])=>`${esc(o)} &rarr; ${link(t)}`).join('<br>')}</td></tr>`}).join('')}
+  return `<tr id="n-${esc(n)}"><td class="k">${esc(n)}</td><td class="w">${what}${L?`<br><span class="n">${L}</span>`:''}</td><td class="n">${Object.entries(d.next).map(([o,t])=>`${esc(o)} &rarr; ${link(t)}`).join('<br>')}</td></tr>`}).join('');
+ const sharedRows=order().filter(n=>!F.nodes[n]);
+ const shared=sharedRows.length?'<tr><td class="n" colspan="3">Shared workflow steps</td></tr>'+sharedRows.map(n=>{
+  const owner=Object.values(STEPS).find(s=>(s.n||[]).includes(n));
+  return `<tr id="n-${esc(n)}"><td class="k">${esc(n)}</td><td class="w">Shared workflow step</td><td class="n">${owner?`See the ${esc(owner.t)} card`:''}</td></tr>`}).join(''):'';
+ $('prog').innerHTML=flowRows+shared}
 function lims(){if(!F)return;const r=Object.entries(F.limits).map(([k,v])=>[k,v.value,v.what]).concat(Object.entries(F.agent_calls||{}).map(([k,v])=>[`calls: ${k}`,v,`tool calls one ${k} agent may make (told in its brief; nothing counts them yet)`]));
  $('lims').innerHTML=r.map(([k,v,w])=>`<tr><td class="k">${esc(k)}</td><td class="w${v===-1?' ok':''}">${esc(lim(v))}</td><td class="n">${esc(w)}</td></tr>`).join('')}
 function ends(){if(!F){$('ends').innerHTML='<tr><td class="n">flow.json is not readable</td></tr>';return}
