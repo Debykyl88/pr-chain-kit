@@ -350,6 +350,29 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual(sends, [True])
         self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
 
+    def test_cli_label_create_refusal_clears_pending_effect(self):
+        from unittest.mock import patch
+
+        import github
+
+        snapshot = self.claim(44)
+        authority = self.hosts[0]
+        command = ["gh", "label", "create", "priority/p3", "-R", self.slug]
+
+        def send():
+            return subprocess.CompletedProcess(command, 1, "", "label creation refused")
+
+        def read(_args, **_kwargs):
+            raise github.NotFound("no such label", 404)
+
+        with patch.object(github, "run", read):
+            receipt = shared_publisher.publish_state_change(
+                Publisher(authority, snapshot), command, send, repo=self.slug, operation_id="refused-label-create"
+            )
+
+        self.assertEqual(receipt.returncode, 1)
+        self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
+
     def test_nonzero_issue_create_reply_keeps_pending_until_marker_is_visible(self):
         import shared_timeline
         from shared_publisher import PendingEffect as PublisherPendingEffect
