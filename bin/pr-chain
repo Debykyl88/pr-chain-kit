@@ -918,9 +918,7 @@ def last_agent_runs():
                 at = parsed.timestamp()
         except (ValueError, OverflowError, OSError):
             pass
-        previous = last.get(row["pr"])
-        if at is None or previous is None or previous[0] is None or at >= previous[0]:
-            last[row["pr"]] = (at, index)
+        last[row["pr"]] = (at, index)
     return last
 
 
