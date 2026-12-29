@@ -1,5 +1,5 @@
 """#737: list refresh status reaches the board without retrying a failed GitHub read."""
-import fixture_config  # noqa: E402
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import json
