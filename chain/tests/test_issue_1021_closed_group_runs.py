@@ -1,6 +1,5 @@
 """#1021: the tests of a closed merge group are cancelled, so the next group does not wait behind them."""
-import importlib.machinery
-import importlib.util
+import importlib
 import json
 import os
 import subprocess
@@ -21,11 +20,16 @@ loader = importlib.machinery.SourceFileLoader("prchain_1021", str(ROOT / "bin/pr
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 
-import github  # noqa: E402
-import shared_publisher  # noqa: E402
-from shared_authority import GitPushRefStore, ResourceIdentity, ResourceKind, SharedAuthority  # noqa: E402
-from shared_batch import BatchPublisher  # noqa: E402
-from shared_publisher import reconcile_pending_publication  # noqa: E402
+github = importlib.import_module("github")
+shared_publisher = importlib.import_module("shared_publisher")
+shared_authority = importlib.import_module("shared_authority")
+shared_batch = importlib.import_module("shared_batch")
+GitPushRefStore = shared_authority.GitPushRefStore
+ResourceIdentity = shared_authority.ResourceIdentity
+ResourceKind = shared_authority.ResourceKind
+SharedAuthority = shared_authority.SharedAuthority
+BatchPublisher = shared_batch.BatchPublisher
+reconcile_pending_publication = shared_publisher.reconcile_pending_publication
 
 COMMIT, BRANCH = "a" * 40, "merge-flow/batch-20260101-000000"
 CONFIG = {"stage_labels": {}}
@@ -61,7 +65,7 @@ class ClosedGroupRuns(unittest.TestCase):
     def a_run(self, number, status, **other):
         return {"id": number, "status": status, "head_sha": COMMIT, "head_branch": BRANCH, "name": f"tests {number}", **other}
 
-    def github(self, args, *, input=None, check=False, **_more):  # noqa: A002 -- the name github.run uses
+    def github(self, args, *, input=None, check=False, **_more):
         """GitHub as pr-chain sees it. `refuse` answers a cancel request; a finished run refuses it by itself."""
         args = list(map(str, args))
 
@@ -184,6 +188,19 @@ class ClosedGroupRuns(unittest.TestCase):
         with patch.object(github, "run", broken):
             self.assertTrue(self.close())
         self.assertEqual((self.state, self.cancelled), ("CLOSED", []))
+
+    def test_a_rate_limited_run_read_does_not_stop_the_close(self):
+        real = github.run
+
+        def limited(args, **more):
+            if any("/actions/runs?" in str(a) for a in args):
+                raise github.Limited("core", time.time() + 60)
+            return real(args, **more)
+
+        with patch.object(github, "run", limited):
+            self.assertTrue(self.close())
+        self.assertEqual((self.state, self.cancelled), ("CLOSED", []))
+        self.assertTrue(any("workflow runs are unreadable" in line for line in self.logs), self.logs)
 
     def test_a_group_found_closed_is_cleaned_up_too(self):
         self.state = "CLOSED"
