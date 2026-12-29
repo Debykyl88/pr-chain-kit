@@ -2032,8 +2032,9 @@ def pr_list(which, fresh=False):
                         chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
                         usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - cache_at), refreshing=refreshing,
-                warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
+    failed = key in gh_errors
+    return dict(state=which, prs=out, age=int(time.time() - cache_at), refreshing=refreshing and not failed,
+                warning="GitHub refresh failed; showing cached pull requests" if failed else "")
 
 
 # --- merge-flow batch: <work>/batch.json (the open batch PR), the BATCH-READY statuses, and the batch-* ledger rows (they carry no pr) ---
@@ -2430,10 +2431,12 @@ def issue_list(which, fresh=False):
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
     source_times = [source_time for source_time in (list_at, refs_at) if source_time is not None]
+    list_failed = key in gh_errors
+    refs_failed = "issue-pr-references" in gh_errors
     return dict(state=which, issues=out, age=int(time.time() - min(source_times)),
-                refreshing=list_refreshing or refs_refreshing,
+                refreshing=(list_refreshing and not list_failed) or (refs_refreshing and not refs_failed),
                 warning="GitHub refresh failed; issue data may be incomplete"
-                if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
+                if list_failed or refs_failed else "")
 
 
 def issue_detail(n, fresh=False):
