@@ -28,7 +28,6 @@ _RENOVATE_ROW_RE = re.compile(
 )
 _DETAILS_TAG_RE = re.compile(r"<\s*(?P<closing>/)?\s*details\b[^>]*>", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
-_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)")
 _UPDATE_COUNT_RE = re.compile(r"\b(?P<count>\d+)\s+updates?\b", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
@@ -88,6 +87,29 @@ def _clean_version(raw: str) -> str:
     return version
 
 
+def _inline_code_spans(text: str) -> tuple[tuple[int, int], ...]:
+    runs = tuple(
+        (match.start(), match.end(), match.end() - match.start())
+        for match in re.finditer(r"`+", text)
+    )
+    next_runs: list[int | None] = [None] * len(runs)
+    nearest_by_length: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        next_runs[index] = nearest_by_length.get(runs[index][2])
+        nearest_by_length[runs[index][2]] = index
+
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(runs):
+        closing = next_runs[index]
+        if closing is None:
+            index += 1
+            continue
+        spans.append((runs[index][0], runs[closing][1]))
+        index = closing + 1
+    return tuple(spans)
+
+
 def _outside_details(text: str) -> str:
     visible_lines: list[str] = []
     fence_char = ""
@@ -114,9 +136,7 @@ def _outside_details(text: str) -> str:
             visible_lines.append(line)
     visible_text = "".join(visible_lines)
 
-    code_spans = tuple(
-        match.span() for match in _INLINE_CODE_SPAN_RE.finditer(visible_text)
-    )
+    code_spans = _inline_code_spans(visible_text)
     comment_spans: list[tuple[int, int]] = []
     code_span_index = 0
     for comment in _HTML_COMMENT_RE.finditer(visible_text):
@@ -136,12 +156,12 @@ def _outside_details(text: str) -> str:
     pieces: list[str] = []
     depth = 0
     start = 0
-    inline_code_spans = iter(_INLINE_CODE_SPAN_RE.finditer(visible_text))
+    inline_code_spans = iter(_inline_code_spans(visible_text))
     inline_code_span = next(inline_code_spans, None)
     for match in _DETAILS_TAG_RE.finditer(visible_text):
-        while inline_code_span and inline_code_span.end() <= match.start():
+        while inline_code_span and inline_code_span[1] <= match.start():
             inline_code_span = next(inline_code_spans, None)
-        if inline_code_span and inline_code_span.start() <= match.start() < inline_code_span.end():
+        if inline_code_span and inline_code_span[0] <= match.start() < inline_code_span[1]:
             continue
         if match.group(0).rstrip().endswith("/>"):
             continue
@@ -180,7 +200,7 @@ def _package_table_rows(text: str) -> tuple[tuple[str, str, str], ...]:
         line_starts.append(offset)
         offset += len(line)
     multiline_code_spans = tuple(
-        match.span() for match in _INLINE_CODE_SPAN_RE.finditer(text) if len(match.group(0).splitlines()) > 1
+        span for span in _inline_code_spans(text) if len(text[span[0]:span[1]].splitlines()) > 1
     )
     inline_code_lines: set[int] = set()
     span_index = 0
@@ -225,9 +245,7 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
     found: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     for text in (title or "", _outside_details(body or "")):
-        inline_code_spans = tuple(
-            match.span() for match in _INLINE_CODE_SPAN_RE.finditer(text)
-        )
+        inline_code_spans = _inline_code_spans(text)
         for match in _BUMP_RE.finditer(text):
             if any(
                 start <= match.start() and match.end() <= end
