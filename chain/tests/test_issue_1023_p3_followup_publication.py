@@ -143,6 +143,21 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(self.issue_labels, [["bug"]])
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_label_transport_error_is_omitted_and_issue_is_still_filed(self):
+        original = pc.github.run
+
+        def fail_bug_label(args, **kwargs):
+            if list(args[:2]) == ["label", "create"] and args[2] == "bug":
+                raise ConnectionError("label creation timed out")
+            return original(args, **kwargs)
+
+        with patch.object(pc.github, "run", side_effect=fail_bug_label):
+            self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertEqual(self.issue_labels, [["priority/p3"]])
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
     def test_refused_issue_is_logged_and_does_not_leave_a_pending_effect(self):
         self.refuse_issue = True
 
