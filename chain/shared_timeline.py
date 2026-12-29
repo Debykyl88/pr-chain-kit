@@ -94,11 +94,6 @@ def publish(publisher, args, send, *, repo, operation_id, app_slug=None, env=Non
             path = Path(directory) / "body.md"
             path.write_text(body.rstrip() + "\n\n" + details["marker"] + "\n")
             proc = send([*argv, "--body-file", str(path)])
-        if proc.returncode and action == "create":
-            receipt = observe(details, read=read, env=env)
-            if isinstance(receipt, Confirmed):
-                return receipt.value
-            return {"returncode": proc.returncode, "stdout": ""}
         receipt = _receipt_url((proc.stdout or "").strip(), details)
         if proc.returncode or not isinstance(receipt, Confirmed):
             raise PendingEffect("GitHub timeline receipt requires reconciliation")
