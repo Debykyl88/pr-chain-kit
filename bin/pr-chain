@@ -8452,8 +8452,11 @@ def approval_withdrawn(info, st=None):
         )
     if (st or {}).get("gate_at"):
         try:
-            if comment_after_approval(info["number"], st)[0] == "feedback":
+            kind, _payload = comment_after_approval(info["number"], st)
+            if kind == "feedback":
                 return "a comment after the approval asks for changes"
+            if kind == "approved" and withdrawn == f"the {HUMAN_LABEL} label is missing":
+                withdrawn = None  # the projection above missed a later approval; the fresh signal proves the label is back
         except Exception:  # noqa: BLE001 -- another withdrawal already keeps this PR out of the landing
             if withdrawn is None:
                 raise

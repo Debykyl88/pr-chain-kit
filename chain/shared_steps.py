@@ -4411,13 +4411,18 @@ def shared_resume_dispatch(ctx, args):
         feedback_payload = None
         try:
             if waited:  # it was approved once; the label may be gone since, as approval_withdrawn checks for a batch
-                if ctx.pc.HUMAN_LABEL not in _label_names(info):
-                    unapproved = True
-                else:
-                    signal = getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                signal = getattr(ctx.pc, "comment_after_approval", ctx.pc.human_signal)
+                try:
                     kind, payload = signal(ctx.pr, state)
+                except Exception:
+                    if ctx.pc.HUMAN_LABEL in _label_names(info):
+                        raise
+                    unapproved = True  # keep the previous safe route if fresh projection is unavailable
+                else:
                     feedback_payload = payload if kind == "feedback" else None
-                    unapproved = kind == "feedback"  # #922
+                    unapproved = kind == "feedback" or (
+                        kind != "approved" and ctx.pc.HUMAN_LABEL not in _label_names(info)
+                    )  # #922: use the fresh signal to resolve a cached label projection
             else:
                 unapproved = _needs_a_person(ctx, info) and not (
                     state.get("gate_at") and ctx.pc.human_signal(ctx.pr, state)[0] == "approved")
