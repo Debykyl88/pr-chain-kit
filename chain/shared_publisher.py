@@ -70,10 +70,19 @@ class Publisher:
                 self.authority.finish_effect(self.snapshot, operation_id, value)
                 return value
         if reconcile is not None:
-            outcome = reconcile(details)
+            try:
+                outcome = reconcile(details)
+            except Exception as exc:
+                if details.get("action") == "run-cancel":
+                    self.authority.drop_effect(self.snapshot, operation_id)
+                    raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
+                raise
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if details.get("action") == "run-cancel":
+                self.authority.drop_effect(self.snapshot, operation_id)
+                raise PendingEffect(f"{kind} is pending reconciliation")
             if (kind == "github-timeline"
                     and self.authority.retry_pending_timeline_effect(
                         self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
@@ -256,8 +265,12 @@ def _observe_state(details, *, env=None):
 
     base = "repos/" + details["repository"]
     action = details["action"]
-    if action == "run-cancel":  # nothing waits for a cancel and it can be sent again, so any outcome settles it (#1021)
-        return Confirmed({"returncode": 0, "stdout": ""})
+    if action == "run-cancel":
+        try:
+            row = json.loads(github.run(["api", f"{base}/actions/runs/{details['number']}"], env=env, check=True).stdout)
+        except github.NotFound:
+            return Unknown
+        return Confirmed({"returncode": 0, "stdout": ""}) if row.get("status") == "completed" else Unknown
     if action == "label-create":
         path = f"{base}/labels/{quote(details['name'], safe='')}"
     else:
@@ -325,19 +338,37 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
         return True
     if pending.get("kind") not in ("github-pr-create", "github-land", "github-timeline", "github-state") or snapshot.record.resource.repository != pending["details"]["repository"]:
         return False
-    if pending["kind"] == "github-state":
-        outcome = _observe_state(pending["details"])
-    elif pending["kind"] == "github-land":
-        from shared_landing import observe
-        outcome = observe({"base": authority.default_branch, **pending["details"]})
-    elif pending["kind"] == "github-timeline":
-        from shared_timeline import observe
-        outcome = observe(pending["details"])
-    else:
-        outcome = lookup(pending["details"])
+    try:
+        if pending["kind"] == "github-state":
+            outcome = _observe_state(pending["details"])
+        elif pending["kind"] == "github-land":
+            from shared_landing import observe
+            outcome = observe({"base": authority.default_branch, **pending["details"]})
+        elif pending["kind"] == "github-timeline":
+            from shared_timeline import observe
+            outcome = observe(pending["details"])
+        else:
+            outcome = lookup(pending["details"])
+    except Exception:
+        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+            outcome = Unknown
+        else:
+            raise
     group = pending.get("batch")
     lost = outcome is Absent and resend and bool(group)
     if not isinstance(outcome, Confirmed) and not lost:
+        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+            if group:
+                from shared_authority import ResourceIdentity, ResourceKind
+                from shared_batch import BatchPublisher
+                snapshots = []
+                for number, generation in group:
+                    member = authority.read(ResourceIdentity(snapshot.record.resource.repository, ResourceKind.PR, number))
+                    if member is None or member.record.generation != generation:
+                        return False
+                    snapshots.append(member)
+                return BatchPublisher(authority, snapshots).authority.drop_effect(None, pending["operation_id"])
+            return authority.drop_effect(snapshot, pending["operation_id"])
         return (pending["kind"] == "github-timeline"
                 and authority.expire_pending_timeline_effect(
                     snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
