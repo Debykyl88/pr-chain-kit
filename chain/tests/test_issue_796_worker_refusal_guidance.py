@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
 loader = importlib.machinery.SourceFileLoader("pc796", str(ROOT / "bin/pr-chain"))
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = pc
 loader.exec_module(pc)
 
 checkpoint_loader = importlib.machinery.SourceFileLoader(
@@ -22,6 +24,7 @@ checkpoint_loader = importlib.machinery.SourceFileLoader(
 shared_checkpoint = importlib.util.module_from_spec(
     importlib.util.spec_from_loader(checkpoint_loader.name, checkpoint_loader)
 )
+sys.modules[checkpoint_loader.name] = shared_checkpoint
 checkpoint_loader.exec_module(shared_checkpoint)
 
 
