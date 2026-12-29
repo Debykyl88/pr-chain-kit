@@ -18,6 +18,10 @@ class FixtureConfigPrivateWork(unittest.TestCase):
         settings = json.loads((manifest.parent / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(Path(settings["paths"]["work"]), manifest.parent.parent / "work")
 
+        from_settings_manifest = Path(fixture_config.make(defaults))
+        from_settings = json.loads((from_settings_manifest.parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(Path(from_settings["paths"]["work"]), from_settings_manifest.parent.parent / "work")
+
         with tempfile.TemporaryDirectory() as tmp:
             custom_work = Path(tmp) / "work"
             custom = json.loads(json.dumps(defaults))
