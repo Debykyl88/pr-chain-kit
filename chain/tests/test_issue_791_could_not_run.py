@@ -165,6 +165,9 @@ class CouldNotRun(unittest.TestCase):
         text = (ROOT / "chain/prompts/build.md").read_text()
         self.assertIn("`BLOCKED cannot run here: <what is missing>`", text)
         self.assertIn("`BLOCKED cannot reproduce`", text)
+
+    def test_attempt_template_matches_report_contract(self):
+        text = (ROOT / "chain/prompts/build.md").read_text()
         self.assertIn("`Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`", text)
 
 
