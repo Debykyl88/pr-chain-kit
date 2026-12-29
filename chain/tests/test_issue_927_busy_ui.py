@@ -104,8 +104,8 @@ def test_load_at_limit_allows_ui_review_to_start(tmp_path):
 def test_only_hot_timeout_attempts_turn_screenshot_only_fail_into_busy_no_verdict(tmp_path):
     chain = load_chain(tmp_path)
     attempts = [
-        {"status": "timeout", "operation": "goto", "load_per_core": 4.25},
-        {"status": "timeout", "operation": "screenshot", "load_per_core": 4.5},
+        {"status": "timeout", "operation": "goto", "load_per_core": 4.25, "screenshots_completed": 0},
+        {"status": "timeout", "operation": "screenshot", "load_per_core": 4.5, "screenshots_completed": 0},
     ]
     configure_review(
         chain,
@@ -124,7 +124,7 @@ def test_only_hot_timeout_attempts_turn_screenshot_only_fail_into_busy_no_verdic
 
 def test_playwright_timeout_summary_turns_timeout_only_fail_into_busy_no_verdict(tmp_path):
     chain = load_chain(tmp_path)
-    attempts = [{"status": "timeout", "operation": "goto", "load_per_core": 4.25}]
+    attempts = [{"status": "timeout", "operation": "goto", "load_per_core": 4.25, "screenshots_completed": 0}]
     configure_review(
         chain,
         tmp_path,
