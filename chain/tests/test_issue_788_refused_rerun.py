@@ -1,0 +1,167 @@
+"""A refused Actions rerun must not strand the shared claim."""
+import importlib
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+import fixture_config  # noqa: E402
+import shared_publisher  # noqa: E402
+from shared_authority import GitPushRefStore, ResourceIdentity, SharedAuthority  # noqa: E402
+from shared_publisher import PendingEffect, Publisher  # noqa: E402
+
+HEAD = "a" * 40
+RUN_ID = 51535381742
+BAD = {"name": "ci/tests", "conclusion": "FAILURE",
+       "detailsUrl": f"https://github.com/sample/repo/actions/runs/{RUN_ID}/job/22"}
+CANCELLED = {"name": "ci/tests", "conclusion": "CANCELLED",
+             "detailsUrl": f"https://github.com/sample/repo/actions/runs/{RUN_ID}/job/22"}
+
+
+def load_controller(temp):
+    os.environ.update(PR_CHAIN_CONFIG=fixture_config.path(), KIT_WORK=str(temp),
+                      PR_CHAIN_WT_ROOT=str(Path(temp) / "wt"))
+    loader = importlib.machinery.SourceFileLoader("issue788controller", str(ROOT / "bin/pr-chain"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    module.DRY = False
+    module.REPO = "sample/repo"
+    module.ledger = lambda **_row: None
+    module.log = lambda *_args: None
+    module.set_state = lambda *_args, **_kwargs: None
+    module.LIM = {"prs_at_once": math.inf, "ci_wait_max_minutes": 45}
+    return module
+
+
+def completed_run(attempt=1, status="completed", conclusion="failure"):
+    return {"id": RUN_ID, "run_attempt": attempt, "status": status, "conclusion": conclusion}
+
+
+class RerunCallerTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.pc = load_controller(scratch.name)
+        self.reruns = []
+        self.real_sh = self.pc.sh
+
+        def sh(*args, **_kwargs):
+            self.reruns.append(args)
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.pc.sh = sh
+        self.pc.gh_json = lambda *_args, **_kwargs: completed_run(status="in_progress", conclusion=None)
+        self.pc.wait_ci = lambda *_args, **_kwargs: "GREEN"
+        self.pc.batch_save = lambda _batch: None
+
+    def test_ci_rerun_uses_a_fresh_active_or_green_run_instead_of_rerunning(self):
+        for current in (completed_run(status="in_progress", conclusion=None),
+                        completed_run(attempt=2, conclusion="success")):
+            with self.subTest(current=current):
+                self.reruns.clear()
+                self.pc.gh_json = lambda *_args, _row=current, **_kwargs: _row
+                with mock.patch.object(self.pc.time, "sleep", return_value=None):
+                    self.assertTrue(self.pc.ci_rerun(788, HEAD, [BAD]))
+                self.assertEqual(self.reruns, [])
+
+    def test_cancelled_rerun_uses_a_fresh_active_or_green_run(self):
+        for current in (completed_run(status="in_progress", conclusion=None),
+                        completed_run(attempt=2, conclusion="success")):
+            with self.subTest(current=current):
+                self.reruns.clear()
+                self.pc.gh_json = lambda *_args, _row=current, **_kwargs: _row
+                with mock.patch.object(self.pc.kit, "latest_checks", return_value={"ci/tests": CANCELLED}):
+                    self.assertTrue(self.pc.rerun_cancelled(788, HEAD, [CANCELLED]))
+                self.assertEqual(self.reruns, [])
+
+    def test_batch_retry_uses_a_fresh_active_or_green_run(self):
+        diagnosis = {"run_id": RUN_ID, "run_attempt": 1, "run_status": "completed",
+                     "run_url": f"https://github.com/sample/repo/actions/runs/{RUN_ID}",
+                     "jobs": [{"name": "macOS", "runner_id": None, "labels": []}], "underlying": []}
+        for current in (completed_run(status="in_progress", conclusion=None),
+                        completed_run(attempt=2, conclusion="success")):
+            with self.subTest(current=current):
+                self.reruns.clear()
+                self.pc.gh_json = lambda *_args, _row=current, **_kwargs: _row
+                batch = {"pr": 788, "heads": {"1": HEAD}}
+                result = self.pc.batch_retry_runner(batch, diagnosis, [])
+                self.assertIn("runner_retry", result)
+                self.assertEqual(self.reruns, [])
+
+    def test_shared_shell_returns_a_reconciled_refusal_to_the_caller(self):
+        argv = ["gh", "run", "rerun", str(RUN_ID), "-R", "sample/repo", "--failed"]
+        refused = subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch.object(self.pc, "_shared_publish_gh", return_value=refused):
+            result = self.real_sh(*argv)
+        self.assertEqual(result.returncode, 1)
+
+
+class SharedRerunEffectTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.slug = "sample/repo"
+        subprocess.run(["git", "init", "--bare", str(self.root / "origin")], check=True, capture_output=True)
+        self.hosts = []
+        for name in ("first", "second"):
+            path = self.root / name
+            subprocess.run(["git", "clone", str(self.root / "origin"), str(path)], check=True, capture_output=True)
+            self.hosts.append(SharedAuthority(GitPushRefStore(path), verify_delay_seconds=0))
+        self.snapshot = self.hosts[0].acquire(ResourceIdentity(self.slug, "pr", 788), "machine-a", "run-a")
+        self.argv = ["gh", "run", "rerun", str(RUN_ID), "-R", self.slug, "--failed"]
+
+    @staticmethod
+    def api_row(row):
+        return subprocess.CompletedProcess(["gh", "api"], 0, json.dumps(row), "")
+
+    def publish_refusal(self, api_rows):
+        rows = iter(api_rows)
+        def read(*_args, **_kwargs):
+            row = next(rows)
+            if isinstance(row, Exception):
+                raise row
+            return self.api_row(row)
+        with mock.patch("github.run", side_effect=read):
+            return shared_publisher.publish_state_change(
+                Publisher(self.hosts[0], self.snapshot), self.argv,
+                lambda: subprocess.CompletedProcess(self.argv, 1, "", "run already rerun"),
+                repo=self.slug, operation_id="issue-788-rerun",
+            )
+
+    def test_higher_attempt_confirms_a_refused_rerun_without_pending_effect(self):
+        result = self.publish_refusal([completed_run(), completed_run(attempt=2, conclusion="success")])
+        self.assertEqual(result.returncode, 0)
+        self.assertIsNone(self.hosts[0].read(self.snapshot.record.resource).record.pending_effect)
+
+    def test_same_attempt_records_the_refusal_without_pending_effect(self):
+        result = self.publish_refusal([completed_run(), completed_run()])
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(self.hosts[0].read(self.snapshot.record.resource).record.pending_effect)
+
+    def test_dead_claim_pending_rerun_reconciles_by_attempt(self):
+        with self.assertRaises(PendingEffect):
+            self.publish_refusal([completed_run(), completed_run(attempt=None)])
+        pending = self.hosts[1].read(self.snapshot.record.resource)
+        self.assertEqual(pending.record.pending_effect["kind"], "github-run-rerun")
+        self.assertEqual(pending.record.pending_effect["details"]["run_id"], RUN_ID)
+        self.assertEqual(pending.record.pending_effect["details"]["run_attempt"], 1)
+        with mock.patch("github.run", return_value=self.api_row(completed_run(attempt=2, conclusion="success"))):
+            self.assertTrue(shared_publisher.reconcile_pending_publication(
+                self.hosts[1], pending, {},
+            ))
+        self.assertIsNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
+
+
+if __name__ == "__main__":
+    raise SystemExit(unittest.main())
