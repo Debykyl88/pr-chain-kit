@@ -1297,7 +1297,7 @@ def _can_restore_claim(ctx, snapshot):
             if callable(writer):
                 writer(snapshot.record.resource.number, why=ctx.why)
         return False
-    except shared_checkpoint.CheckpointError as exc:
+    except (shared_checkpoint.CheckpointError, RefStoreError) as exc:
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
         return False
