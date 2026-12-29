@@ -172,6 +172,19 @@ class CouldNotRun(unittest.TestCase):
             with self.subTest(report=report):
                 self.assertEqual(self.build(report, issue)[1], [])
 
+    def test_passive_action_denial_and_same_word_wrong_target_do_not_close(self):
+        cases = (
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+             "Result: Save was never pressed; no failure appeared.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Press Save at 390px.\n"),
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+             "Result: The profile page was active; no errors appeared.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
+        )
+        for report, issue in cases:
+            with self.subTest(report=report):
+                self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
