@@ -6885,13 +6885,17 @@ def _batch_cancel_runs(b, runs):
     for run in runs:
         try:
             jobs, total_count, page_number = [], None, 1
-            while total_count is None or len(jobs) < total_count:
-                page = _runs_once(f"/{run}/jobs?per_page=100&page={page_number}")
-                jobs.extend(page["jobs"])
-                total_count = page["total_count"]
-                if len(jobs) < total_count and not page["jobs"]:
-                    raise RuntimeError("GitHub returned an incomplete workflow job list")
-                page_number += 1
+            try:
+                while total_count is None or len(jobs) < total_count:
+                    page = _runs_once(f"/{run}/jobs?per_page=100&page={page_number}")
+                    jobs.extend(page["jobs"])
+                    total_count = page["total_count"]
+                    if len(jobs) < total_count and not page["jobs"]:
+                        raise RuntimeError("GitHub returned an incomplete workflow job list")
+                    page_number += 1
+            except github.Limited as exc:
+                log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
+                continue
             # A cancelled job can leave files behind on a computer of our own and turn the next test red (#960).
             if any(j["status"] == "in_progress" and "self-hosted" in (j.get("labels") or []) for j in jobs):
                 log(f"batch #{b['pr']}: run {run} goes on, a self-hosted computer may be working on it")
