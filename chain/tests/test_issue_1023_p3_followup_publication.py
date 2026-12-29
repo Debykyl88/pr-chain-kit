@@ -186,6 +186,22 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_lost_issue_reply_restart_does_not_create_a_duplicate(self):
+        self.lose_issue_answer = True
+
+        with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+            with patch.object(pc, "set_state", side_effect=OSError("simulated stop before state write")):
+                with self.assertRaises(OSError):
+                    self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+        with patch.object(pc, "current_shared_operation_scope", return_value="restarted-run"):
+            self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+
     def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
         original, lost = self.github_run, [True]
 
