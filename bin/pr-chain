@@ -4951,9 +4951,27 @@ def land(pr, head, reviewer, approve_only=False):
     commit = merged.group(1)
     remote_base = f"refs/remotes/origin/{CFG.branch}"
     git = ("git", "-C", str(CHECKOUT))
-    fetched = sh(*git, "fetch", "-q", "origin", f"+refs/heads/{CFG.branch}:{remote_base}")
-    if fetched.returncode or sh(*git, "merge-base", "--is-ancestor", commit, remote_base).returncode:
-        return f"LAND-FAILED: could not confirm merge commit {commit} on {CFG.branch}"
+    confirm_until = time.monotonic() + CFG.merge_confirm_wait_seconds
+    while True:
+        fetched = sh(*git, "fetch", "-q", "origin", f"+refs/heads/{CFG.branch}:{remote_base}")
+        if fetched.returncode:
+            command = f"git fetch origin +refs/heads/{CFG.branch}:{remote_base}"
+            output = "\n".join(part.strip() for part in (fetched.stderr, fetched.stdout) if part.strip())
+            confirm_error = f"{command} exited {fetched.returncode}" + (f": {output}" if output else "")
+        else:
+            ancestor = sh(*git, "merge-base", "--is-ancestor", commit, remote_base)
+            if ancestor.returncode == 0:
+                break
+            command = f"git merge-base --is-ancestor {commit} {remote_base}"
+            output = "\n".join(part.strip() for part in (ancestor.stderr, ancestor.stdout) if part.strip())
+            confirm_error = f"{command} exited {ancestor.returncode}" + (f": {output}" if output else "")
+        remaining = confirm_until - time.monotonic()
+        if remaining <= 0:
+            if pr_state(pr) == "MERGED":
+                return "MERGED"
+            detail = " ".join(scrub(github.scrub(confirm_error), limit=False).split())[:500]
+            return f"LAND-FAILED: could not confirm merge commit {commit} on {CFG.branch}: {detail}"
+        time.sleep(min(1.0, remaining))
     parent = sh(*git, "rev-parse", "--verify", f"{commit}^2")
     same = parent.returncode == 0 and parent.stdout.strip() == head
     ledger(pr=pr, stage="tree-check", same=same, reviewed=head, merge_commit=commit)
