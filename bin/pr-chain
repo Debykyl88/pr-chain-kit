@@ -6902,6 +6902,8 @@ def _batch_cancel_runs(b, runs):
                 continue
             sh("gh", "run", "cancel", str(run), "-R", REPO)
             log(f"batch #{b['pr']}: asked GitHub to cancel run {run}")
+        except github.Limited as exc:
+            log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
         except Exception as exc:  # noqa: BLE001 -- the clean-up never stops a close
             log(f"batch #{b['pr']}: run {run} is not cancelled: {str(exc)[:160]}")
 
