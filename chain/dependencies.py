@@ -84,10 +84,35 @@ def _clean_version(raw: str) -> str:
 
 
 def _outside_details(text: str) -> str:
+    visible_lines: list[str] = []
+    fence_char = ""
+    fence_length = 0
+    for line in text.splitlines(keepends=True):
+        line_text = line.rstrip("\r\n")
+        inside_fence = bool(fence_char)
+        if fence_char:
+            closing = re.fullmatch(
+                rf" {{0,3}}{re.escape(fence_char)}{{{fence_length},}}[ \t]*", line_text
+            )
+            if closing:
+                fence_char = ""
+                fence_length = 0
+        else:
+            opening = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line_text)
+            if opening and (opening.group(1)[0] != "`" or "`" not in opening.group(2)):
+                fence_char = opening.group(1)[0]
+                fence_length = len(opening.group(1))
+                inside_fence = True
+        if inside_fence:
+            visible_lines.append("".join("\n" if char == "\n" else "\r" if char == "\r" else " " for char in line))
+        else:
+            visible_lines.append(line)
+    visible_text = "".join(visible_lines)
+
     pieces: list[str] = []
     depth = 0
     start = 0
-    for match in _DETAILS_TAG_RE.finditer(text):
+    for match in _DETAILS_TAG_RE.finditer(visible_text):
         if match.group(0).rstrip().endswith("/>"):
             continue
         if match.group("closing"):
@@ -96,12 +121,12 @@ def _outside_details(text: str) -> str:
                 if not depth:
                     start = match.end()
         elif not depth:
-            pieces.append(text[start:match.start()])
+            pieces.append(visible_text[start:match.start()])
             depth += 1
         else:
             depth += 1
     if not depth:
-        pieces.append(text[start:])
+        pieces.append(visible_text[start:])
     return "".join(pieces)
 
 
