@@ -111,11 +111,15 @@ def _json_result(result, description):
 def _label_names(rows):
     if not isinstance(rows, list):
         raise RuntimeError("GitHub returned an invalid label list")
-    return {
-        str(row.get("name", "")).casefold()
-        for row in rows
-        if isinstance(row, dict) and row.get("name")
-    }
+    names = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise RuntimeError("GitHub returned an invalid label list")
+        name = row.get("name")
+        if not isinstance(name, str) or not name:
+            raise RuntimeError("GitHub returned an invalid label list")
+        names.add(name.casefold())
+    return names
 
 
 def _item_labels(item):
