@@ -130,6 +130,20 @@ class LabelWrites(unittest.TestCase):
         with self.assertRaises((PendingEffect, ConnectionError)):
             shared_steps._visibility(ctx, ctx.shared.owner, "stage:land", stage="land")
 
+    def test_two_unconfirmed_label_attempts_leave_a_durable_fence(self):
+        self.lost = 9
+        ctx = self.context("ready")
+        with self.assertRaises((PendingEffect, ConnectionError)):
+            shared_steps._visibility(ctx, ctx.shared.owner, "stage:ready", stage="ready")
+        pending = self.claim().record.pending_effect
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "stage-label")
+        self.assertEqual(pending["details"], {
+            "path": f"repos/{self.resource.repository}/issues/{self.resource.number}/labels",
+            "label": "chain/ready",
+            "action": "add",
+        })
+
     def take_over(self):
         old = self.claim().record
         free = self.authority.release(self.resource, old.generation, old.run_id)
