@@ -60,6 +60,8 @@ class Publisher:
             except github.Limited:
                 if kind == "stage-comment":  # one request, and a refused request was not carried out (#729)
                     self.authority.drop_effect(self.snapshot, operation_id)
+                elif details.get("action") == "run-cancel":  # nothing waits for it, so it is settled as refused (#1021)
+                    self.authority.finish_effect(self.snapshot, operation_id, {"returncode": 75, "stdout": ""})
                 raise
             except Exception as exc:
                 if reconcile is None:
@@ -68,10 +70,19 @@ class Publisher:
                 self.authority.finish_effect(self.snapshot, operation_id, value)
                 return value
         if reconcile is not None:
-            outcome = reconcile(details)
+            try:
+                outcome = reconcile(details)
+            except (Exception, github.Limited) as exc:
+                if details.get("action") == "run-cancel":
+                    self.authority.drop_effect(self.snapshot, operation_id)
+                    raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
+                raise
             if isinstance(outcome, Confirmed):
                 self.authority.finish_effect(self.snapshot, operation_id, outcome.value)
                 return outcome.value
+            if details.get("action") == "run-cancel":
+                self.authority.drop_effect(self.snapshot, operation_id)
+                raise PendingEffect(f"{kind} is pending reconciliation")
             if (kind == "github-timeline"
                     and self.authority.retry_pending_timeline_effect(
                         self.snapshot, operation_id, TIMELINE_RETRY_AFTER_MS
@@ -208,7 +219,7 @@ def _state_details(argv, repo):
         ("label", "create"): {"--color", "-c", "--description", "-d", "--force"},
         ("pr", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
         ("issue", "edit"): {"--add-label", "--remove-label", "--body-file", "-F"},
-        ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(),
+        ("pr", "ready"): {"--undo"}, ("pr", "close"): set(), ("issue", "close"): set(), ("run", "cancel"): set(),
     }
     if (group, sub) not in allowed:
         return None
@@ -226,9 +237,11 @@ def _state_details(argv, repo):
     if group == "label" and sub == "create":
         return {"repository": repo, "action": "label-create", "name": args[3],
                 "color": _option(args, "--color", "-c"), "description": _option(args, "--description", "-d")}
-    if group not in ("pr", "issue") or not args[3].isdigit():
+    if group not in ("pr", "issue", "run") or not args[3].isdigit():
         return None
     details = {"repository": repo, "number": int(args[3])}
+    if group == "run":
+        return {**details, "action": "run-cancel"}
     if sub == "edit":
         add, remove = _option(args, "--add-label"), _option(args, "--remove-label")
         body = _option(args, "--body-file", "-F")
@@ -252,6 +265,12 @@ def _observe_state(details, *, env=None):
 
     base = "repos/" + details["repository"]
     action = details["action"]
+    if action == "run-cancel":
+        try:
+            row = json.loads(github.run(["api", f"{base}/actions/runs/{details['number']}"], env=env, check=True).stdout)
+        except github.NotFound:
+            return Unknown
+        return Confirmed({"returncode": 0, "stdout": ""}) if row.get("status") == "completed" else Unknown
     if action == "label-create":
         path = f"{base}/labels/{quote(details['name'], safe='')}"
     else:
@@ -284,14 +303,15 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
         return publisher.command(argv, send, operation_id=operation_id)
     def dispatch():
         proc = send()
-        if proc.returncode and details["action"] == "label-create":
-            observed = _observe_state(details, env=env)
-            if isinstance(observed, Confirmed):
-                return observed.value
-            return {"returncode": proc.returncode, "stdout": ""}
         if proc.returncode:
-            raise PendingEffect("GitHub state change requires reconciliation")
-        return {"returncode": 0, "stdout": ""}
+            if details["action"] == "label-create":
+                observed = _observe_state(details, env=env)
+                if isinstance(observed, Confirmed):
+                    return observed.value
+                return {"returncode": proc.returncode, "stdout": ""}
+            if details["action"] != "run-cancel":
+                raise PendingEffect("GitHub state change requires reconciliation")
+        return {"returncode": proc.returncode, "stdout": ""}
     result = publisher.perform(operation_id, "github-state", details, dispatch,
                                lambda d: _observe_state(d, env=env))
     return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
@@ -324,19 +344,37 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
         return True
     if pending.get("kind") not in ("github-pr-create", "github-land", "github-timeline", "github-state") or snapshot.record.resource.repository != pending["details"]["repository"]:
         return False
-    if pending["kind"] == "github-state":
-        outcome = _observe_state(pending["details"])
-    elif pending["kind"] == "github-land":
-        from shared_landing import observe
-        outcome = observe({"base": authority.default_branch, **pending["details"]})
-    elif pending["kind"] == "github-timeline":
-        from shared_timeline import observe
-        outcome = observe(pending["details"])
-    else:
-        outcome = lookup(pending["details"])
+    try:
+        if pending["kind"] == "github-state":
+            outcome = _observe_state(pending["details"])
+        elif pending["kind"] == "github-land":
+            from shared_landing import observe
+            outcome = observe({"base": authority.default_branch, **pending["details"]})
+        elif pending["kind"] == "github-timeline":
+            from shared_timeline import observe
+            outcome = observe(pending["details"])
+        else:
+            outcome = lookup(pending["details"])
+    except (Exception, github.Limited):
+        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+            outcome = Unknown
+        else:
+            raise
     group = pending.get("batch")
     lost = outcome is Absent and resend and bool(group)
     if not isinstance(outcome, Confirmed) and not lost:
+        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+            if group:
+                from shared_authority import ResourceIdentity, ResourceKind
+                from shared_batch import BatchPublisher
+                snapshots = []
+                for number, generation in group:
+                    member = authority.read(ResourceIdentity(snapshot.record.resource.repository, ResourceKind.PR, number))
+                    if member is None or member.record.generation != generation:
+                        return False
+                    snapshots.append(member)
+                return BatchPublisher(authority, snapshots).authority.drop_effect(None, pending["operation_id"])
+            return authority.drop_effect(snapshot, pending["operation_id"])
         return (pending["kind"] == "github-timeline"
                 and authority.expire_pending_timeline_effect(
                     snapshot, pending["operation_id"], TIMELINE_RETRY_AFTER_MS
