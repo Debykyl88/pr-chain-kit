@@ -26,6 +26,8 @@ _RENOVATE_ROW_RE = re.compile(
     r"\|\s*(?:\[(?P<pkg_md>[^\]]+)\]\([^)]+\)|`?(?P<pkg_plain>[A-Za-z0-9_.@/-]+)`?)\s*\|[^|]*\|[^|]*"
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
+_DETAILS_TAG_RE = re.compile(r"<\s*(?P<closing>/)?\s*details\b[^>]*>", re.IGNORECASE)
+_UPDATE_COUNT_RE = re.compile(r"\b(?P<count>\d+)\s+updates?\b", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
 _MAX_VERSION_COMPONENT_DIGITS = 4300
 _LINKED_ISSUE_RE = re.compile(
@@ -81,10 +83,71 @@ def _clean_version(raw: str) -> str:
     return raw.strip("`.,;:()[]")
 
 
+def _outside_details(text: str) -> str:
+    pieces: list[str] = []
+    depth = 0
+    start = 0
+    for match in _DETAILS_TAG_RE.finditer(text):
+        if match.group(0).rstrip().endswith("/>"):
+            continue
+        if match.group("closing"):
+            if depth:
+                depth -= 1
+                if not depth:
+                    start = match.end()
+        elif not depth:
+            pieces.append(text[start:match.start()])
+            depth += 1
+        else:
+            depth += 1
+    if not depth:
+        pieces.append(text[start:])
+    return "".join(pieces)
+
+
+def _table_cells(line: str) -> tuple[str, ...]:
+    cells = line.strip().split("|")
+    if cells and not cells[0].strip():
+        cells.pop(0)
+    if cells and not cells[-1].strip():
+        cells.pop()
+    if len(cells) != 3:
+        return ()
+    return tuple(cell.strip() for cell in cells)
+
+
+def _package_table_rows(text: str) -> tuple[tuple[str, str, str], ...]:
+    packages: list[tuple[str, str, str]] = []
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        if tuple(cell.casefold() for cell in _table_cells(lines[index])) != ("package", "from", "to"):
+            index += 1
+            continue
+        index += 1
+        while index < len(lines):
+            cells = _table_cells(lines[index])
+            if not cells:
+                break
+            if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+                index += 1
+                continue
+            raw_pkg = cells[0].strip("` ")
+            link = re.fullmatch(r"\[([^\]]+)\]\([^)]+\)", raw_pkg)
+            pkg = (link.group(1) if link else raw_pkg).strip("` ")
+            old = _clean_version(cells[1])
+            new = _clean_version(cells[2])
+            if pkg and old and new:
+                packages.append((pkg, old, new))
+            index += 1
+        index += 1
+    return tuple(packages)
+
+
 def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]:
     found: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    for text in (title or "", body or ""):
+    for text in (title or "", _outside_details(body or "")):
         for match in _BUMP_RE.finditer(text):
             pkg = (match.group("pkg_bt") or match.group("pkg_md") or match.group("pkg_plain") or "").strip()
             old = _clean_version(match.group("old"))
@@ -105,7 +168,22 @@ def _extract_packages(title: str, body: str) -> tuple[tuple[str, str, str], ...]
             if item not in seen:
                 seen.add(item)
                 found.append(item)
+        for item in _package_table_rows(text):
+            if item not in seen:
+                seen.add(item)
+                found.append(item)
     return tuple(found)
+
+
+def _declares_more_updates(title: str, body: str, package_count: int) -> bool:
+    first_line = (body or "").splitlines()[0] if body else ""
+    found_count = str(package_count)
+    for text in (title or "", first_line):
+        for match in _UPDATE_COUNT_RE.finditer(text):
+            count = match.group("count").lstrip("0") or "0"
+            if len(count) > len(found_count) or (len(count) == len(found_count) and count > found_count):
+                return True
+    return False
 
 
 def _compare_versions(old: str, new: str) -> str:
@@ -157,7 +235,9 @@ def classify_dependency_pr(info: dict, cfg) -> DepInfo:
     title = str(info.get("title") or "")
     body = str(info.get("body") or "")
     packages = _extract_packages(title, body)
-    if packages:
+    if _declares_more_updates(title, body, len(packages)):
+        bump = "unknown"
+    elif packages:
         kinds = [_compare_versions(old, new) for _, old, new in packages]
         bump = max(kinds, key=lambda k: _BUMP_SEVERITY[k])
     else:
