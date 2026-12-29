@@ -106,6 +106,11 @@ class ReadmeClaims(unittest.TestCase):
         programs = re.findall(r'shutil\.which\("([^"]+)"\)', policy)
         self.assertEqual(len(programs), 2, "a new sandbox belongs in README.md too")
         self.assertEqual([name for name in [*programs, "clean-worktree check"] if name not in " ".join(README.split())], [])
+        readme = " ".join(README.split())
+        self.assertIn("With `host`, reviewers run", readme)
+        self.assertIn("When neither is installed they refuse to start unless `[agent] require_sandbox = false`;", readme)
+        self.assertIn("then only the post-run clean-worktree check guards", readme)
+        self.assertIn("a reviewer that changed the worktree has its verdict thrown out", readme)
 
     def test_the_runner_that_is_the_default_and_what_it_needs(self):
         line = " ".join(re.search(r"^- Choose where agents run\..*?(?=^- )", README, re.MULTILINE | re.DOTALL).group(0).split())
