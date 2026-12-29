@@ -5216,11 +5216,48 @@ def report_section(text, name):
     return m.group(1).strip() if m else ""
 
 
-def reproduction_failed(report):
+def reproduction_failed(report, issue_body):
     """True when an explicit attempt was listed and the issue steps did not reproduce (#791)."""
     lines = report.splitlines()
     if not lines or lines[-1].strip().rstrip(".").casefold() != "blocked cannot reproduce":
         return False
+    issue_steps = []
+    in_steps = False
+    for body_line in issue_body.splitlines():
+        if re.match(r"^#{1,6}\s+steps to reproduce\b", body_line, re.I):
+            in_steps = True
+            continue
+        if in_steps and re.match(r"^#{1,6}\s+", body_line):
+            break
+        step = re.match(r"^\s*(?:\d+[.)]|[-*])\s+(.+)", body_line)
+        if in_steps and step:
+            issue_steps.append(step.group(1))
+    generic = {
+        "a", "an", "and", "app", "application", "are", "as", "at", "be", "because", "browser", "builder",
+        "button", "by", "click", "clicked", "clicking", "connect", "connected", "connecting", "could", "did",
+        "do", "does", "enter", "entered", "entering", "execute", "executed", "executing", "for", "from", "give",
+        "in", "into", "is", "issue", "issues", "it", "menu", "navigate", "navigated", "navigating", "of", "on",
+        "open", "opened", "opening", "or", "page", "press", "pressed", "pressing", "request", "requested",
+        "requesting", "reproduce", "reproduced", "reproduction", "run", "ran", "running", "screen", "select",
+        "selected", "selecting", "send", "sent", "sending", "site", "should", "start", "started", "starting",
+        "step", "steps", "submit", "submitted", "submitting", "the", "then", "to", "type", "typed", "typing",
+        "use", "user", "visit", "visited", "visiting", "website", "when", "whose", "with", "you", "your",
+    }
+    step_terms = []
+    for step in issue_steps:
+        terms = {word for word in re.findall(r"[\w./-]+", step.casefold())
+                 if len(word) > 2 and word not in generic and not re.fullmatch(r"\d+(?:px|%)?", word)}
+        if terms:
+            step_terms.append((step, terms))
+    if not step_terms:
+        return False
+    action_patterns = (
+        r"\bopen(?:ed|ing)?\b", r"\bclick(?:ed|ing)?\b", r"\bpress(?:ed|ing)?\b", r"\btype(?:d|ing)?\b",
+        r"\benter(?:ed|ing)?\b", r"\bstart(?:ed|ing)?\b", r"\bsubmit(?:ted|ting)?\b",
+        r"\b(?:run|ran|running)\b", r"\bexecut(?:e|ed|ing)\b", r"\bnavigat(?:e|ed|ing)\b",
+        r"\brequest(?:ed|ing)?\b", r"\b(?:send|sent|sending)\b", r"\bselect(?:ed|ing)?\b",
+        r"\bvisit(?:ed|ing)?\b", r"\bconnect(?:ed|ing)?\b",
+    )
     for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
         attempt = line.partition(":")[2].strip()
         if not line.strip().casefold().startswith("attempt:") or not attempt:
@@ -5242,13 +5279,15 @@ def reproduction_failed(report):
             re.I,
         ):
             continue
-        has_reproduction_action = re.search(
-            r"\b(?:click(?:ed|ing)|press(?:ed|ing)|typ(?:ed|ing)|enter(?:ed|ing)|"
-            r"submit(?:ted|ting)|ran|running|execut(?:ed|ing)|navigat(?:ed|ing)|"
-            r"request(?:ed|ing)|sent|sending|select(?:ed|ing)|visit(?:ed|ing)|connect(?:ed|ing))\b",
-            attempt,
-            re.I,
+        attempt_terms = set(re.findall(r"[\w./-]+", attempt.casefold()))
+        has_issue_step = any(
+            terms & attempt_terms and any(re.search(pattern, step, re.I) and re.search(pattern, attempt, re.I)
+                                          for pattern in action_patterns)
+            for step, terms in step_terms
         )
+        if not has_issue_step:
+            continue
+        has_reproduction_action = any(re.search(pattern, attempt, re.I) for pattern in action_patterns)
         has_observed_result = re.search(
             r"(?:=>|:\s*\S|\b(?:saw|observed|got|result(?:ed)?|returned|displayed|showed|appeared|"
             r"remained|failed|passed|no failure|no errors?|nothing happened|all tests? (?:passed|failed)|green)\b)",
@@ -5827,7 +5866,7 @@ def build_issue(n, a, *, restore_worktree=None, restore_state=None):
                                      retry_at=time.time() + BUILD_ERROR_COOLDOWN, agent_error=agent_error(d))
             end = issue_end(n, "BUILD-FAILED", f"builder said: {status[:100]}")
             # a generated main-red report stays open: the loop retries it when main moves (OPERATOR.md, issue retries)
-            if (text and reproduction_failed(text)
+            if (text and reproduction_failed(text, info.get("body") or "")
                     and not re.search(r"(?m)^<!-- main-red:[0-9a-f]{40} -->", info.get("body") or "")):
                 close_unreproduced(n, text)
             return end
