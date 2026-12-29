@@ -32,6 +32,19 @@ def main():
     assert not re.search(r"(?m)^(nohup )?pr-chain loop|^pr-chain run \S+ --land", "\n".join(re.findall(r"```bash\n(.*?)```", skill.split("## Go live")[0], re.DOTALL))), "go-live in setup"
     for rule in ("Do not run `--land` or `pr-chain loop` until the user says so", "Never ask for a password or token", "NO-BUILD"):
         assert rule in skill, f"the skill lost a safety rule: {rule}"
+    for step in (
+        "## 1. Requirements",
+        "Python 3.14+",
+        "Detect first. Ask only what you cannot find out",
+        "only what is missing or a real choice",
+        "## 4. Write the configuration",
+        "project.field_guide",
+        "## 5. Repository files",
+        "open one pull request for the person to merge",
+        "pr-chain permissions",
+        "pr-chain run NUMBER --dry-run",
+    ):
+        assert step in skill, f"the setup workflow lost {step!r}"
     assert "/plugin install pr-chain --marketplace maarco/pr-chain-kit" in (ROOT / "README.md").read_text()
     print("setup plugin: manifests load, commands and options exist, safety rules present: ok")
 
