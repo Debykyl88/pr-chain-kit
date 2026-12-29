@@ -51,7 +51,6 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
         deadline = time.monotonic() + 2
         while "list:open" in board.gh_busy and time.monotonic() < deadline:
             time.sleep(0.001)
-        return None
 
     board.chain_state = wait_for_refresh
     pull_result = board.pr_list("open")
