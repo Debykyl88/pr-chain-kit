@@ -3332,16 +3332,37 @@ SECRET_FIXTURE_RULE = (
 
 def worker_secret_refusal(message):
     """Return only the refusal reason and changed path, never rejected file contents."""
-    match = re.fullmatch(
-        r"(?:isolated worker result was not accepted: )?worker committed secret-like content at ([^\r\n]+)",
-        str(message or "").strip(),
-    )
-    if not match:
+    text = str(message or "")
+    outer = "isolated worker result was not accepted: "
+    if text.startswith(outer):
+        text = text[len(outer):]
+    prefix = "worker committed secret-like content at "
+    if not text.startswith(prefix):
         return None
-    path = match.group(1).strip()
+    path = text[len(prefix):]
     if not path:
         return None
     return {"reason": "secret-like content", "path": path}
+
+
+def worker_refusal_path_text(path):
+    """Keep path controls visible and on one line in operator-facing text."""
+    visible = []
+    for char in path:
+        code = ord(char)
+        if char == "\n":
+            visible.append("\\n")
+        elif char == "\r":
+            visible.append("\\r")
+        elif char == "\t":
+            visible.append("\\t")
+        elif code < 32 or 0x7f <= code < 0xa0:
+            visible.append(f"\\u{code:04x}")
+        elif char == "`":
+            visible.append("'")
+        else:
+            visible.append(char)
+    return "".join(visible)[:240]
 
 
 def remember_worker_refusal(resource, refusal):
@@ -3367,15 +3388,15 @@ def previous_worker_refusal(*, issue=None, pr=None):
     except (OSError, ValueError, AttributeError):
         return None
     if (not isinstance(refusal, dict) or refusal.get("reason") != "secret-like content"
-            or not isinstance(refusal.get("path"), str) or not refusal["path"].strip()
-            or any(ord(char) < 32 for char in refusal["path"])):
+            or not isinstance(refusal.get("path"), str) or not refusal["path"]):
         return None
     return refusal
 
 
 def worker_refusal_summary(refusal):
     """Describe the rejected result without including its contents."""
-    return f"isolated worker result was refused for secret-like content in {refusal['path']}"
+    path = worker_refusal_path_text(refusal["path"])
+    return f"isolated worker result was refused for secret-like content in {path}"
 
 
 def render(tpl, **kv):
@@ -3414,7 +3435,7 @@ def render(tpl, **kv):
         rendered += "\n\n" + SECRET_FIXTURE_RULE
         refusal = previous_worker_refusal(issue=kv.get("ISSUE"), pr=kv.get("PR"))
         if refusal:
-            path = refusal["path"].replace("`", "'")[:240]
+            path = worker_refusal_path_text(refusal["path"])
             rendered += (
                 "\n## Previous worker refusal\n\n"
                 f"A previous isolated worker result was rejected because it added secret-like content in `{path}`. "
