@@ -4714,6 +4714,13 @@ def reproduction_failed(report):
             line.strip().casefold().startswith("attempt:")
             and line.partition(":")[2].strip()
             and not re.search(r"\bcommits?\b", line, re.I)
+            and not re.search(
+                r"\b(?:(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
+                r"(?:run|try|attempt|start|launch|execute)|(?:did not|didn't|was not|wasn't|were not|weren't)\s+"
+                r"(?:run|try|attempt|start|launch|execute)|not\s+(?:run|tried|attempted)|unavailable)\b",
+                line,
+                re.I,
+            )
             for line in report_section("\n".join(lines), "Checks run").splitlines()
         )
     )
