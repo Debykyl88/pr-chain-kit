@@ -60,7 +60,12 @@ class FakeGitHub:
             return self.completed(row)
         if args[1:2] == ["edit"]:
             kind, number = args[0], int(args[2])
-            label = args[args.index("--add-label") + 1]
+            label_option = next((arg for arg in args if arg.startswith("--add-label=")), None)
+            label = (
+                label_option.partition("=")[2]
+                if label_option is not None
+                else args[args.index("--add-label") + 1]
+            )
             row = next(row for row in self.rows(kind) if row["number"] == number)
             if label not in {entry["name"] for entry in row["labels"]}:
                 row["labels"].append({"name": label})
@@ -161,6 +166,40 @@ class StewardLabelsTest(unittest.TestCase):
             },
         )
         self.assertEqual(gh.writes, [])
+
+    def test_dash_prefixed_type_label_is_applied(self):
+        label = "--priority"
+        gh = FakeGitHub(issues=[issue(33, "fix: dash-prefixed label")], labels={label})
+        cfg = config.Cfg()
+        cfg.load(
+            {
+                "repo": {"slug": "sample/repo"},
+                "accounts": {"authors": ["chain-bot"]},
+                "steward": {
+                    "jobs": {"type_labels": "act"},
+                    "labels": {"types": {"fix": label}},
+                },
+            },
+            env={},
+            near=ROOT,
+            fallback=ROOT,
+        )
+        module = steward_module()
+        with patch.object(module.github, "login_for", return_value="chain-bot"):
+            result = module.run(
+                cfg,
+                self.work,
+                ledger=lambda **_row: None,
+                runner=gh.run,
+                claim_reader=lambda *_: False,
+                local_claim_reader=lambda *_: False,
+                exclusion_reader=lambda *_: False,
+            )
+
+        self.assertEqual(result["items"][0]["status"], "labeled")
+        self.assertEqual(gh.writes, [("comment", "issue", 33), ("label", "issue", 33, label)])
+        label_call = next(call for call in gh.calls if call[:2] == ["issue", "edit"])
+        self.assertIn("--add-label=--priority", label_call)
 
     def test_item_with_any_type_label_is_left_untouched(self):
         gh = FakeGitHub(issues=[issue(4, "fix: already classified", ["enhancement"])])
