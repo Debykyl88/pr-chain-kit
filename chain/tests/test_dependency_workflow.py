@@ -868,6 +868,126 @@ def test_starter_pack_dod_bot_exemption_and_self_ref() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_dependency_classifier_ignores_quoted_release_notes() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "<details><summary>Release notes</summary>\n\n"
+                "Updates rojopolis/spellcheck-github-actions from 0.68.0 to 1.0.0.\n"
+                "</details>\n\nBumps redis from 8.2.0 to 8.2.1."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
+def test_dependency_classifier_reads_group_table_after_body_cut() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    names = tuple(f"package-{index}" for index in range(1, 10))
+
+    def group_body(last_version: str) -> str:
+        rows = ["| Package | From | To |", "| --- | --- | --- |"]
+        rows.extend(
+            f"| `{name}` | `1.0.0` | `{last_version if index == 9 else '1.0.1'}` |"
+            for index, name in enumerate(names, 1)
+        )
+        rows.extend(
+            f"Updates `{name}` from 1.0.0 to 1.0.1."
+            for name in names[:7]
+        )
+        return "\n".join(rows)
+
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "chore(deps): update group with 9 updates",
+        "body": group_body("1.0.1"),
+        "files": [],
+    }
+    result = deps.classify_dependency_pr(info, cfg)
+    assert result.bump == "patch" and not result.needs_human, result
+    assert tuple(package for package, _, _ in result.packages) == names, result.packages
+
+    info["body"] = group_body("2.0.0")
+    major = deps.classify_dependency_pr(info, cfg)
+    assert major.bump == "major" and major.needs_human, major
+    assert ("package-9", "1.0.0", "2.0.0") in major.packages, major.packages
+
+
+def test_dependency_classifier_ignores_nested_and_unclosed_details() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): update libraries",
+            "body": (
+                "Updates aiohttp from 3.14.4 to 3.14.5.\n"
+                "<details><summary>Quoted notes</summary>\n"
+                "Updates redis from 6.0.0 to 8.0.0.\n"
+                "<details>Updates fastapi from 1.0.0 to 3.0.0.</details>\n"
+                "</details>\n"
+                "Updates requests from 2.0.0 to 2.0.1.\n"
+                "<details>\nUpdates hidden from 1.0.0 to 9.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (
+        ("aiohttp", "3.14.4", "3.14.5"),
+        ("requests", "2.0.0", "2.0.1"),
+    ), result.packages
+
+
+def test_dependency_classifier_holds_when_declared_package_count_is_short() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    updates = "\n".join(
+        f"Updates package-{index} from 1.0.0 to 1.0.1."
+        for index in range(1, 8)
+    )
+    cases = (
+        ("chore(deps): update group with 9 updates", updates),
+        ("chore(deps): update group", f"Group with 9 updates\n{updates}"),
+    )
+    for title, body in cases:
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": title,
+                "body": body,
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "unknown" and result.needs_human, result
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
