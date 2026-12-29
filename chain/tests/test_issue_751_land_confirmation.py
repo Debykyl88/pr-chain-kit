@@ -141,7 +141,7 @@ class LandConfirmationTests(unittest.TestCase):
                                            rows, [], set())
 
         batch_landed.assert_called_once_with(batch, rows)
-        self.assertNotIn("land_tries", result)
+        self.assertEqual(result["land_tries"], {})
 
     def test_confirmation_wait_has_a_safe_default_and_validates_overrides(self):
         default = pc.config.Cfg()
