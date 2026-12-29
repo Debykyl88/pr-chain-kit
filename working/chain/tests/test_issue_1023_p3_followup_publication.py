@@ -1,0 +1,229 @@
+"""#1023: follow-up filing skips unavailable labels and cannot block its PR claim."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import unquote
+
+import fixture_config
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "chain"))
+os.environ.setdefault("PR_CHAIN_CONFIG", fixture_config.path())
+loader = importlib.machinery.SourceFileLoader("prchain_issue_1023", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_1023", loader))
+loader.exec_module(pc)
+
+Publisher = importlib.import_module("shared_publisher").Publisher
+make_pr_claim_fixture = importlib.import_module("test_shared_checkpoint").make_pr_claim_fixture
+
+
+class P3FollowupPublication(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (_, self.repo, self.resource, _, _, _, _, self.authority, _) = make_pr_claim_fixture(
+            self.root / "remote", 1023
+        )
+        self.snapshot = self.authority.read(self.resource)
+        self.owner = SimpleNamespace(
+            authority=self.authority,
+            snapshot=self.snapshot,
+            resource=self.resource,
+            kind="pr",
+            number=1023,
+            generation=self.snapshot.record.generation,
+            run_id=self.snapshot.record.run_id,
+            supervisor=None,
+            publisher=Publisher(self.authority, self.snapshot),
+        )
+        self.labels = set()
+        self.refused_labels = set()
+        self.refuse_issue = False
+        self.lose_issue_answer = False
+        self.hide_issues_for_reads = 0
+        self.issue_labels = []
+        self.issues = []
+        self.label_creates = []
+        self.logs = []
+
+        work = self.root / "work"
+        work.mkdir()
+        patches = (
+            patch.object(pc, "WORK", work),
+            patch.object(pc, "LEDGER", work / "ledger.jsonl"),
+            patch.object(pc, "CFG", SimpleNamespace(slug=self.resource.repository, branch="main")),
+            patch.object(pc, "REPO", self.resource.repository),
+            patch.object(pc, "STOPFILE", work / "STOP"),
+            patch.object(pc, "SHARED_BATCH_PUBLISHER", None),
+            patch.object(pc, "_shared_owner_context", return_value=self.owner),
+            patch.object(pc.config, "SHARED_CONFIG", {"github": {}}),
+            patch.object(pc.github, "guard_for", return_value=SimpleNamespace(check=lambda _resource: None)),
+            patch.object(pc.github, "run", self.github_run),
+            patch.object(pc, "log", side_effect=self.logs.append),
+        )
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def github_run(self, args, *, check=True, **_kwargs):
+        argv = list(map(str, args))
+        if argv[:2] == ["label", "create"]:
+            label = argv[2]
+            self.label_creates.append(label)
+            if label in self.refused_labels:
+                return subprocess.CompletedProcess(argv, 1, "", "label creation refused")
+            self.labels.add(label)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:2] == ["issue", "create"]:
+            labels = [argv[index + 1] for index, value in enumerate(argv[:-1]) if value == "--label"]
+            self.issue_labels.append(labels)
+            if self.refuse_issue:
+                return subprocess.CompletedProcess(argv, 1, "", "issue creation refused")
+            body_path = Path(argv[argv.index("--body-file") + 1])
+            body = body_path.read_text(encoding="utf-8")
+            number = 200 + len(self.issues)
+            url = f"https://github.com/{self.resource.repository}/issues/{number}"
+            self.issues.append({
+                "number": number,
+                "html_url": url,
+                "body": body,
+                "user": {"login": "controller"},
+            })
+            if self.lose_issue_answer:
+                self.lose_issue_answer = False
+                self.hide_issues_for_reads = 1
+                raise ConnectionError("issue was created, but its answer was lost")
+            return subprocess.CompletedProcess(argv, 0, url + "\n", "")
+        if argv[:2] == ["api", "user"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"login": "controller"}), "")
+        if argv[:2] == ["api", "repos/sample/example/issues"] or (
+            len(argv) > 1 and argv[1].startswith(f"repos/{self.resource.repository}/issues?")
+        ):
+            rows = self.issues
+            if self.hide_issues_for_reads:
+                self.hide_issues_for_reads -= 1
+                rows = []
+            return subprocess.CompletedProcess(argv, 0, json.dumps([rows]), "")
+        if len(argv) > 1 and argv[1].startswith(f"repos/{self.resource.repository}/labels/"):
+            label = unquote(argv[1].rsplit("/", 1)[1])
+            if label not in self.labels:
+                raise pc.github.NotFound("label not found", 404)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"name": label}), "")
+        raise AssertionError(f"unexpected GitHub command: {argv!r}")
+
+    def run_followup(self, name="P3 bin/pr-chain:1 - an old finding - a test case - run the test"):
+        verdict = self.root / "verdict.md"
+        verdict.write_text(f"PASS\nFollow-up:\n- {name}\n", encoding="utf-8")
+        with patch.object(pc, "bug_template", return_value=("", [])):
+            pc.file_followups(1023, verdict)
+
+    def test_missing_priority_label_is_created_before_one_issue_is_filed(self):
+        self.run_followup()
+
+        self.assertIn("priority/p3", self.labels)
+        self.assertEqual(len(self.issues), 1)
+        self.assertEqual(self.issue_labels, [["bug", "priority/p3"]])
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_refused_priority_label_is_omitted_and_issue_is_still_filed(self):
+        self.refused_labels.add("priority/p3")
+
+        self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertEqual(self.issue_labels, [["bug"]])
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_label_transport_error_is_omitted_and_issue_is_still_filed(self):
+        original = pc.github.run
+
+        def fail_bug_label(args, **kwargs):
+            if list(args[:2]) == ["label", "create"] and args[2] == "bug":
+                raise ConnectionError("label creation timed out")
+            return original(args, **kwargs)
+
+        with patch.object(pc.github, "run", side_effect=fail_bug_label):
+            self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertEqual(self.issue_labels, [["priority/p3"]])
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_refused_issue_is_logged_and_does_not_leave_a_pending_effect(self):
+        self.refuse_issue = True
+
+        self.run_followup()
+
+        self.assertEqual(self.issues, [])
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+        ledger = [json.loads(row) for row in (self.root / "work" / "ledger.jsonl").read_text().splitlines()]
+        self.assertTrue(any(row.get("stage") == "followup-issue" and row.get("ok") is False for row in ledger))
+        self.assertTrue(any("follow-up issue" in message.lower() for message in self.logs))
+
+    def test_lost_issue_answer_is_confirmed_by_marker_without_a_second_create(self):
+        self.lose_issue_answer = True
+
+        self.run_followup()
+        self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_uncertain_lost_issue_answer_does_not_leave_the_claim_pending(self):
+        self.lose_issue_answer = True
+
+        self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
+        original, lost = self.github_run, [True]
+
+        def create_then_stale(args, **kwargs):
+            result = original(args, **kwargs)
+            if lost[0] and list(args[:2]) == ["issue", "create"] and result.returncode == 0:
+                lost[0] = False
+                self.hide_issues_for_reads = 1
+                return subprocess.CompletedProcess(result.args, 1, "", "response lost after creation")
+            return result
+
+        with patch.object(pc.github, "run", create_then_stale):
+            with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+                self.run_followup()
+            with patch.object(pc, "current_shared_operation_scope", return_value="next-run"):
+                self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_nonzero_issue_reply_after_create_is_confirmed_before_new_operation_scope(self):
+        original = self.github_run
+
+        def create_then_error(args, **kwargs):
+            result = original(args, **kwargs)
+            if list(args[:2]) == ["issue", "create"] and result.returncode == 0:
+                return subprocess.CompletedProcess(result.args, 1, "", "response lost after issue creation")
+            return result
+
+        with patch.object(pc.github, "run", create_then_error):
+            with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+                self.run_followup()
+            with patch.object(pc, "current_shared_operation_scope", return_value="next-run"):
+                self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+
+if __name__ == "__main__":
+    raise SystemExit(unittest.main())
