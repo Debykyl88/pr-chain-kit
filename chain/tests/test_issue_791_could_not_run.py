@@ -77,6 +77,11 @@ class CouldNotRun(unittest.TestCase):
                   "BLOCKED cannot reproduce")
         self.assertEqual(self.build(report)[1], [])
 
+    def test_attempt_that_only_describes_runner_leaves_the_issue_open(self):
+        report = ("## Checks run\nAttempt: Runner is Linux; the issue requires an iPhone.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
     def test_could_not_run_is_not_a_reproduction_attempt(self):
         report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
         self.assertEqual(self.build(report)[1], [])
