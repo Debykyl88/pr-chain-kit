@@ -107,7 +107,7 @@ def _outside_details(text: str) -> str:
                 fence_char = opening.group(1)[0]
                 fence_length = len(opening.group(1))
                 inside_fence = True
-        if inside_fence:
+        if inside_fence or line_text.startswith(("    ", "\t")):
             visible_lines.append("".join("\n" if char == "\n" else "\r" if char == "\r" else " " for char in line))
         else:
             visible_lines.append(line)
