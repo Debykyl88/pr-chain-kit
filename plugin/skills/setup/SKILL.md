@@ -83,8 +83,8 @@ Use full paths.
   "merge_checks": [{"name": "tests", "match": ["*.py"], "cmd": ["python3", "-m", "pytest", "tests"], "timeout": 900}]
   ```
 
-- `project.field_guide`: write a short guide next to the settings (where things live, how to test, what agents
-  must not touch) and put its full path here.
+- `prompts/project-field-guide.md`: write a short guide there (where things live, how to test, what agents must
+  not touch). The generated `prompts.json` already points `project_field_guide` at this file, and each stage reads it.
 
 Run every test command you wrote once. The chain puts `repo.src_globs` on `PYTHONPATH`, so test with it set the
 same way (`PYTHONPATH=src ...`). The project's own documented command may fail without it: fix the command or the
