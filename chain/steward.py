@@ -119,14 +119,20 @@ def _label_names(rows):
 
 
 def _item_labels(item):
-    labels = item.get("labels") or []
+    if not isinstance(item, dict):
+        return None
+    labels = item.get("labels")
     if not isinstance(labels, list):
-        return set()
-    return {
-        str(label.get("name", "")).casefold()
-        for label in labels
-        if isinstance(label, dict) and label.get("name")
-    }
+        return None
+    names = set()
+    for label in labels:
+        if not isinstance(label, dict):
+            return None
+        name = label.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        names.add(name.casefold())
+    return names
 
 
 def _author(item):
@@ -409,7 +415,9 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
         status = None
 
         labels = _item_labels(listed)
-        if exclusion_reader is not None and exclusion_reader(kind, listed):
+        if labels is None:
+            status = "skip_invalid_labels"
+        elif exclusion_reader is not None and exclusion_reader(kind, listed):
             status = "skip_excluded"
         elif labels & type_labels:
             status = "skip_type_label"
@@ -454,7 +462,9 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                     else:
                         item.update(prefix=prefix, label=label)
                         labels = _item_labels(current)
-                        if exclusion_reader is not None and exclusion_reader(kind, current):
+                        if labels is None:
+                            status = "skip_invalid_labels"
+                        elif exclusion_reader is not None and exclusion_reader(kind, current):
                             status = "skip_excluded"
                         elif labels & type_labels:
                             status = "skip_type_label"
