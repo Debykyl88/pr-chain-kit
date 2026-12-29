@@ -5245,8 +5245,11 @@ def reproduction_failed(report, issue_body):
     }
     step_terms = []
     for step in issue_steps:
-        terms = {word for word in re.findall(r"[\w./-]+", step.casefold())
-                 if len(word) > 2 and word not in generic and not re.fullmatch(r"\d+(?:px|%)?", word)}
+        terms = []
+        for raw_word in re.findall(r"[\w./-]+", step.casefold()):
+            word = raw_word.rstrip(".")
+            if (len(word) > 2 or word.isdigit()) and word not in generic:
+                terms.append(word)
         if terms:
             step_terms.append((step, terms))
     if not step_terms:
@@ -5258,6 +5261,7 @@ def reproduction_failed(report, issue_body):
         r"\brequest(?:ed|ing)?\b", r"\b(?:send|sent|sending)\b", r"\bselect(?:ed|ing)?\b",
         r"\bvisit(?:ed|ing)?\b", r"\bconnect(?:ed|ing)?\b",
     )
+    attempted_steps = set()
     for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
         attempt = line.partition(":")[2].strip()
         if not line.strip().casefold().startswith("attempt:") or not attempt:
@@ -5279,24 +5283,26 @@ def reproduction_failed(report, issue_body):
             re.I,
         ):
             continue
-        attempt_terms = set(re.findall(r"[\w./-]+", attempt.casefold()))
-        has_issue_step = any(
-            terms & attempt_terms and any(re.search(pattern, step, re.I) and re.search(pattern, attempt, re.I)
-                                          for pattern in action_patterns)
-            for step, terms in step_terms
-        )
-        if not has_issue_step:
-            continue
-        has_reproduction_action = any(re.search(pattern, attempt, re.I) for pattern in action_patterns)
+        attempt_words = [word.rstrip(".") for word in re.findall(r"[\w./-]+", attempt.casefold())]
+        attempt_terms = set(attempt_words)
         has_observed_result = re.search(
             r"(?:=>|:\s*\S|\b(?:saw|observed|got|result(?:ed)?|returned|displayed|showed|appeared|"
-            r"remained|failed|passed|no failure|no errors?|nothing happened|all tests? (?:passed|failed)|green)\b)",
+            r"remained|failed|passed|saved|no failure|no errors?|nothing happened|all tests? (?:passed|failed)|green)\b)",
             attempt,
             re.I,
         )
-        if has_reproduction_action and has_observed_result:
-            return True
-    return False
+        if not has_observed_result or re.search(r"\b(?:instead of|rather than|not (?:on|in|the))\b", attempt, re.I):
+            continue
+        for index, (step, terms) in enumerate(step_terms):
+            has_step_context = set(terms) <= attempt_terms
+            if has_step_context and len(terms) > 2:
+                ordered_words = iter(attempt_words)
+                has_step_context = all(any(word == term for word in ordered_words) for term in terms)
+            has_reproduction_action = any(re.search(pattern, step, re.I) and re.search(pattern, attempt, re.I)
+                                          for pattern in action_patterns)
+            if has_step_context and has_reproduction_action:
+                attempted_steps.add(index)
+    return len(attempted_steps) == len(step_terms)
 
 
 def close_unreproduced(n, report):
