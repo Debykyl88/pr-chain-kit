@@ -174,6 +174,24 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(result["items"][0]["status"], "skip_missing_label")
 
+    def test_non_string_author_login_does_not_match_allowed_author(self):
+        item = issue(32, "fix: reject malformed author")
+        item["author"]["login"] = 123
+        gh = FakeGitHub(issues=[item])
+        cfg = self.config("act")
+        cfg.authors = ("123",)
+
+        with patch.object(steward_module().github, "login_for", return_value="chain-bot"):
+            result = steward_module().run(
+                cfg,
+                self.work,
+                runner=gh.run,
+                claim_reader=lambda _kind, _number: False,
+            )
+
+        self.assertEqual(result["items"][0]["status"], "skip_author")
+        self.assertEqual(gh.writes, [])
+
     def test_malformed_repository_label_name_fails_closed_before_writes(self):
         class MalformedRepositoryLabelsGitHub(FakeGitHub):
             def run(self, args, **kwargs):
