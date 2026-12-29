@@ -201,7 +201,18 @@ class SharedRerunEffectTests(unittest.TestCase):
                 operation_id="old-rerun",
             )
         pending = self.hosts[1].read(self.snapshot.record.resource)
-        with mock.patch("github.run", return_value=self.api_row(completed_run())):
+        def read(argv, **_kwargs):
+            route = argv[1]
+            if route.endswith("?per_page=100"):
+                row = completed_run(attempt=2)
+            elif "/attempts/" in route:
+                row = completed_run(attempt=int(route.rsplit("/", 1)[1]))
+                row["run_started_at"] = "2020-01-01T00:00:00Z"
+            else:
+                row = completed_run(attempt=2)
+            return self.api_row(row)
+
+        with mock.patch("github.run", side_effect=read):
             self.assertTrue(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
         record = self.hosts[1].read(self.snapshot.record.resource).record
         self.assertIsNone(record.pending_effect)
