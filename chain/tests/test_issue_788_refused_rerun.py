@@ -124,9 +124,11 @@ class RerunCallerTests(unittest.TestCase):
         self.pc.gh_json = lambda *_args, **_kwargs: (_ for _ in ()).throw(self.pc.github.NotFound("run missing", 404))
         self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=1, stdout="", stderr="")
         self.pc.batch_rest_runner_failure = lambda batch, *_args: batch
-        diagnosis = {"run_id": RUN_ID, "run_attempt": 1, "run_status": "completed", "jobs": []}
+        diagnosis = {"run_id": RUN_ID, "run_attempt": 1, "run_status": "completed",
+                     "run_url": f"https://github.com/sample/repo/actions/runs/{RUN_ID}",
+                     "jobs": [{"name": "macOS", "runner_id": None, "labels": []}], "underlying": []}
         batch = {"pr": 788, "heads": {"1": HEAD}}
-        self.assertEqual(self.pc.batch_retry_runner(batch, diagnosis, []), batch)
+        self.assertIn("runner_retry", self.pc.batch_retry_runner(batch, diagnosis, []))
 
 
 class SharedRerunEffectTests(unittest.TestCase):
