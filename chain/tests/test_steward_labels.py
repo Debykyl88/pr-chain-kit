@@ -174,6 +174,33 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(result["items"][0]["status"], "skip_missing_label")
 
+    def test_malformed_repository_label_name_fails_closed_before_writes(self):
+        class MalformedRepositoryLabelsGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                args = list(map(str, args))
+                if args[:2] == ["label", "list"]:
+                    self.calls.append(args)
+                    return self.completed([{"name": 123}])
+                if args[1:2] == ["edit"]:
+                    self.calls.append(args)
+                    raise RuntimeError("target label does not exist")
+                return super().run(args, **kwargs)
+
+        cfg = self.config("act")
+        cfg.steward["labels"]["types"] = {"fix": "123"}
+        gh = MalformedRepositoryLabelsGitHub(issues=[issue(31, "fix: reject malformed labels")])
+
+        with patch.object(steward_module().github, "login_for", return_value="chain-bot"):
+            with self.assertRaisesRegex(RuntimeError, "invalid label list"):
+                steward_module().run(
+                    cfg,
+                    self.work,
+                    runner=gh.run,
+                    claim_reader=lambda _kind, _number: False,
+                )
+
+        self.assertEqual(gh.writes, [])
+
     def test_missing_or_malformed_label_payload_is_left_untouched(self):
         class LabelWriteRecordingGitHub(FakeGitHub):
             def run(self, args, **kwargs):
