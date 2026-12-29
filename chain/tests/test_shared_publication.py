@@ -275,8 +275,9 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual(applied, {"chain/review", "triage"})
 
     def test_cli_label_create_recovers_nonzero_lost_reply(self):
-        import github
         from unittest.mock import patch
+
+        import github
 
         snapshot = self.claim(42)
         authority = self.hosts[0]
