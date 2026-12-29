@@ -143,6 +143,38 @@ class LandConfirmationTests(unittest.TestCase):
         batch_landed.assert_called_once_with(batch, rows)
         self.assertEqual(result["land_tries"], {})
 
+    def test_batch_does_not_count_a_merged_tree_mismatch(self):
+        base = "c" * 40
+        batch = {"pr": 900, "heads": {"1": HEAD}, "base": base, "commit": MERGE,
+                 "branch": "merge-flow/test", "land_tries": {}}
+        batch_view = {"state": "OPEN", "isDraft": False, "headRefOid": MERGE,
+                      "baseRefName": pc.CFG.branch, "statusCheckRollup": []}
+
+        def gh_json(*args):
+            return batch_view if args[2] == "900" else {"statusCheckRollup": []}
+
+        def sh(*args, **_kwargs):
+            return proc(stdout=f"{base}\n" if "rev-parse" in args else "")
+
+        def land(pr, *_args):
+            self.assertEqual(pc.pr_state(pr), "MERGED")
+            return "MERGED-TREE-MISMATCH"
+
+        rows = []
+        with (mock.patch.object(pc, "gh_json", side_effect=gh_json),
+              mock.patch.object(pc, "sh", side_effect=sh),
+              mock.patch.object(pc.kit, "check_results", return_value={c: "SUCCESS" for c in pc.kit.CHECKS}),
+              mock.patch.object(pc.merge_flow, "verify", return_value=[]),
+              mock.patch.object(pc, "pr_state", return_value="MERGED"),
+              mock.patch.object(pc, "land", side_effect=land),
+              mock.patch.object(pc, "batch_landed") as batch_landed,
+              mock.patch.object(pc, "batch_save"), mock.patch.object(pc, "ledger"), mock.patch.object(pc, "log")):
+            result, _ = pc.batch_open_step(batch, {1: HEAD}, {1: {"gate_head": HEAD, "reviewer": "reviewer"}},
+                                           rows, [], set())
+
+        batch_landed.assert_called_once_with(batch, rows)
+        self.assertEqual(result["land_tries"], {})
+
     def test_confirmation_wait_has_a_safe_default_and_validates_overrides(self):
         default = pc.config.Cfg()
         default.load({}, env={}, near=pc.config.UNSET, fallback=pc.config.UNSET, folder=pc.config.UNSET)
