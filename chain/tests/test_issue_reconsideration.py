@@ -48,7 +48,7 @@ class Reconsideration(unittest.TestCase):
             def make_wt(path, ref, branch=None):
                 pass
             def agent(role, model, brief, wt, directory, key):
-                (directory / "build-report.md").write_text("## Checks run\npressed Save: it was saved\n\nBLOCKED cannot reproduce")
+                (directory / "build-report.md").write_text("## Checks run\nAttempt: pressed Save: it was saved\n\nBLOCKED cannot reproduce")
                 return {"rc": 0, "secs": 100}
             with (patch.multiple(pc, WORK=work, WT_ROOT=root / "wt", CHECKOUT=root / "checkout",
                                  STOPFILE=root / "STOP", NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
@@ -67,7 +67,7 @@ class Reconsideration(unittest.TestCase):
             self.assertIn("not planned", closes[0])
 
     def test_close_comment_carries_what_the_builder_tried(self):
-        report = ("## Checks run\nplaywright at 390px: holiday hats reachable\n\n## Not done\ntouch not tried\n\n"
+        report = ("## Checks run\nAttempt: playwright at 390px: holiday hats reachable\n\n## Not done\ntouch not tried\n\n"
                   "BLOCKED cannot reproduce")
         calls = []
         def sh(*args, **kwargs):

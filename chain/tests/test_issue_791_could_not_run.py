@@ -20,7 +20,8 @@ loader = importlib.machinery.SourceFileLoader("pc_791", str(ROOT / "bin/pr-chain
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 
-TRIED = "## Checks run\nOpened the page at 390px and pressed Save: the text was saved.\n\n## Not done\nnothing\n\n"
+TRIED = ("## Checks run\nAttempt: Opened the page at 390px and pressed Save: the text was saved.\n\n"
+         "## Not done\nnothing\n\n")
 
 
 class CouldNotRun(unittest.TestCase):
@@ -71,6 +72,11 @@ class CouldNotRun(unittest.TestCase):
                 self.assertEqual(self.build(checks + "## Not done\nnothing\n\nBLOCKED cannot reproduce")[1], [])
                 self.assertEqual(self.build(checks + "BLOCKED cannot reproduce")[1], [], "the ending itself is no attempt")
 
+    def test_required_device_without_attempt_leaves_the_issue_open(self):
+        report = ("## Checks run\nRunner is Linux; the issue requires an iPhone.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
     def test_could_not_run_is_not_a_reproduction_attempt(self):
         report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
         self.assertEqual(self.build(report)[1], [])
@@ -96,7 +102,7 @@ class CouldNotRun(unittest.TestCase):
         self.assertEqual(self.build(report)[1], [])
 
     def test_negative_result_after_a_real_attempt_still_counts(self):
-        report = "## Checks run\nNo failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
+        report = "## Checks run\nAttempt: No failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
         self.assertEqual(len(self.build(report)[1]), 1)
 
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
