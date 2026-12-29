@@ -5281,7 +5281,17 @@ def reproduction_failed(report, issue_body):
     not_run = re.compile(
         r"\b(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+(?:run|try|attempt|start|launch|execute|perform)|"
         r"\b(?:did not|didn't|was not|wasn't|were not|weren't)\s+(?:run|try|attempt|start|launch|execute|perform)|"
-        r"\bnot\s+(?:run|tried|attempted|performed)\b|\bunavailable\b",
+        r"\bnot\s+(?:run|tried|attempted|performed)\b|\bunavailable\b|"
+        r"\b(?:i|we|the agent|the builder|the user)\s+(?:did not|didn't|could not|couldn't|never|was unable to|wasn't able to)\s+"
+        r"(?:actually\s+)?(?:do|did|carry out|complete(?:d)?|press(?:ed)?|click(?:ed)?|tap(?:ped)?|open(?:ed)?|"
+        r"close(?:d)?|save(?:d)?|submit(?:ted)?|"
+        r"select(?:ed)?|choose|chose|enter(?:ed)?|type|typed|navigate(?:d)?|visit(?:ed)?|reload(?:ed)?|refresh(?:ed)?|"
+        r"request(?:ed)?|start(?:ed)?|launch(?:ed)?|run|ran|try|tried|execute(?:d)?|perform(?:ed)?)\b|"
+        r"\b(?:read|opened|inspected|searched|grepped|reviewed|looked at)\s+(?:the\s+)?"
+        r"(?:source(?: file)?|code|implementation|runner log)\b|"
+        r"\b(?:on|at|in)\s+(?:the\s+)?[\w'-]+\s+(?:page|screen|form|view|tab|window)\s+instead\b|"
+        r"\b(?:on|at|in)\s+(?:a|an|another|some|the)\s+(?:different|alternate|other|wrong)\s+"
+        r"(?:page|screen|form|view|tab|window|device|control)\b",
         re.I,
     )
 
