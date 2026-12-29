@@ -219,6 +219,19 @@ class ClosedGroupRuns(unittest.TestCase):
         self.assertEqual((self.state, self.cancelled), ("CLOSED", []))
         self.assertTrue(any("workflow runs are unreadable" in line for line in self.logs), self.logs)
 
+    def test_a_rate_limited_job_read_does_not_stop_the_close(self):
+        real = github.run
+
+        def limited(args, **more):
+            if any("/jobs?" in str(a) for a in args):
+                raise github.Limited("core", time.time() + 60)
+            return real(args, **more)
+
+        with patch.object(github, "run", limited):
+            self.assertTrue(self.close())
+        self.assertEqual((self.state, self.cancelled), ("CLOSED", []))
+        self.assertTrue(any("run 11 is not cancelled" in line for line in self.logs), self.logs)
+
     def test_a_group_found_closed_is_cleaned_up_too(self):
         self.state = "CLOSED"
         with patch.object(pc, "batch_save"), patch.object(pc, "batch_strikes", return_value={"strikes": []}), \
