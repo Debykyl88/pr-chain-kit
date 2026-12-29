@@ -276,6 +276,38 @@ class CheckpointCleanup(unittest.TestCase):
         self.assertIsNone(reopened.record.checkpoint_oid)
         self.assertIsNone(reopened.record.checkpoint_operation_id)
 
+    def test_reopened_claim_reacquired_after_validation_keeps_checkpoint(self):
+        resource, checkpoint_ref, claim_oid = self.add_claim(
+            ResourceKind.PR,
+            82,
+            lifecycle=ClaimLifecycle.RELEASED,
+            state="CLOSED",
+        )
+        original_delete = self.store.delete_checkpoint_refs
+        active = []
+
+        def reopen_then_delete(expected):
+            self.states[self.key(ResourceKind.PR, 82)] = "OPEN"
+            active.append(
+                self.authority.acquire(
+                    resource,
+                    "new-host",
+                    "new-run",
+                    expected_oid=claim_oid,
+                    allow_released=True,
+                )
+            )
+            return original_delete(expected)
+
+        with patch.object(
+            self.store, "delete_checkpoint_refs", side_effect=reopen_then_delete
+        ):
+            self.clean()
+
+        self.assertEqual(active[0].record.lifecycle, ClaimLifecycle.CLAIMED)
+        self.assertEqual(active[0].record.checkpoint_ref, checkpoint_ref)
+        self.assertEqual(self.store.read_ref(checkpoint_ref), self.base_oid)
+
     def test_cleanup_reads_branch_listing_once_and_logs_once(self):
         self.add_claim(ResourceKind.PR, 91, state="CLOSED")
         list_refs = getattr(self.store, "list_checkpoint_refs", None)
