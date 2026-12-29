@@ -6856,14 +6856,27 @@ def _runs_once(path):
 
 
 def _batch_unfinished_runs(b):
-    """The Actions runs of exactly this batch commit that still wait or run. [] when GitHub does not answer."""
+    """Read the Actions runs of this batch commit, using known results if a later page is unreadable."""
+    found = []
+    page = 1
     try:
-        found = _runs_once(f"?head_sha={b['commit']}&per_page=100")["workflow_runs"]
+        while True:
+            result = _runs_once(f"?head_sha={b['commit']}&per_page=100&page={page}")
+            rows = result["workflow_runs"]
+            found.extend(rows)
+            if len(found) >= result["total_count"]:
+                break
+            if not rows:
+                raise RuntimeError("GitHub returned an incomplete workflow run list")
+            page += 1
+    except (Exception, github.Limited) as exc:  # noqa: BLE001 -- the clean-up never stops a close
+        log(f"batch #{b['pr']}: workflow runs are unreadable after page {page}; cancelling known runs only: {str(exc)[:160]}")
+    try:
         ours = {b["branch"], f"refs/pull/{b['pr']}/head"}  # the second name: GitHub's own code scan
         return [r["id"] for r in found
                 if r["head_sha"] == b["commit"] and r["head_branch"] in ours and r["status"] != "completed"]
-    except (Exception, github.Limited) as exc:  # noqa: BLE001 -- the clean-up never stops a close
-        log(f"batch #{b['pr']}: its workflow runs are unreadable, none is cancelled: {str(exc)[:160]}")
+    except Exception as exc:  # noqa: BLE001 -- malformed run details must not stop a close
+        log(f"batch #{b['pr']}: workflow run details are unreadable: {str(exc)[:160]}")
         return []
 
 
@@ -6871,10 +6884,16 @@ def _batch_cancel_runs(b, runs):
     """Take the runs of a closed batch out of the line, so the next batch does not wait behind them (#1021)."""
     for run in runs:
         try:
-            page = _runs_once(f"/{run}/jobs?per_page=100")
+            jobs, total_count, page_number = [], None, 1
+            while total_count is None or len(jobs) < total_count:
+                page = _runs_once(f"/{run}/jobs?per_page=100&page={page_number}")
+                jobs.extend(page["jobs"])
+                total_count = page["total_count"]
+                if len(jobs) < total_count and not page["jobs"]:
+                    raise RuntimeError("GitHub returned an incomplete workflow job list")
+                page_number += 1
             # A cancelled job can leave files behind on a computer of our own and turn the next test red (#960).
-            if page["total_count"] > len(page["jobs"]) or any(
-                    j["status"] == "in_progress" and "self-hosted" in (j.get("labels") or []) for j in page["jobs"]):
+            if any(j["status"] == "in_progress" and "self-hosted" in (j.get("labels") or []) for j in jobs):
                 log(f"batch #{b['pr']}: run {run} goes on, a self-hosted computer may be working on it")
                 continue
             sh("gh", "run", "cancel", str(run), "-R", REPO)
