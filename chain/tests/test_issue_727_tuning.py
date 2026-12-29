@@ -492,6 +492,10 @@ def scan(source, *, include_context=False, scan_embedded=True):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names = tuple(name for target in targets for name in target_names(target))
+            names += tuple(
+                target.value.id for target in targets
+                if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+            )
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             names = (node.target.id,)
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -504,6 +508,36 @@ def scan(source, *, include_context=False, scan_embedded=True):
         events.sort(key=lambda event: (event.lineno, event.col_offset))
 
     command_state_cache = {}
+
+    def conditional_command_event(event, scope):
+        current = event
+        while current is not None and current is not scope:
+            if isinstance(current, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.Match)):
+                return True
+            current = parents.get(current)
+        return False
+
+    def merge_command_values(old, new):
+        if isinstance(old, list) and isinstance(new, (list, tuple)):
+            return old + list(new)
+        if isinstance(old, tuple) and isinstance(new, (list, tuple)):
+            return old + tuple(new)
+        if isinstance(old, str) and isinstance(new, str):
+            return f"{old} {new}"
+        if old is unknown_command_value:
+            return new
+        if new is unknown_command_value:
+            return old
+        return unknown_command_value
+
+    def static_slice(node, values):
+        if not isinstance(node, ast.Slice):
+            return static_command_value(node, values)
+        parts = [static_command_value(part, values) if part is not None else None
+                 for part in (node.lower, node.upper, node.step)]
+        if any(part is not None and type(part) is not int for part in parts):
+            return unknown_command_value
+        return slice(*parts)
 
     def static_command_value(node, values):
         if isinstance(node, ast.Constant) and type(node.value) in (str, int, float):
@@ -526,6 +560,15 @@ def scan(source, *, include_context=False, scan_embedded=True):
             if type(left) is type(right) and type(left) in (str, list, tuple):
                 return left + right
             return unknown_command_value
+        if isinstance(node, ast.IfExp):
+            return merge_command_values(
+                static_command_value(node.body, values), static_command_value(node.orelse, values),
+            )
+        if isinstance(node, ast.BoolOp):
+            result = unknown_command_value
+            for value_node in node.values:
+                result = merge_command_values(result, static_command_value(value_node, values))
+            return result
         if isinstance(node, ast.JoinedStr):
             parts = []
             for item in node.values:
@@ -541,6 +584,18 @@ def scan(source, *, include_context=False, scan_embedded=True):
             return "".join(parts)
         if isinstance(node, ast.Call) and not node.keywords:
             fn = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "copy" and not node.args:
+                value = static_command_value(node.func.value, values)
+                if isinstance(value, list):
+                    return value.copy()
+                if isinstance(value, tuple):
+                    return value
+                return unknown_command_value
+            if isinstance(node.func, ast.Name) and node.func.id in {"list", "tuple"} and len(node.args) == 1:
+                value = static_command_value(node.args[0], values)
+                if isinstance(value, (list, tuple)):
+                    return list(value) if node.func.id == "list" else tuple(value)
+                return unknown_command_value
             if fn in {"str", "int", "float"} and len(node.args) == 1:
                 value = static_command_value(node.args[0], values)
                 if value is unknown_command_value:
@@ -570,7 +625,25 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 value = static_command_value(event.value, values) if event.value is not None else unknown_command_value
                 for target in targets:
                     if isinstance(target, ast.Name):
-                        values[target.id] = value
+                        old = values.get(target.id, unknown_command_value)
+                        values[target.id] = (merge_command_values(old, value)
+                                             if conditional_command_event(event, scope) else value)
+                    elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+                        name = target.value.id
+                        old = values.get(name, unknown_command_value)
+                        index = static_slice(target.slice, values)
+                        if isinstance(old, list) and index is not unknown_command_value:
+                            try:
+                                if isinstance(index, slice) and isinstance(value, (list, tuple)):
+                                    old[index] = list(value)
+                                elif type(index) is int:
+                                    old[index] = value
+                                else:
+                                    values[name] = unknown_command_value
+                            except (IndexError, TypeError, ValueError):
+                                values[name] = unknown_command_value
+                        else:
+                            values[name] = unknown_command_value
             elif isinstance(event, ast.AugAssign) and isinstance(event.target, ast.Name):
                 name = event.target.id
                 old, new = values.get(name, unknown_command_value), static_command_value(event.value, values)
