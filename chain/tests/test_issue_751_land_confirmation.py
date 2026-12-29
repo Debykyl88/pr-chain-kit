@@ -99,6 +99,28 @@ class LandConfirmationTests(unittest.TestCase):
         self.assertEqual(result, "MERGED")
         self.assertEqual(sum("fetch" in call for call in calls), 2)
 
+    def test_ancestry_timeout_is_retried_until_the_merge_is_visible(self):
+        result, calls = self.land([
+            helper_result(),
+            proc(),
+            RuntimeError("git merge-base timed out after 300 seconds"),
+            proc(),
+            proc(),
+            proc(stdout=f"{HEAD}\n"),
+            proc(stdout="refs/heads/feature\n"),
+        ])
+        self.assertEqual(result, "MERGED")
+        self.assertEqual(sum("fetch" in call for call in calls), 2)
+
+    def test_persistent_fetch_timeout_returns_scrubbed_command_error(self):
+        error = f"git -C {pc.CHECKOUT} fetch -q origin main: timed out after 300 seconds"
+        result, calls = self.land([helper_result(), RuntimeError(error)], wait=0)
+        self.assertTrue(result.startswith("LAND-FAILED:"), result)
+        self.assertIn("git fetch origin", result)
+        self.assertIn("timed out after 300 seconds", result)
+        self.assertNotIn(str(pc.CHECKOUT), result)
+        self.assertEqual(sum("fetch" in call for call in calls), 1)
+
     def test_a_late_base_update_is_seen_on_the_second_look(self):
         result, calls = self.land([
             helper_result(), proc(), proc(returncode=1),
