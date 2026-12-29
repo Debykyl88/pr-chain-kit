@@ -221,7 +221,19 @@ class SharedRerunEffectTests(unittest.TestCase):
             )
         pending = self.hosts[1].read(self.snapshot.record.resource)
         self.assertEqual(pending.record.pending_effect["kind"], "github-command")
-        with mock.patch("github.run", return_value=self.api_row(completed_run(attempt=2, conclusion="success"))):
+        def read(argv, **_kwargs):
+            route = argv[1]
+            if route.endswith("/attempts/1"):
+                row = completed_run()
+                row["run_started_at"] = "2020-01-01T00:00:00Z"
+            elif route.endswith("/attempts/2"):
+                row = completed_run(attempt=2, conclusion="success")
+                row["run_started_at"] = "2099-01-01T00:00:00Z"
+            else:
+                row = completed_run(attempt=2, conclusion="success")
+            return self.api_row(row)
+
+        with mock.patch("github.run", side_effect=read):
             self.assertTrue(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
         self.assertIsNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
 
