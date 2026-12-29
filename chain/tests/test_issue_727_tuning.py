@@ -1710,6 +1710,15 @@ class EveryNumberIsASetting(unittest.TestCase):
         for name, value in DEFAULTS.items():
             self.assertIs(type(config.TUNING[name][0]), type(value), name)
 
+    def test_every_default_is_documented_in_the_template_and_operator_guide(self):
+        template = (ROOT / "pr-chain.toml").read_text(encoding="utf-8")
+        operator_guide = (ROOT / "docs" / "OPERATOR.md").read_text(encoding="utf-8")
+        for name, (default, *_rest) in config.TUNING.items():
+            value = re.escape(str(default))
+            with self.subTest(setting=name):
+                self.assertRegex(template, rf"(?m)^#\s*{re.escape(name)}\s*=\s*{value}\s+#")
+                self.assertRegex(operator_guide, rf"(?m)^\|\s*`{re.escape(name)}`\s*\|\s*{value}\s*\|")
+
     def test_every_setting_is_read_by_the_code(self):
         text = "".join(path.read_text(encoding="utf-8") for pattern in SCANNED for path in ROOT.glob(pattern)
                       if path.is_file())

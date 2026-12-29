@@ -153,6 +153,24 @@ class SourceGuard(unittest.TestCase):
                   count_patch, self.assertRaises(AssertionError)):
                 tuning.EveryNumberIsASetting().test_source_holds_no_hidden_number()
 
+    def test_a_fixed_literal_cannot_move_within_the_same_scope(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "chain" / "container_egress.py"
+            path.parent.mkdir()
+            original = "def known_safe_stop():\n    client.call(timeout=2)\n"
+            context = scan(original, include_context=True)[0][2]
+            path.write_text(
+                "def known_safe_stop():\n    pass\n    client.call(timeout=2)\n",
+                encoding="utf-8",
+            )
+            fixed_sites = {("chain/container_egress.py", "timeout=2"): {context: 1}}
+            with (patch.object(tuning, "ROOT", root), patch.object(tuning, "SCANNED", ("chain/*.py",)),
+                  patch.object(tuning, "FIXED", {("chain/container_egress.py", "timeout=2"): "known stop"}),
+                  patch.object(tuning, "FIXED_CONTEXTS", fixed_sites, create=True),
+                  self.assertRaises(AssertionError)):
+                tuning.EveryNumberIsASetting().test_source_holds_no_hidden_number()
+
     def test_local_timeout_parameter_positional_literal_is_reported(self):
         source = "def fetch(timeout):\n    return timeout\nfetch(30)\n"
         self.assertIn((3, "timeout=30"), scan(source))
@@ -292,6 +310,14 @@ class SourceGuard(unittest.TestCase):
             'launch(["timeout", "30", "true"])\n'
         )
         self.assertIn((3, "timeout=30"), scan(source))
+
+    def test_executable_timeout_is_resolved_through_wrapper_arguments(self):
+        source = (
+            "def launch(seconds):\n"
+            '    subprocess.run(["timeout", str(seconds), "true"])\n'
+            "launch(30)\n"
+        )
+        self.assertIn((2, "timeout=30"), scan(source))
 
     def test_executable_timeouts_in_mutated_argv_are_reported(self):
         cases = (
