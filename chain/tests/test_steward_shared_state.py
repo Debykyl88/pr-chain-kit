@@ -194,6 +194,96 @@ class SharedStateTest(unittest.TestCase):
         self.assertEqual(len(results), 2)
         self.assertEqual([write[0] for write in writes].count("comment"), 1)
 
+    def test_live_steward_claim_is_kept_while_view_is_blocked(self):
+        config.SHARED_CONFIG = {
+            "shared": {
+                "remote": "origin",
+                "heartbeat_interval_seconds": 0.1,
+                "missed_heartbeat_count": 1,
+            }
+        }
+        row = {
+            "number": 5,
+            "state": "OPEN",
+            "title": "fix: keep an active claim",
+            "labels": [],
+            "comments": [],
+            "author": {"login": "chain-bot"},
+        }
+        view_entered = threading.Event()
+        allow_view = threading.Event()
+        writes = []
+        errors = []
+        lock = threading.Lock()
+
+        class DelayedGitHub:
+            def __init__(self, pause_view=False):
+                self.pause_view = pause_view
+
+            def run(self, args, **_kwargs):
+                if args[:2] == ["label", "list"]:
+                    value = [{"name": name} for name in ("bug", "enhancement", "documentation")]
+                elif args[:2] == ["issue", "list"]:
+                    value = [{**row, "labels": [dict(label) for label in row["labels"]]}]
+                elif args[:2] == ["pr", "list"]:
+                    value = []
+                elif args[:2] == ["issue", "view"]:
+                    value = {
+                        **row,
+                        "labels": [dict(label) for label in row["labels"]],
+                        "comments": [dict(comment) for comment in row["comments"]],
+                    }
+                    if self.pause_view:
+                        view_entered.set()
+                        if not allow_view.wait(timeout=5):
+                            raise AssertionError("the first pass was not released")
+                elif args[:2] == ["issue", "comment"]:
+                    body = args[args.index("--body") + 1]
+                    with lock:
+                        writes.append(("comment", body))
+                        row["comments"].append({"author": {"login": "chain-bot"}, "body": body})
+                    value = None
+                elif args[:2] == ["issue", "edit"]:
+                    label = args[args.index("--add-label") + 1]
+                    with lock:
+                        writes.append(("label", label))
+                    value = None
+                else:
+                    raise AssertionError(args)
+                return subprocess.CompletedProcess(["gh"], 0, json.dumps(value), "")
+
+        results = []
+
+        def first_pass():
+            try:
+                results.append(
+                    steward.run(
+                        self._cfg(self.clones[0]),
+                        self.root / "work-live-a",
+                        runner=DelayedGitHub(pause_view=True).run,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - assert worker errors after joining
+                errors.append(exc)
+
+        worker = threading.Thread(target=first_pass)
+        worker.start()
+        self.assertTrue(view_entered.wait(timeout=5), "first pass did not reach its fresh view")
+
+        other_cfg = self._cfg(self.clones[1])
+        other_work = self.root / "work-live-b"
+        first_retry = steward.run(other_cfg, other_work, runner=DelayedGitHub().run)
+        time.sleep(0.15)
+        second_retry = steward.run(other_cfg, other_work, runner=DelayedGitHub().run)
+        allow_view.set()
+        worker.join(timeout=5)
+
+        self.assertFalse(worker.is_alive(), "first pass did not finish")
+        self.assertEqual([write[0] for write in writes].count("comment"), 1)
+        self.assertEqual(first_retry["items"][0]["status"], "skip_shared_claim")
+        self.assertEqual(second_retry["items"][0]["status"], "skip_shared_claim")
+        self.assertEqual(errors, [])
+
     def test_later_pass_recovers_an_interrupted_steward_claim(self):
         config.SHARED_CONFIG = {
             "shared": {
