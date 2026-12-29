@@ -8439,16 +8439,23 @@ def approval_withdrawn(info, st=None):
     label gone from a PR that passed the human gate (STATE gate_at), changes requested, an approval dismissed (review
     required again), or a later comment on such a PR that asks for changes. An empty reviewDecision (no review required) withdraws nothing."""
     if info.get("isDraft"):
-        return "draft"
-    if held_label(info):
-        return held_label(info)
-    if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
-        return f"the {HUMAN_LABEL} label is missing"
-    if (st or {}).get("gate_at") and comment_after_approval(info["number"], st)[0] == "feedback":
-        return "a comment after the approval asks for changes"
-    if why := {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or ""):
-        return why
-    return None
+        withdrawn = "draft"
+    elif hold := held_label(info):
+        withdrawn = hold
+    elif (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
+        withdrawn = f"the {HUMAN_LABEL} label is missing"
+    else:
+        withdrawn = {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(
+            info.get("reviewDecision") or ""
+        )
+    if (st or {}).get("gate_at"):
+        try:
+            if comment_after_approval(info["number"], st)[0] == "feedback":
+                return "a comment after the approval asks for changes"
+        except Exception:  # noqa: BLE001 -- another withdrawal already keeps this PR out of the landing
+            if withdrawn is None:
+                raise
+    return withdrawn
 
 
 def _batch_step_body(a, run_chains=True):
