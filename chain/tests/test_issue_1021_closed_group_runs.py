@@ -1,4 +1,5 @@
 """#1021: the tests of a closed merge group are cancelled, so the next group does not wait behind them."""
+import hashlib
 import importlib
 import json
 import os
@@ -164,11 +165,27 @@ class ClosedGroupRuns(unittest.TestCase):
         self.assertEqual(self.pending(), [None, None])
 
     def test_a_cancel_that_a_dead_lap_left_open_is_settled_by_the_next_one(self):
+        self.runs[1]["status"] = "completed"
         argv = ["gh", "run", "cancel", "12", "-R", pc.REPO]
         details = shared_publisher._state_details(argv, pc.CFG.slug)
         self.assertIsNotNone(details, "a cancel has a state of its own")
         pc.SHARED_BATCH_PUBLISHER.authority.begin_effect(None, "cancel-12", "github-state", details)
         self.assertTrue(reconcile_pending_publication(self.authority, self.authority.read(self.member(3)), CONFIG))
+        self.assertEqual(self.pending(), [None, None])
+
+    def test_a_dead_lap_cancel_of_a_queued_run_is_retried(self):
+        argv = ["gh", "run", "cancel", "11", "-R", pc.REPO]
+        details = shared_publisher._state_details(argv, pc.CFG.slug)
+        self.assertIsNotNone(details, "a cancel has a state of its own")
+        material = pc.current_shared_operation_scope() + "\0" + json.dumps(list(map(str, argv)))
+        operation_id = "batch:" + hashlib.sha256(material.encode()).hexdigest()
+        pc.SHARED_BATCH_PUBLISHER.authority.begin_effect(None, operation_id, "github-state", details)
+
+        self.assertTrue(reconcile_pending_publication(self.authority, self.authority.read(self.member(3)), CONFIG))
+        with patch.object(github, "guard_for"):
+            pc.sh(*argv)
+
+        self.assertEqual(self.cancelled, [11])
         self.assertEqual(self.pending(), [None, None])
 
     def test_a_run_with_a_job_on_a_computer_of_our_own_is_left_alone(self):
