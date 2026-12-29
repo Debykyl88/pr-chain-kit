@@ -1708,6 +1708,7 @@ ILIST_FIELDS = "number,title,author,labels,state,stateReason,assignees,updatedAt
 IVIEW_FIELDS = ILIST_FIELDS + ",body,comments,milestone,url"
 gh_cache = {}
 gh_errors = set()
+gh_failed_at = {}
 # gh paginates until the list ends; this limit exceeds GitHub repository item counts.
 ALL_ITEMS = str(2**31 - 1)
 LIST_FIELDS = "number,title,author,headRefName,isDraft,state,mergeStateStatus,reviewDecision,labels,updatedAt,additions,deletions,changedFiles,statusCheckRollup,mergedAt,closedAt"
@@ -1758,7 +1759,7 @@ def gh_fetch(key, args):
         data = json.loads(github.run(args, cwd=str(CHECKOUT), timeout=300 if list_read else 60, check=True).stdout or "null")
     gh_cache[key] = (time.time(), data)
     gh_errors.discard(key)
-    gh_errors.discard(key)
+    gh_failed_at.pop(key, None)
     gh_save()
     return data
 
@@ -1782,6 +1783,7 @@ def gh_refresh(key, args):
         gh_fetch(key, args)
     except (Exception, github.Limited):  # a limit or a failure ends this refresh; the last good answer stays
         gh_errors.add(key)
+        gh_failed_at[key] = time.time()
     finally:
         gh_busy.discard(key)
 
@@ -1794,8 +1796,10 @@ def gh_json(key, ttl, args, fresh=False):
     so only the first read of a key (or fresh=True) waits on GitHub. On a gh failure or a rate limit (github.Limited)
     the last good answer is reused."""
     hit = gh_cache.get(key)
-    if hit and not fresh and time.time() - hit[0] < STALE_MAX:
-        if time.time() - hit[0] >= ttl and key not in gh_busy:
+    now = time.time()
+    if hit and not fresh and now - hit[0] < STALE_MAX:
+        if now - hit[0] >= ttl and key not in gh_busy and now - gh_failed_at.get(key, 0) >= ttl:
+            gh_errors.discard(key)
             gh_busy.add(key)
             threading.Thread(target=gh_refresh, args=(key, args), daemon=True).start()
         return hit[1]
@@ -1803,6 +1807,7 @@ def gh_json(key, ttl, args, fresh=False):
         return gh_fetch(key, args)
     except (Exception, github.Limited):  # a limit or a failure: the last good answer stays, flagged as stale
         gh_errors.add(key)
+        gh_failed_at[key] = time.time()
         if hit:
             return hit[1]
         raise
@@ -2009,7 +2014,8 @@ def pr_list(which, fresh=False):
                         chain=st.get("status", ""), chain_why=st.get("why", ""), chain_head=st.get("head", ""), head=r.get("headRefOid", ""), batch=st.get("batch"), ui=pick.get(n, {}).get("ui"), owner=pick.get(n, {}).get("owner", ""), tok=ptok.get(n, 0),
                         usd=pusd.get(n, 0), lock=lock_info(n), control=control_view(n)))
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, prs=out, age=int(time.time() - gh_cache["list:" + which][0]),
+    key = "list:" + which
+    return dict(state=which, prs=out, age=int(time.time() - gh_cache[key][0]), refreshing=key in gh_busy,
                 warning="GitHub refresh failed; showing cached pull requests" if "list:" + which in gh_errors else "")
 
 
@@ -2399,7 +2405,11 @@ def issue_list(which, fresh=False):
         for row in out:
             row["budget_estimate"] = budget_estimate(row["n"])
     out.sort(key=lambda x: x["at"], reverse=True)
-    return dict(state=which, issues=out, age=int(time.time() - gh_cache["ilist:" + which][0]),
+    key = "ilist:" + which
+    source_keys = [key, "issue-pr-references"]
+    source_times = [gh_cache[source][0] for source in source_keys if source in gh_cache]
+    return dict(state=which, issues=out, age=int(time.time() - min(source_times)),
+                refreshing=any(source in gh_busy for source in source_keys),
                 warning="GitHub refresh failed; issue data may be incomplete"
                 if "ilist:" + which in gh_errors or "issue-pr-references" in gh_errors else "")
 
