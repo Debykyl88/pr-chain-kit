@@ -1065,6 +1065,31 @@ def test_dependency_classifier_does_not_count_duplicate_package_rows_twice() -> 
     assert result.bump == "unknown" and result.needs_human, result
 
 
+def test_dependency_classifier_ignores_multiline_inline_code_table() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "Bump redis from 8.2.0 to 8.2.1",
+            "body": (
+                "Example format:\n`\n"
+                "| Package | From | To |\n"
+                "| --- | --- | --- |\n"
+                "| example | 1.0.0 | 9.0.0 |\n`"
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "patch" and not result.needs_human, result
+    assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
