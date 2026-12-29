@@ -81,6 +81,18 @@ class WorkerRefusalGuidanceTest(unittest.TestCase):
             pc._shared_agent_failure("fix", "fixture", 798, outdir, None, message)
         self.assertFalse((self.work / "prs" / "798" / "STATE.json").exists())
 
+    def test_newline_in_refusal_path_is_saved_and_escaped_in_next_brief(self):
+        path = "chain/tests/test_issue_796_\nfixture.py"
+        message = "isolated worker result was not accepted: worker committed secret-like content at " + path
+        outdir = self.work / "issues" / "799" / "attempt"
+        with patch.object(pc, "provider_for_model", return_value=("fixture", {})), patch.object(pc, "ledger"):
+            pc._shared_agent_failure("build", "fixture", "i799", outdir, None, message)
+        state_path = self.work / "issues" / "799" / "STATE.json"
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["worker_refusal"]["path"], path)
+        brief = self.render_saved_prompt("build.md", ISSUE=799)
+        self.assertIn(r"test_issue_796_\nfixture.py", brief)
+
     def test_runtime_assembled_fixture_is_allowed_but_complete_literal_is_refused(self):
         assembled_source = 'key = "ghp_" + "aB3" * 12\n'
         shared_checkpoint._check_content("fixture.py", "100644", assembled_source.encode(), 1024)
