@@ -44,6 +44,7 @@ assert.equal(
   "long loading copy without an ellipsis must block capture",
 );
 assert.equal(isReady("Lade Daten…"), false, "an unrecognized language loading message must block capture");
+assert.equal(isReady("正在加载文件…"), false, "loading status without a listed language root must block capture");
 assert.equal(
   isReady("Loading your workspace while we check repository permissions, project settings, saved preferences, branch metadata, and current session state before opening the dashboard…"),
   false,
