@@ -292,7 +292,8 @@ def classify_dependency_pr(info: dict, cfg) -> DepInfo:
     title = str(info.get("title") or "")
     body = str(info.get("body") or "")
     packages = _extract_packages(title, body)
-    if _declares_more_updates(title, body, len(packages)):
+    package_count = len({name.casefold() for name, _, _ in packages})
+    if _declares_more_updates(title, body, package_count):
         bump = "unknown"
     elif packages:
         kinds = [_compare_versions(old, new) for _, old, new in packages]
