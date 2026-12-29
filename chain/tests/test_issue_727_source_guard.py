@@ -331,6 +331,17 @@ class SourceGuard(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, scan(source))
 
+    def test_executable_timeouts_in_conditional_argv_expressions_are_reported(self):
+        cases = (
+            ('command = ["timeout", "30", "true"] if condition else ["true"]\n'
+             'subprocess.run(command)\n', (2, "timeout=30")),
+            ('command = condition and ["timeout", "40", "true"]\n'
+             'subprocess.run(command)\n', (2, "timeout=40")),
+        )
+        for source, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, scan(source))
+
     def test_fixed_literal_allowance_does_not_move_to_an_unrelated_site(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
