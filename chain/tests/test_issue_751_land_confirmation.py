@@ -50,7 +50,7 @@ class Clock:
 
 
 class LandConfirmationTests(unittest.TestCase):
-    def land(self, responses, *, wait=1, github_state="OPEN"):
+    def land(self, responses, *, wait=1, github_state="OPEN", timeout_elapsed=0):
         calls = []
         clock = Clock()
 
@@ -59,6 +59,7 @@ class LandConfirmationTests(unittest.TestCase):
             self.assertTrue(responses, f"unexpected command: {args!r}")
             answer = responses.pop(0)
             if isinstance(answer, BaseException):
+                clock.now += timeout_elapsed
                 raise answer
             return answer
 
@@ -96,6 +97,18 @@ class LandConfirmationTests(unittest.TestCase):
             proc(stdout=f"{HEAD}\n"),
             proc(stdout="refs/heads/feature\n"),
         ])
+        self.assertEqual(result, "MERGED")
+        self.assertEqual(sum("fetch" in call for call in calls), 2)
+
+    def test_fetch_timeout_past_confirmation_window_gets_one_retry(self):
+        result, calls = self.land([
+            helper_result(),
+            RuntimeError("git fetch timed out after 300 seconds"),
+            proc(),
+            proc(),
+            proc(stdout=f"{HEAD}\n"),
+            proc(stdout="refs/heads/feature\n"),
+        ], wait=1, timeout_elapsed=2)
         self.assertEqual(result, "MERGED")
         self.assertEqual(sum("fetch" in call for call in calls), 2)
 
