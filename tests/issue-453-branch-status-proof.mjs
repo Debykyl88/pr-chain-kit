@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 const root = process.cwd();
 const screenshot = resolve(root, 'docs/images/issue-453-merged-pr-issue-open.png');
 const profile = resolve('/tmp', `prc453-chrome-${process.pid}`);
+const longBranch = `fix/issue-453-${'very-long-branch-name-'.repeat(3)}`;
 const issue = {
   n: 453,
   title: 'Leftover issue branch whose PR merged',
@@ -18,8 +19,9 @@ const issue = {
   at: '2026-12-16T00:00:00Z',
   created: '2026-12-15T00:00:00Z',
   closed: null,
-  prs: [{ n: 900, state: 'MERGED', branch: 'fix/issue-453-leftover' }],
-  branch_status: 'fix/issue-453-leftover: Merged PR #900 · Issue Open',
+  prs: [{ n: 900, state: 'MERGED', branch: longBranch }],
+  branch_status: `${longBranch}: Merged PR #900 · Issue Open`,
+  branch_status_row: `Merged PR #900 · Issue Open · ${longBranch}`,
   chain: '',
 };
 
@@ -70,8 +72,8 @@ try {
     child.on('exit', done);
   });
   assert.equal(code, 0, `Chromium exited with ${code}: ${errors}`);
-  const expected = 'fix/issue-453-leftover: Merged PR #900 · Issue Open';
-  assert.ok(dom.includes(expected), `the Issues board did not render the merged PR and open issue status; found title=${dom.includes(issue.title)}`);
+  const expected = `Merged PR #900 · Issue Open · ${longBranch}`;
+  assert.ok(dom.includes(expected), `the Issues board did not put merged PR and open issue status before the long branch name; found title=${dom.includes(issue.title)}`);
   console.log('Saved issue-453-merged-pr-issue-open.png');
 } finally {
   server.close();

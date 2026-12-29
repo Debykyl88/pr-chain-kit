@@ -23,7 +23,11 @@ with tempfile.TemporaryDirectory(prefix="issue453-board-") as tmp:
         "labels": [{"name": "bug"}],
         "assignees": [],
     }
-    summary = "fix/issue-453-leftover: Merged PR #900 · Issue Open"
+    long_branch = "fix/issue-453-" + "very-long-branch-name-" * 3
+    summary = (
+        f"{long_branch}: Merged PR #900 · Issue Open | "
+        "fix/issue-453-second: Open PR #901 · Issue Open"
+    )
     board.issue_rows = lambda _which: [issue]
     board.issue_pr_references = lambda _fresh=False: {}
     board.issue_branch_statuses = lambda rows: {rows[0]["number"]: summary}
@@ -33,4 +37,8 @@ with tempfile.TemporaryDirectory(prefix="issue453-board-") as tmp:
 
     assert result["issues"][0]["state"] == "OPEN", result
     assert result["issues"][0]["branch_status"] == summary, result
+    assert result["issues"][0]["branch_status_row"] == (
+        "Merged PR #900 · Issue Open | Open PR #901 · Issue Open · "
+        f"{long_branch} | fix/issue-453-second"
+    ), result
 print("issue branch board status: PASS")
