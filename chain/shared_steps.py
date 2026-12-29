@@ -1453,14 +1453,11 @@ def _stacked_state(ctx, pr, *, fresh=False):
     for row in owners:
         if row.get("state") == "OPEN":
             return f"stacked on {base}: waits for #{row.get('number')} to merge", None
-    for row in owners:
-        if row.get("state") != "MERGED" or row.get("baseRefName") != branch:
-            return f"stacked on {base}: #{row.get('number')} did not merge into {branch}; a person sets the base", None
-    for row in owners:
-        if row.get("state") == "MERGED" and row.get("baseRefName") == branch:
-            return None, row.get("number")
     if owners:
-        return f"stacked on {base}: #{owners[0].get('number')} did not merge into {branch}; a person sets the base", None
+        owner = max(owners, key=lambda row: row.get("number", 0))
+        if owner.get("state") == "MERGED" and owner.get("baseRefName") == branch:
+            return None, owner.get("number")
+        return f"stacked on {base}: #{owner.get('number')} did not merge into {branch}; a person sets the base", None
     return f"stacked on {base}: no pull request owns that branch; a person sets the base", None
 
 
