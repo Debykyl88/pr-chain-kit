@@ -139,9 +139,12 @@ def _item_labels(item):
     return names
 
 
-def _author(item):
-    author = item.get("author") or {}
-    return str(author.get("login", "")) if isinstance(author, dict) else ""
+def _author(item) -> str | None:
+    author = item.get("author") if isinstance(item, dict) else None
+    if not isinstance(author, dict):
+        return None
+    login = author.get("login")
+    return login if isinstance(login, str) and login else None
 
 
 def _steward_comment_marker(kind, number):
@@ -442,7 +445,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
             status = "skip_hold_label"
         elif labels & blocked_labels:
             status = "skip_blocked_label"
-        elif _author(listed).casefold() not in authors:
+        elif (author := _author(listed)) is None or author.casefold() not in authors:
             status = "skip_author"
         elif local_claim_reader is not None and local_claim_reader(kind, number):
             status = "skip_local_claim"
@@ -489,7 +492,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                             status = "skip_hold_label"
                         elif labels & blocked_labels:
                             status = "skip_blocked_label"
-                        elif _author(current).casefold() not in authors:
+                        elif (author := _author(current)) is None or author.casefold() not in authors:
                             status = "skip_author"
                         elif local_claim_reader is not None and local_claim_reader(kind, number):
                             status = "skip_local_claim"
