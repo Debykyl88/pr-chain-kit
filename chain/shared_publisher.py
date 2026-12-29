@@ -396,35 +396,32 @@ def _legacy_command_rerun(details, repository, started_at_utc_ms):
     current_attempt = row.get("run_attempt")
     if type(current_attempt) is not int or current_attempt < 1:
         return Unknown
-    if type(started_at_utc_ms) is not int or started_at_utc_ms < 1:
-        baseline_attempt = 1
-    else:
-        baseline_attempt = 1
+    baseline_attempt = 1
+    if current_attempt > 1:
+        if type(started_at_utc_ms) is not int or started_at_utc_ms < 1:
+            return Unknown
         missing_timestamp = False
-        timestamp_count = 0
-        if current_attempt > 1:
-            for attempt_number in range(1, current_attempt + 1):
-                attempt = json.loads(github.run(
-                    ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
-                ).stdout)
-                if not isinstance(attempt, dict):
-                    return Unknown
-                started_at = attempt.get("run_started_at") or attempt.get("created_at")
-                if not isinstance(started_at, str):
-                    missing_timestamp = True
-                    continue
-                timestamp_count += 1
-                try:
-                    attempt_started_at_utc_ms = int(
-                        datetime.fromisoformat(started_at).timestamp() * 1000
-                    )
-                except (OverflowError, ValueError):
-                    return Unknown
-                if attempt_started_at_utc_ms <= started_at_utc_ms:
-                    baseline_attempt = attempt_number
-                else:
-                    break
-        if missing_timestamp and timestamp_count:
+        for attempt_number in range(1, current_attempt + 1):
+            attempt = json.loads(github.run(
+                ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
+            ).stdout)
+            if not isinstance(attempt, dict):
+                return Unknown
+            started_at = attempt.get("run_started_at") or attempt.get("created_at")
+            if not isinstance(started_at, str):
+                missing_timestamp = True
+                continue
+            try:
+                attempt_started_at_utc_ms = int(
+                    datetime.fromisoformat(started_at).timestamp() * 1000
+                )
+            except (OverflowError, ValueError):
+                return Unknown
+            if attempt_started_at_utc_ms <= started_at_utc_ms:
+                baseline_attempt = attempt_number
+            else:
+                break
+        if missing_timestamp:
             return Unknown
     return _observe_run_rerun({
         "repository": row_repository,
