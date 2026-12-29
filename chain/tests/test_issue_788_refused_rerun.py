@@ -109,6 +109,25 @@ class RerunCallerTests(unittest.TestCase):
             result = self.real_sh(*argv)
         self.assertEqual(result.returncode, 1)
 
+    def test_missing_run_does_not_crash_ci_rerun(self):
+        self.pc.gh_json = lambda *_args, **_kwargs: (_ for _ in ()).throw(self.pc.github.NotFound("run missing", 404))
+        self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        self.assertFalse(self.pc.ci_rerun(788, HEAD, [BAD]))
+
+    def test_missing_run_does_not_crash_cancelled_rerun(self):
+        self.pc.gh_json = lambda *_args, **_kwargs: (_ for _ in ()).throw(self.pc.github.NotFound("run missing", 404))
+        self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        with mock.patch.object(self.pc.kit, "latest_checks", return_value={"ci/tests": CANCELLED}):
+            self.assertFalse(self.pc.rerun_cancelled(788, HEAD, [CANCELLED]))
+
+    def test_missing_run_does_not_crash_batch_retry(self):
+        self.pc.gh_json = lambda *_args, **_kwargs: (_ for _ in ()).throw(self.pc.github.NotFound("run missing", 404))
+        self.pc.sh = lambda *_args, **_kwargs: types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        self.pc.batch_rest_runner_failure = lambda batch, *_args: batch
+        diagnosis = {"run_id": RUN_ID, "run_attempt": 1, "run_status": "completed", "jobs": []}
+        batch = {"pr": 788, "heads": {"1": HEAD}}
+        self.assertEqual(self.pc.batch_retry_runner(batch, diagnosis, []), batch)
+
 
 class SharedRerunEffectTests(unittest.TestCase):
     def setUp(self):
@@ -142,6 +161,17 @@ class SharedRerunEffectTests(unittest.TestCase):
                 lambda: subprocess.CompletedProcess(self.argv, 1, "", "run already rerun"),
                 repo=self.slug, operation_id="issue-788-rerun",
             )
+
+    def test_missing_run_during_shared_preflight_returns_refusal(self):
+        missing = shared_publisher.github.NotFound("run missing", 404)
+        with mock.patch("github.run", side_effect=missing):
+            result = shared_publisher.publish_state_change(
+                Publisher(self.hosts[0], self.snapshot), self.argv,
+                lambda: self.fail("a missing run must not be dispatched"),
+                repo=self.slug, operation_id="issue-788-missing-rerun",
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(self.hosts[0].read(self.snapshot.record.resource).record.pending_effect)
 
     def test_higher_attempt_confirms_a_refused_rerun_without_pending_effect(self):
         result = self.publish_refusal([completed_run(), completed_run(attempt=2, conclusion="success")])
