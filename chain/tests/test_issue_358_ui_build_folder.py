@@ -459,6 +459,7 @@ class BlockedShot(unittest.TestCase):
                 patch.object(pc, "public_pr_body", return_value=""),
                 patch.object(pc, "pr_body_guidance", return_value=""),
                 patch.object(pc, "render", return_value="fixture"),
+                patch.object(pc, "one_minute_load_per_core", return_value=0.0),
                 patch.object(pc, "ui_focus", return_value="fixture"),
                 patch.object(pc, "term_shots", return_value="none"),
                 patch.object(pc, "term_cmd", return_value="fixture"),
