@@ -54,8 +54,33 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
         return None
 
     board.chain_state = wait_for_refresh
-    result = board.pr_list("open")
-    assert result["prs"][0]["title"] == "old pull request", result
-    assert result["age"] >= 60 and result["refreshing"] is True, result
+    pull_result = board.pr_list("open")
+
+    board.gh_cache["ilist:open"] = (
+        time.time() - 91,
+        [{"number": 737, "title": "old issue", "updatedAt": "2026-12-29T12:00:00Z"}],
+    )
+    board.issue_rows = lambda _which: [{"number": 737, "title": "new issue", "updatedAt": "2026-12-29T12:00:00Z"}]
+    board.issue_pr_references = lambda _fresh=False, with_meta=False: ({}, None, False) if with_meta else {}
+
+    def issue_view(row, _refs):
+        deadline = time.monotonic() + 2
+        while "ilist:open" in board.gh_busy and time.monotonic() < deadline:
+            time.sleep(0.001)
+        return {"n": row["number"], "title": row["title"], "at": row["updatedAt"], "prs": []}
+
+    board.issue_row = issue_view
+    issue_result = board.issue_list("open")
+    pulls_ok = (
+        pull_result["prs"][0]["title"] == "old pull request"
+        and pull_result["age"] >= 60
+        and pull_result["refreshing"] is True
+    )
+    issues_ok = (
+        issue_result["issues"][0]["title"] == "old issue"
+        and issue_result["age"] >= 90
+        and issue_result["refreshing"] is True
+    )
+    assert pulls_ok and issues_ok, {"pulls": pull_result, "issues": issue_result}
 
 print("issue 737 refresh snapshot: PASS")
