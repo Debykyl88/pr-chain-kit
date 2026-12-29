@@ -128,6 +128,8 @@ class CouldNotRun(unittest.TestCase):
         report = ("## Checks run\nAttempt: Pressed Save at 390px on the browser's Downloads page instead of the profile form; "
                   "no errors appeared.\n\nBLOCKED cannot reproduce")
         cases = [(report, issue_body),
+                 ("## Checks run\nAttempt: Pressed Save at 820px; no errors appeared.\n\nBLOCKED cannot reproduce",
+                  "## Steps to reproduce\n1. Press Save at 390px.\n"),
                  ("## Checks run\nAttempt: Opened the profile form; no failure appeared.\n\nBLOCKED cannot reproduce",
                   "## Steps to reproduce\n1. Open the profile form.\n2. Press Save at 390px.\n")]
         for report, issue_body in cases:
