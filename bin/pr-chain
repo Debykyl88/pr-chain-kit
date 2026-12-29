@@ -4707,23 +4707,40 @@ def report_section(text, name):
 
 def reproduction_failed(report):
     """True when an explicit attempt was listed and the issue steps did not reproduce (#791)."""
-    *lines, ending = report.splitlines()
-    return (
-        ending.strip().rstrip(".").casefold() == "blocked cannot reproduce"
-        and any(
-            line.strip().casefold().startswith("attempt:")
-            and line.partition(":")[2].strip()
-            and not re.search(r"\bcommits?\b", line, re.I)
-            and not re.search(
-                r"\b(?:(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
-                r"(?:run|try|attempt|start|launch|execute)|(?:did not|didn't|was not|wasn't|were not|weren't)\s+"
-                r"(?:run|try|attempt|start|launch|execute)|not\s+(?:run|tried|attempted)|unavailable)\b",
-                line,
-                re.I,
-            )
-            for line in report_section("\n".join(lines), "Checks run").splitlines()
+    lines = report.splitlines()
+    if not lines or lines[-1].strip().rstrip(".").casefold() != "blocked cannot reproduce":
+        return False
+    for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
+        attempt = line.partition(":")[2].strip()
+        if not line.strip().casefold().startswith("attempt:") or not attempt:
+            continue
+        if re.search(r"\bcommits?\b", line, re.I):
+            continue
+        if re.search(
+            r"\b(?:(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
+            r"(?:run|try|attempt|start|launch|execute)|(?:did not|didn't|was not|wasn't|were not|weren't)\s+"
+            r"(?:run|try|attempt|start|launch|execute)|not\s+(?:run|tried|attempted)|unavailable)\b",
+            line,
+            re.I,
+        ):
+            continue
+        has_reproduction_action = re.search(
+            r"\b(?:open(?:ed|ing)|click(?:ed|ing)|press(?:ed|ing)|typ(?:ed|ing)|enter(?:ed|ing)|"
+            r"submit(?:ted|ting)|ran|running|execut(?:ed|ing)|navigat(?:ed|ing)|load(?:ed|ing)|"
+            r"request(?:ed|ing)|sent|sending|select(?:ed|ing)|visit(?:ed|ing)|connect(?:ed|ing)|"
+            r"captur(?:ed|ing)|install(?:ed|ing))\b",
+            attempt,
+            re.I,
         )
-    )
+        has_observed_result = re.search(
+            r"(?:=>|:\s*\S|\b(?:saw|observed|got|result(?:ed)?|returned|displayed|showed|appeared|"
+            r"remained|failed|passed|no failure|no errors?|nothing happened|all tests? (?:passed|failed)|green)\b)",
+            attempt,
+            re.I,
+        )
+        if has_reproduction_action and has_observed_result:
+            return True
+    return False
 
 
 def close_unreproduced(n, report):

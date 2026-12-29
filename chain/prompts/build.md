@@ -24,9 +24,11 @@ merge gate rejects, which costs a whole fixer round before any review starts.
    If it does not reproduce, build nothing. Report commands and output, then end with:
    - `BLOCKED cannot reproduce` (exactly that) only after trying the issue's own steps on every named viewport and input. The
      issue closes with `## Checks run` and `## Not done` as the comment. Put each real attempt on a nonempty line starting
-     `Attempt:` under `## Checks run`, with its action and result. Commit names do not count.
+     `Attempt:` under `## Checks run`. Name the action that runs an issue step and report what happened; for example,
+     `Attempt: Opened the page at 390px and pressed Save: the text was saved.` Commit names do not count.
    - `BLOCKED cannot run here: <what is missing>` when a step needs a service you may not start, an unavailable system or
-     device, or an unmerged change. The issue stays open. Reading or searching is not an attempt.
+     device, or an unmerged change. The issue stays open. Runner or device availability checks and reading or searching code
+     are not reproduction attempts.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. Fix every sibling
    you can prove; list the ones you could not prove under `Not done` in the report.

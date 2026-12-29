@@ -769,7 +769,8 @@ When an issue build ends `BUILD-FAILED` or `BLOCKED`, the chain posts a comment 
 the branch if there is one, and how to retry. It posts once for each distinct state and reason. A dry run posts nothing.
 
 A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned, when `## Checks run` contains a nonempty
-line starting with `Attempt:` that describes an action and result. A line that names commits does not count as an attempt.
+line starting with `Attempt:` that names an action running an issue step and reports what happened. Runner or device
+availability checks, code reading, and lines that name commits do not count as attempts.
 The closing comment lists what the builder tried (its `Checks run`) and what it could not try (its `Not done`). Reopening the
 issue puts it back in the queue. A builder that could not run the steps ends `BLOCKED cannot run here: <what is missing>`, and
 the issue stays open.
