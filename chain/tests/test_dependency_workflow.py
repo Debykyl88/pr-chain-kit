@@ -1191,6 +1191,43 @@ def test_dependency_classifier_returns_for_max_length_unmatched_backticks() -> N
     assert finished, "classifier did not return within 2 seconds for 65,536 unmatched backticks"
 
 
+def _dependency_classifier_bump_worker(deps, info, cfg, output) -> None:
+    output.put(deps.classify_dependency_pr(info, cfg).bump)
+
+
+def test_dependency_classifier_returns_for_max_body_with_many_inline_spans() -> None:
+    deps = _load_dependencies()
+    update = "Updates p from 1.0.0 to 2.0.0. "
+    body = "`x` " * 8000 + update * 1000
+    body += "x" * (65536 - len(body))
+    assert len(body) == 65536
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "chore(deps): updates",
+        "body": body,
+        "files": [],
+    }
+    context = multiprocessing.get_context("fork")
+    output = context.Queue()
+    worker = context.Process(
+        target=_dependency_classifier_bump_worker,
+        args=(deps, info, cfg, output),
+    )
+    worker.start()
+    worker.join(2.0)
+    finished = not worker.is_alive()
+    if not finished:
+        worker.terminate()
+        worker.join()
+    assert finished, "classifier did not return within 2 seconds for 65,536 spans and updates"
+    assert output.get(timeout=0.2) == "major"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
