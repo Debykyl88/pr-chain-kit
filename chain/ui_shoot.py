@@ -29,6 +29,8 @@ LOADING_GONE = r"""() => {
         return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
             rect.left < innerWidth && rect.top < innerHeight;
     };
+    // Ellipsis is a language-neutral pending-status cue; these phrases are known static copy.
+    const safeEllipsisCopy = new Set(["choose a folder, then wait…", "more options…"]);
     const text = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (text.nextNode()) {
         const message = (text.currentNode.nodeValue || "").trim();
@@ -37,13 +39,17 @@ LOADING_GONE = r"""() => {
         const statusWords = "[\\p{L}\\p{N}_-]+(?:\\s+[\\p{L}\\p{N}_-]+){0,2}";
         const progress = "\\(?\\d{1,3}(?:\\.\\d+)?%?\\)?";
         const completionStatus = new RegExp(`^${loadingWords}\\s+(?:complete|completed|done|finished|ready|successful)(?:[.!?…]|\\.{3})?(?:\\s+${progress})?$`, "iu").test(message);
+        const ellipsisMessage = message.replace(/\.{3}/gu, "…");
+        const isSafeEllipsisCopy = safeEllipsisCopy.has(ellipsisMessage.toLowerCase());
+        const genericEllipsisStatus = /…(?:\s+\(?\d{1,3}(?:\.\d+)?%?\)?)?$/u.test(ellipsisMessage) &&
+            !completionStatus && !isSafeEllipsisCopy;
         const loadingWithEllipsis = new RegExp(`^${loadingWords}(?:\\s+${statusWords})?(?:…|\\.{3})(?:\\s+${progress})?$`, "iu").test(message);
         const loadingWithProgress = new RegExp(`^${loadingWords}(?:\\s+${statusWords})?\\s+${progress}$`, "iu").test(message);
         const shortLoadingStatus = new RegExp(`^${loadingWords}[.!?]?$`, "iu").test(message) ||
             (!completionStatus && (loadingWithEllipsis || loadingWithProgress));
         const explicitLoadingStatus = loadingRoot.test(message) &&
             /(?:please\s+wait|while\s+we\s+(?:check|load)|this\s+(?:may|can)\s+take)\b/i.test(message);
-        const loadingMessage = shortLoadingStatus || explicitLoadingStatus;
+        const loadingMessage = shortLoadingStatus || explicitLoadingStatus || genericEllipsisStatus;
         if (loadingMessage && visible(text.currentNode.parentElement)) return false;
     }
     const selectors = '[aria-busy="true"],[role="progressbar"],[aria-label*="loading" i],' +
