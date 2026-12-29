@@ -202,6 +202,31 @@ class P3FollowupPublication(unittest.TestCase):
 
         self.assertEqual(len(self.issues), 1)
 
+    def test_saved_attempt_clears_pending_effect_after_restart(self):
+        self.lose_issue_answer = True
+        original_drop = self.authority.drop_effect
+
+        def stop_after_attempt(_snapshot, _operation_id):
+            raise OSError("simulated stop after saving the attempt")
+
+        with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+            with patch.object(self.authority, "drop_effect", side_effect=stop_after_attempt):
+                with self.assertRaises(OSError):
+                    self.run_followup()
+
+        state_path = pc.state_path(1023)
+        self.assertTrue(state_path.exists(), "attempt state must be saved before clearing the pending effect")
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertTrue(state.get("followup_attempted"))
+        self.assertIsNotNone(self.authority.read(self.resource).record.pending_effect)
+
+        with patch.object(self.authority, "drop_effect", side_effect=original_drop):
+            with patch.object(pc, "current_shared_operation_scope", return_value="restarted-run"):
+                self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
     def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
         original, lost = self.github_run, [True]
 
