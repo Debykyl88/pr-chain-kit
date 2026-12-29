@@ -83,4 +83,35 @@ with tempfile.TemporaryDirectory(prefix="board737-snapshot-") as tmp:
     )
     assert pulls_ok and issues_ok, {"pulls": pull_result, "issues": issue_result}
 
+    board.gh_cache["list:open"] = (time.time() - 61, [pull("old pull request after failed refresh")])
+
+    def fail_pr_refresh(_which):
+        time.sleep(0.1)
+        raise RuntimeError("GitHub refused the read")
+
+    board.pr_rows = fail_pr_refresh
+    failed_pull_result = board.pr_list("open")
+    assert (
+        failed_pull_result["refreshing"] is False
+        and failed_pull_result["warning"]
+        and failed_pull_result["prs"][0]["title"] == "old pull request after failed refresh"
+    ), failed_pull_result
+
+    board.gh_cache["ilist:open"] = (
+        time.time() - 91,
+        [{"number": 737, "title": "old issue after failed refresh", "updatedAt": "2026-12-29T12:00:00Z"}],
+    )
+
+    def fail_issue_refresh(_which):
+        time.sleep(0.1)
+        raise RuntimeError("GitHub refused the read")
+
+    board.issue_rows = fail_issue_refresh
+    failed_issue_result = board.issue_list("open")
+    assert (
+        failed_issue_result["refreshing"] is False
+        and failed_issue_result["warning"]
+        and failed_issue_result["issues"][0]["title"] == "old issue after failed refresh"
+    ), failed_issue_result
+
 print("issue 737 refresh snapshot: PASS")
