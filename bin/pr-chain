@@ -50,6 +50,7 @@ import argparse
 import calendar
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
 import errno
 import fcntl
 import hashlib
@@ -865,7 +866,7 @@ def gh_cached(key, ttl, *args):
 
 
 def ledger(**kw):
-    kw["ts"] = now()
+    kw["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z") if kw.get("stage") == "agent" else now()
     with open(LEDGER, "a") as fh:
         fh.write(json.dumps(kw) + "\n")
 
@@ -889,6 +890,38 @@ def agent_run_count(pr):
         if row.get("stage") == "agent" and str(row.get("pr")) == str(pr):
             count += 1
     return count
+
+
+def last_agent_runs():
+    """Map each PR to its latest agent row's UTC time and ledger index; missing offsets have no UTC time."""
+    try:
+        lines = LEDGER.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    last = {}
+    for index, line in enumerate(lines):
+        if '"agent"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (
+            not isinstance(row, dict)
+            or row.get("stage") != "agent"
+            or type(row.get("pr")) is not int
+            or not isinstance(row.get("ts"), str)
+        ):
+            continue
+        at = None
+        try:
+            parsed = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S%z")
+            if parsed.utcoffset() is not None:
+                at = parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+        last[row["pr"]] = (at, index)
+    return last
 
 
 def last_end(pr):
