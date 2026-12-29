@@ -88,10 +88,20 @@ def _clean_version(raw: str) -> str:
 
 
 def _inline_code_spans(text: str) -> tuple[tuple[int, int], ...]:
-    runs = tuple(
-        (match.start(), match.end(), match.end() - match.start())
-        for match in re.finditer(r"`+", text)
-    )
+    runs_list: list[tuple[int, int, int, bool]] = []
+    for match in re.finditer(r"`+", text):
+        slash_start = match.start()
+        while slash_start and text[slash_start - 1] == "\\":
+            slash_start -= 1
+        runs_list.append(
+            (
+                match.start(),
+                match.end(),
+                match.end() - match.start(),
+                (match.start() - slash_start) % 2 == 1,
+            )
+        )
+    runs = tuple(runs_list)
     next_runs: list[int | None] = [None] * len(runs)
     nearest_by_length: dict[int, int] = {}
     for index in range(len(runs) - 1, -1, -1):
@@ -101,6 +111,9 @@ def _inline_code_spans(text: str) -> tuple[tuple[int, int], ...]:
     spans: list[tuple[int, int]] = []
     index = 0
     while index < len(runs):
+        if runs[index][3]:
+            index += 1
+            continue
         closing = next_runs[index]
         if closing is None:
             index += 1
