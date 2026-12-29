@@ -282,7 +282,11 @@ def round_setup(ctx, args):
     hist = ctx.pc.finding_history(ctx.pr) if ctx.rested >= 2 else []
     if hist:  # whack-a-mole guard: every review in this run sees every earlier finding as one class
         ctx.class_note = (f"This PR has come back {ctx.rested} times; each fix closed one case and the next review found another. "
-                          "Earlier findings:\n" + "\n".join(hist) + "\nTreat them as ONE class of defect. FAIL unless the design closes "
+                          "Earlier findings:\n" + "\n".join(hist) + "\n"
+                          "The issue text in `issues.md` decides. A finding that asks for something the issue text does not ask for, "
+                          "or contradicts it, is void: name it in the verdict under `Earlier findings:` as `void: <line of issues.md>` "
+                          "and do not fail for it. If a fixer receives such a finding, answer `DISPUTE` with that issue line instead "
+                          "of changing code. For all other findings: Treat them as ONE class of defect. FAIL unless the design closes "
                           "the whole class; when you fix, close the class (prefer allowing only known-safe cases over blocking dangerous "
                           "ones one at a time).")
     return "ok"
@@ -691,13 +695,15 @@ def same_findings(ctx, args):
 
 def agent_fix(ctx, args):
     pc, pr, rnd, model = ctx.pc, ctx.pr, _rnd(ctx), _model(ctx, args)
+    history_note = getattr(ctx, "class_note", "")
+    history_guidance = {"history_note": history_note} if history_note else {}
     if ctx.fixed_in:
-        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in)
+        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, done_in=ctx.fixed_in, **history_guidance)
         if new_head is None and not (note or "").startswith(("fixer said BLOCKED", FIXER_DID_NOT_RUN)):
             pc.log(f"#{pr} round {rnd} review-fix gave nothing usable ({note}); the plain fixer takes it")
-            new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
+            new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, **history_guidance)
     else:
-        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None)
+        new_head, note = pc.fix(pr, rnd, model, ctx.vp, ctx.head, None, **history_guidance)
     pc.log(f"#{pr} round {rnd} fix: {new_head or 'none'} ({note})")
     ctx.last_fix = "the last fixer pushed nothing" if new_head in (None, "DISPUTE", "FETCH-FAILED", ctx.head) else FIX_PUSHED
     if new_head == "FETCH-FAILED":
