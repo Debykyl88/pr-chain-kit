@@ -22,12 +22,11 @@ merge gate rejects, which costs a whole fixer round before any review starts.
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
    If not reproduced, build nothing. Report commands and output, then end with:
-   - `BLOCKED cannot reproduce` only after trying every issue step, viewport and input. Under `## Checks run`, write one
-     structured line per tried step: `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`.
-     Copy the full step text into `Action` and report an observed result. Put untried steps under `## Not done`. Commit names
-     and free-form descriptions do not count as attempts.
-   - `BLOCKED cannot run here: <what is missing>` if a step needs a forbidden service, unavailable system or device, or an
-     unmerged change. It stays open. Availability checks and code reading/searches do not count as attempts.
+   - End with `BLOCKED cannot reproduce` only after trying all steps, viewports and inputs. List each attempt under `## Checks run` as
+     `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <observed result>`; list untried steps under `## Not done`.
+     Free-form descriptions and commit names do not count as attempts.
+   - End with `BLOCKED cannot run here: <what is missing>` if a forbidden service, unavailable system/device or unmerged change
+     prevents an attempt; the issue stays open. Availability checks and code reading/searches do not count as attempts.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. Fix every sibling
    you can prove; list the ones you could not prove under `Not done` in the report.
