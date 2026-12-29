@@ -1,14 +1,14 @@
 """Issue 796: committer briefs explain secret-like fixtures and preserve refusal details."""
-import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import fixture_config
 
 ROOT = Path(__file__).resolve().parents[2]
 os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
@@ -16,8 +16,13 @@ loader = importlib.machinery.SourceFileLoader("pc796", str(ROOT / "bin/pr-chain"
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 
-sys.path.insert(0, str(ROOT / "chain"))
-import shared_checkpoint  # noqa: E402
+checkpoint_loader = importlib.machinery.SourceFileLoader(
+    "shared_checkpoint_796", str(ROOT / "chain/shared_checkpoint.py")
+)
+shared_checkpoint = importlib.util.module_from_spec(
+    importlib.util.spec_from_loader(checkpoint_loader.name, checkpoint_loader)
+)
+checkpoint_loader.exec_module(shared_checkpoint)
 
 
 class WorkerRefusalGuidanceTest(unittest.TestCase):
