@@ -301,6 +301,50 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual(sends, [True])
         self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
 
+    def test_nonzero_issue_create_reply_keeps_pending_until_marker_is_visible(self):
+        import shared_timeline
+        from shared_publisher import PendingEffect as PublisherPendingEffect
+
+        snapshot = self.claim(43)
+        authority = self.hosts[0]
+        command = ["gh", "issue", "create", "-R", self.slug, "--title", "fixture", "--body", "details"]
+        rows, sends, stale_reads = [], [], [2]
+        url = f"https://github.com/{self.slug}/issues/143"
+
+        def read(path, pages=False, env=None):
+            if path == "user":
+                return {"login": "controller"}
+            self.assertTrue(pages)
+            if stale_reads[0]:
+                stale_reads[0] -= 1
+                return []
+            return rows
+
+        def send(args):
+            sends.append(args)
+            body = Path(args[args.index("--body-file") + 1]).read_text()
+            rows.append({"body": body, "html_url": url, "user": {"login": "controller"}})
+            return subprocess.CompletedProcess(args, 1, "", "response lost after issue create")
+
+        with self.assertRaises(PublisherPendingEffect):
+            shared_timeline.publish(Publisher(authority, snapshot), command, send, repo=self.slug,
+                                    operation_id="stale-create-reply", read=read)
+        pending = authority.read(snapshot.record.resource)
+        self.assertEqual(pending.record.pending_effect["operation_id"], "stale-create-reply")
+
+        stale_reads[0] = 0
+
+        def should_not_send(_args):
+            self.fail("a visible issue marker must settle the pending create without resending")
+
+        receipt = shared_timeline.publish(Publisher(authority, pending), command, should_not_send,
+                                          repo=self.slug, operation_id="stale-create-reply", read=read)
+
+        self.assertEqual(receipt.stdout.strip(), url)
+        self.assertEqual(len(sends), 1)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
+
     def test_heartbeat_fields_update_between_progress_comments(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
