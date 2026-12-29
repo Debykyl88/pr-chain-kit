@@ -4143,7 +4143,7 @@ def self_changed(wt, head):
             or bool(status.stdout.strip()))
 
 
-def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix.md"):
+def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix.md", history_note=""):
     """One fresh fixer. It commits locally in a worktree; this function pushes (ordinary push) when the checks pass."""
     info = pr_info(pr)
     if info["state"] != "OPEN":
@@ -4219,7 +4219,10 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
             else:
                 state = f"{base_ref} was merged in cleanly (merge commit made)."
         brief = d / "brief.md"
-        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=brief_findings(verdict_path, d), VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
+        verdict_text = brief_findings(verdict_path, d)
+        if history_note:
+            verdict_text += "\n\n" + history_note
+        brief.write_text(render(prompt, PR=pr, ROUND=rnd, HEAD=head, VERDICT=verdict_text, VERDICT_DIR=(verdict_path.parent if verdict_path.name in ("verdict.md", "ui-verdict.md") else
                                              "none: the script wrote this verdict itself (red CI, the merge gate, a conflict or the finding history)"),
                                 MERGE_STATE=state,
                                 WT=wt, DIR=d, BRANCH=info["headRefName"], SCRATCH_HOME=SCRATCH_HOME, SRC=src_path(wt), PY=PY,
