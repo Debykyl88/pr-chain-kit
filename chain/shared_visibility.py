@@ -190,7 +190,8 @@ class Visibility:
 
     def _ensure_label(self, name):
         path = f"repos/{self.record.resource.repository}/labels"
-        if not isinstance(_label_definition(self.request, path, name), Confirmed):
+        definition = _label_definition(self.request, path, name)
+        if not isinstance(definition, Confirmed) or not definition.value:
             if not self.pub.authority.verify(self.record.resource, self.record.generation, self.record.run_id):
                 raise LostOwnership("ownership changed while a stage label was checked")
             self.request("POST", path, {"name": name, "color": "ededed"})
@@ -244,7 +245,7 @@ def _label_definition(request, path, name):
     try:
         row = request("GET", path + "/" + quote(name, safe=""))
     except github.NotFound:
-        return Unknown
+        return Confirmed(False)
     return Confirmed(True) if isinstance(row, dict) and str(row.get("name")).casefold() == name.casefold() else Unknown
 
 
