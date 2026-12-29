@@ -1,0 +1,117 @@
+"""#791: a builder that could not run the steps leaves the issue open; only a tried and failed reproduction closes it."""
+import fixture_config  # noqa: I001
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+_tmp = tempfile.TemporaryDirectory(prefix="pr-chain-791-")
+os.environ["PR_CHAIN_CONFIG"] = fixture_config.path()
+os.environ["KIT_WORK"] = _tmp.name
+os.environ["PR_CHAIN_WT_ROOT"] = str(Path(_tmp.name) / "wt")
+loader = importlib.machinery.SourceFileLoader("pc_791", str(ROOT / "bin/pr-chain"))
+pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(pc)
+
+TRIED = "## Checks run\nOpened the page at 390px and pressed Save: the text was saved.\n\n## Not done\nnothing\n\n"
+
+
+class CouldNotRun(unittest.TestCase):
+    def build(self, report):
+        """Build issue 791 with a builder that writes this report; return (saved state, `gh issue close` calls)."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            issue = {"number": 791, "title": "Example", "body": "Report", "state": "OPEN"}
+            calls = []
+
+            def sh(*args, **_kwargs):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 1 if "show-ref" in args else 0, "b" * 40 if "rev-parse" in args else "", "")
+
+            def agent(_role, _model, _brief, _wt, directory, _key):
+                (directory / "build-report.md").write_text(report)
+                return {"rc": 0, "secs": 100}
+
+            owner = SimpleNamespace(kind="issue", number=791, supervisor=None,
+                                    snapshot=SimpleNamespace(record=SimpleNamespace(owned_branch_ref="refs/heads/fix/issue-791-example")))
+            with (patch.multiple(pc, WORK=root / "work", WT_ROOT=root / "wt", CHECKOUT=root / "checkout", STOPFILE=root / "STOP",
+                                 NO_BUILD=root / "NO-BUILD", DRY=False, SHARED_OWNER=owner),
+                  patch.object(pc, "sh", side_effect=sh),
+                  patch.object(pc, "gh_json", side_effect=lambda *a: [] if a[:2] == ("pr", "list") else issue),
+                  patch.object(pc, "release"), patch.object(pc, "make_wt"), patch.object(pc, "drop_wt"),
+                  patch.object(pc, "preflight_issue", return_value="build"), patch.object(pc, "run_agent", side_effect=agent),
+                  patch.object(pc, "ledger"), patch.object(pc, "post_issue_handoff_comment")):
+                self.assertEqual(pc.build_issue(791, SimpleNamespace(build_model="stub")), "BUILD-FAILED")
+            state = json.loads((root / "work/issues/791/STATE.json").read_text())
+        return state, [call for call in calls if call[:3] == ("gh", "issue", "close")]
+
+    def test_steps_that_could_not_be_run_leave_the_issue_open(self):
+        state, closed = self.build(TRIED + "BLOCKED cannot run here: the steps start a service")
+        self.assertEqual(closed, [])
+        self.assertIn("cannot run here: the steps start a service", state["why"], "the reason reaches the comment on the issue")
+
+    def test_a_reason_after_cannot_reproduce_leaves_the_issue_open(self):
+        """Every report that added words to this ending so far named something the builder could not run."""
+        _state, closed = self.build(TRIED + "BLOCKED cannot reproduce the screenshot without starting forbidden services")
+        self.assertEqual(closed, [])
+
+    def test_no_listed_attempt_leaves_the_issue_open(self):
+        for checks in ("", "## Checks run\n\n", "## Checks run\nNone.\n\n", "## Checks run\nTest commit: none; fix commit: none.\n\n",
+                       "## Checks run\n- No test or fix commits were created.\n\n",
+                       "## Checks run\nNo commands were run because the service is unavailable.\n\n",
+                       "## Checks run\n- Not run: this needs a phone.\n\n"):
+            with self.subTest(checks=checks):
+                self.assertEqual(self.build(checks + "## Not done\nnothing\n\nBLOCKED cannot reproduce")[1], [])
+                self.assertEqual(self.build(checks + "BLOCKED cannot reproduce")[1], [], "the ending itself is no attempt")
+
+    def test_could_not_run_is_not_a_reproduction_attempt(self):
+        report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_unavailable_service_is_not_a_reproduction_attempt(self):
+        report = ("## Checks run\nThe service is unavailable, so the reproduction could not be tried.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_environment_that_does_not_allow_starting_service_is_not_an_attempt(self):
+        report = ("## Checks run\nThe environment does not allow starting the required service.\n\n"
+                  "## Not done\nThe required service could not be started.\n\nBLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_reading_code_is_not_a_reproduction_attempt(self):
+        report = ("## Checks run\nRead the code, but could not reproduce the report without starting the forbidden service.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_commit_metadata_without_an_attempt_does_not_close(self):
+        report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
+                  "\n\nBLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
+    def test_negative_result_after_a_real_attempt_still_counts(self):
+        report = "## Checks run\nNo failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
+        self.assertEqual(len(self.build(report)[1]), 1)
+
+    def test_a_tried_and_failed_reproduction_closes_the_issue(self):
+        for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
+            with self.subTest(ending=ending):
+                closed = self.build(TRIED + ending)[1]
+                self.assertEqual(len(closed), 1)
+                self.assertIn("not planned", closed[0])
+                self.assertIn("pressed Save", closed[0][-1])
+
+    def test_the_builder_is_told_both_endings(self):
+        text = (ROOT / "chain/prompts/build.md").read_text()
+        self.assertIn("`BLOCKED cannot run here: <what is missing>`", text)
+        self.assertIn("`BLOCKED cannot reproduce`", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
