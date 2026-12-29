@@ -49,8 +49,8 @@ class WaitingOrder(unittest.TestCase):
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
 
     def test_parseable_noncanonical_agent_timestamp_orders_by_time(self):
-        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T10:00:00"},
-                    {"pr": 9, "stage": "agent", "ts": "2026-1-1T2:00:00"})
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T10:00:00+0000"},
+                    {"pr": 9, "stage": "agent", "ts": "2026-1-1T2:00:00+0000"})
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
 
     def test_legacy_timestamps_from_different_timezones_use_ledger_order(self):
