@@ -140,6 +140,20 @@ class LabelWrites(unittest.TestCase):
             self.event("land")
         self.assertEqual(self.labels, ["triage", "chain/audit"])
 
+    def test_a_claim_lost_after_the_labels_were_read_does_not_create_a_definition(self):
+        self.defined.clear()
+        real = self.github
+
+        def slow(args, **more):
+            answer = real(args, **more)
+            if args[2] == "GET" and args[3].endswith("/issues/1055/labels") and self.claim().record.run_id == "run-a":
+                self.take_over()
+            return answer
+
+        with patch.object(shared_visibility.github, "run", slow), self.assertRaises(shared_visibility.LostOwnership):
+            self.event("land")
+        self.assertNotIn("chain/land", self.defined)
+
     def test_an_approved_pull_request_keeps_its_label_at_the_end_of_the_run(self):
         ctx = self.context("land")
         ended = shared_steps.finish(ctx, "BATCH-READY", {"group": "waiting", "means": "waits"})
