@@ -195,7 +195,7 @@ class P3FollowupPublication(unittest.TestCase):
                     self.run_followup()
 
         self.assertEqual(len(self.issues), 1)
-        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+        self.assertIsNotNone(self.authority.read(self.resource).record.pending_effect)
 
         with patch.object(pc, "current_shared_operation_scope", return_value="restarted-run"):
             self.run_followup()
