@@ -3593,17 +3593,36 @@ def screenshot_only_failure(path):
     except OSError:
         return False
     normalized = " ".join(text.split())
+    findings_header = re.search(r"(?im)^\s*findings:\s*", text)
+    if findings_header:
+        findings = re.split(r"(?im)^\s*(?:earlier findings|follow-up|summary):", text[findings_header.end():], maxsplit=1)[0]
+        bullets = []
+        current = []
+        for line in findings.splitlines():
+            if line.lstrip().startswith("- "):
+                if current:
+                    bullets.append(" ".join(current))
+                current = [line.strip()]
+            elif line.strip():
+                if not current:
+                    return False
+                current.append(line.strip())
+        if current:
+            bullets.append(" ".join(current))
+        return bool(bullets) and all(
+            re.match(r"^-\s*p2\s+none:\s+the shot\s+-\s+cannot be produced\b", bullet)
+            and "timeout" in bullet
+            for bullet in bullets
+        )
     playwright_timeout = bool(re.search(
         r"(?im)^\s*summary:\s*(?:page\.[a-z][\w.]*:\s*)?timeout\s+\d+(?:\.\d+)?\s*"
         r"(?:ms|msec|seconds?|secs?)\s+exceeded\b",
         text,
     ))
-    return "findings:" not in text and (
-        playwright_timeout or any(phrase in normalized for phrase in (
-            "shot could not be produced", "screenshot could not be produced", "could not produce the shot",
-            "could not produce the screenshot", "shot cannot be produced", "screenshot cannot be produced",
-        ))
-    )
+    return playwright_timeout or any(phrase in normalized for phrase in (
+        "shot could not be produced", "screenshot could not be produced", "could not produce the shot",
+        "could not produce the screenshot", "shot cannot be produced", "screenshot cannot be produced",
+    ))
 
 
 def computer_busy_reason(load, limit, detail):
