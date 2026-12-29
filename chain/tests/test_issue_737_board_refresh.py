@@ -99,4 +99,9 @@ with tempfile.TemporaryDirectory(prefix="board737-") as tmp:
         server.shutdown()
         server.server_close()
 
+issues_page = (ROOT / "chain/board/issues.html").read_text(encoding="utf-8")
+poll_line = next(line for line in issues_page.splitlines() if "listRefreshPolled" in line and "setTimeout" in line)
+assert "if(r.refreshing&&!listRefreshPolled)" in poll_line, poll_line
+assert "else if(!r.refreshing)" in poll_line, poll_line
+
 print("issue 737 board refresh: PASS")
