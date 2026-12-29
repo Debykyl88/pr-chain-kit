@@ -294,6 +294,49 @@ class P3FollowupPublication(unittest.TestCase):
             first.join(5)
             second.join(5)
 
+    def test_concurrent_lost_issue_reply_does_not_create_a_duplicate(self):
+        first_created, second_waiting, first_done = threading.Event(), threading.Event(), threading.Event()
+        original_run, original_sh = self.github_run, pc.sh
+        errors = []
+
+        def coordinated_run(args, **kwargs):
+            result = original_run(args, **kwargs)
+            if args[:2] == ["issue", "create"] and threading.current_thread().name == "first-followup":
+                self.hide_issues_for_reads = 1
+                first_created.set()
+                if not second_waiting.wait(5):
+                    raise TimeoutError("second follow-up call did not reach the publication window")
+                raise ConnectionError("issue was created, but its answer was lost")
+            return result
+
+        def coordinated_sh(*args, **kwargs):
+            if args[1:3] == ("issue", "create") and threading.current_thread().name == "second-followup":
+                second_waiting.set()
+                if not first_done.wait(5):
+                    raise TimeoutError("first follow-up call did not finish its attempt")
+            return original_sh(*args, **kwargs)
+
+        def run_followup():
+            try:
+                self.run_followup()
+            except Exception as exc:  # noqa: BLE001 -- surface thread failures in the test thread
+                errors.append(exc)
+
+        with (patch.object(pc.github, "run", side_effect=coordinated_run),
+              patch.object(pc, "sh", side_effect=coordinated_sh)):
+            first = threading.Thread(target=run_followup, name="first-followup")
+            second = threading.Thread(target=run_followup, name="second-followup")
+            first.start()
+            self.assertTrue(first_created.wait(5))
+            second.start()
+            first.join(5)
+            first_done.set()
+            second.join(5)
+
+        self.assertFalse(first.is_alive() or second.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.issues), 1)
+
     def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
         original, lost = self.github_run, [True]
 
