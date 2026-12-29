@@ -228,6 +228,15 @@ def test_foreign_platform_ci_failures_show_person_hold_on_both_cards():
         )
 
 
+def test_shared_claim_spec_heading_names_running_workflow():
+    readme = ROOT / "docs" / "specs" / "github-coordination" / "README.md"
+    assert readme.is_file(), "coordination spec needs a running shared-claim workflow heading"
+    content = readme.read_text(encoding="utf-8").lower()
+    headings = [line for line in content.splitlines() if line.startswith("#")]
+    assert any("running shared-claim workflow" in line for line in headings)
+    assert "the kit runs the workflow" in content
+
+
 if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
@@ -238,4 +247,5 @@ if __name__ == "__main__":
     test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
     test_foreign_platform_ci_failures_show_person_hold_on_both_cards()
+    test_shared_claim_spec_heading_names_running_workflow()
     print("the Wiki diagram covers the program")
