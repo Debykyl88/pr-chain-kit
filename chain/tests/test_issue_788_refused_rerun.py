@@ -180,6 +180,19 @@ class SharedRerunEffectTests(unittest.TestCase):
         self.assertIsNone(record.pending_effect)
         self.assertNotIn("issue-788-rerun", record.effect_results)
 
+    def test_legacy_command_rerun_reconciles_by_attempt(self):
+        with self.assertRaises(PendingEffect):
+            Publisher(self.hosts[0], self.snapshot).command(
+                self.argv,
+                lambda: subprocess.CompletedProcess(self.argv, 1, "", "already rerun"),
+                operation_id="old-rerun",
+            )
+        pending = self.hosts[1].read(self.snapshot.record.resource)
+        self.assertEqual(pending.record.pending_effect["kind"], "github-command")
+        with mock.patch("github.run", return_value=self.api_row(completed_run(attempt=2, conclusion="success"))):
+            self.assertTrue(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
+        self.assertIsNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())
