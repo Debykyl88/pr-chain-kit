@@ -179,9 +179,12 @@ resources, then remove the `chain/needs-person` label to allow a retry. The reas
 
 ## What each agent is told
 
-A brief is the stage's file in `chain/prompts/` (or your edited copy in `prompts/` beside your config, which wins) with `field-guide.md` (plus the per-project guide from
+A brief is the stage's file in `chain/prompts/` of the installed release (or your edited copy in `prompts/` beside your config, which wins) with `field-guide.md` (plus the per-project guide from
 `pr-chain.toml`) inlined where the file says `{{GUIDE}}`. `addendum.md` and `scout.md` carry no guide.
 The brief an agent actually got is `brief.md` in its round folder under `<work>/prs/<n>/`.
+A new configuration gets a copy of every text. A copy that nobody edited is only a record: the installed release's text is used, so the
+corrections of a release reach the agents. A copy counts as edited when it differs from what was copied and from every text released
+before that was recorded, or when it was saved on the board. To keep an old text on purpose, save it on the board's `/wiki` page.
 
 - Agents have no GitHub access on purpose: they run with a full shell and approvals off, so the script
   strips `GH_TOKEN`/`GITHUB_TOKEN` and points `GH_CONFIG_DIR` at an empty folder. The script posts their
@@ -212,6 +215,7 @@ Batch landing supports GitHub SSH remotes with explicit ports, such as
 | `READY` | review and audit passed, no `--land` | `pr-chain land <n> --land` |
 | `AWAIT-HUMAN` | UI screenshots or a dependency-update summary are on the PR | a person adds the human-approved label or comments; `pr-chain resume` then lands it or sends the comment to a fixer. If the PR head changes, the loop resumes review on the current head; `pick --all` shows the PR as eligible. On the board's Pull Requests page, View Screens / Approve Screens (UI) or Approve Update (major/protected dependency bump) adds the label for the audited head |
 | `RESTING` | the models could not finish it at this head (round/audit cap, same findings twice, UI cap, a conflict) | nothing by hand; `why` in STATE.json names the reason. The automatic loop retries it after 1, 2, 4, then 8 hours, or as soon as the head changes. Each wake starts a fresh run while per-PR limits continue |
+| `MODEL-LIMIT` | the account behind one model command is out of usage; the pause applies to that command across PRs | no person action or retry is needed; `pr-chain status` and the board show when the pause began and the next check. The loop asks the command for one word every 10 minutes and resumes the same stage when it works. If the pause state is unreadable, agent starts stay blocked until `<work>/model-limits.json` is repaired |
 | `STUCK` | a reviewed head failed repeatedly with new findings in the same area; the chain filed a design issue and stopped. A redesign also stops here if closing the defect would cut a capability required by the linked issue. A new head gets a review before this limit applies | read `why` and the filed issue |
 | `NEEDS-PERSON` | the PR-wide agent-run cap was reached; red CI only ran on an unsupported platform; foreign-platform CI has no readable test failure or remains red after a fix; a `linked_issue` / PR-metadata-only blocker requires manual GitHub edits; or a new push lifted STUCK more than `stuck_lifts_max` times and it came back each time; label `chain/needs-person` | a person reads `why`; removing the label restarts it on the next scheduled lap with fresh per-run counters, once GitHub's issue timeline shows the label removed after the park (a park whose label never landed, or whose timeline cannot be read, stays parked). A pass that cannot reserve PR capacity logs the PR number and leaves the existing park intact, so a later pass can pick it when capacity is free. A cap park also needs runs under the cap: Allow More Runs gives that. A park whose reason names a missing capability or configuration is reconsidered after that configuration or the chain version changes. The ledger count is retained, so after the cap use **Allow More Runs** on the PR's `/prs` page (6, 12 or 24 more runs for that PR only), or raise `[limits] max_agent_runs_per_pr` for every PR |
 | `POLICY-HOLD` | the only fix breaks a project rule (history rewrite, force push), or the PR body declares a hold only its owner can lift | the owner decides; the saved head stays parked even if `chain/needs-person` is removed, and a new head makes it eligible for another pick |
@@ -438,7 +442,7 @@ To see which machines are managing the repository, open the `environments` file 
 Release and parking retry a heartbeat from the same run. If finalization still fails while its claim remains active, the controller starts the persisted stale-observation clock immediately. On restart, it keeps a valid persisted clock and discards malformed, non-finite, out-of-order, or deadlines that do not match the configured stale interval.
 
 When GitHub confirms a previously closed PR is open again, the shared picker considers it on every host, including the one that recorded its closure. The usual eligibility, operator-stop and ownership checks still apply.
-If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn.
+If another worker claims a PR after an automatic worker selects it, that worker checks later rows from the same priority-ranked list before ending its turn. Within one priority, PRs without conflicts rank first. In each conflict group, a PR with no agent run comes first, then the PR whose last run is oldest. Offset-aware timestamps compare as absolute times; if a last run has no valid offset, served PRs follow ledger order.
 
 After a refused landing (`LAND-STOPPED`), the controller records GitHub's last PR update time on the parked claim after posting its final checkpoint. Another host can retry the same head after a later PR update while the per-head landing budget allows it. A changed head goes back through review. Older remote claims without the timestamp can still wake on a changed head.
 
