@@ -81,7 +81,10 @@ def normalize_login(login: str) -> str:
 
 
 def _clean_version(raw: str) -> str:
-    return raw.strip("`.,;:()[]")
+    version = raw.strip("`.,;:()[]")
+    if len(version) > 1 and version[0] in "vV" and version[1].isdigit():
+        version = version[1:]
+    return version
 
 
 def _outside_details(text: str) -> str:
