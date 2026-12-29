@@ -149,6 +149,26 @@ class StackedBaseMerged(unittest.TestCase):
         self.assertFalse(moved, "a closed unmerged reuse must not authorize the older merge")
         move.assert_not_called()
 
+    def test_newer_merged_owner_supersedes_an_older_closed_pr(self):
+        self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
+        owners = [
+            {"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False},
+            {"number": 5, "state": "CLOSED", "baseRefName": "main", "isCrossRepository": False},
+        ]
+
+        with (
+            patch.object(self.pc, "base_branch_prs", return_value=owners),
+            patch.object(
+                self.pc,
+                "move_pr_base",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as move,
+        ):
+            moved = shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature-reused"))
+
+        self.assertTrue(moved)
+        move.assert_called_once_with(8)
+
     def test_owner_lookup_fails_closed_when_cli_limit_is_reached(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
         owners = [{"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False}]
