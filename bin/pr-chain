@@ -3694,7 +3694,7 @@ def file_followups(pr, vp, area=None):
             break
     for ln, repro in items:
         key = re.sub(r":\d+", "", ln.strip())[:200]
-        if key in filed or key in attempted or new >= 3:
+        if key in filed or new >= 3:
             continue
         if repro is None:
             ledger(pr=pr, stage="followup-dup", line=ln.strip()[:160])
@@ -3702,6 +3702,20 @@ def file_followups(pr, vp, area=None):
         parts = ln[2:].split(" - ")
         lvl = re.match(r"P([0-3])\b", parts[0].strip())
         labels = ["bug", FOLLOWUP_PRIO[lvl.group(1)] if lvl else "priority/p3"] + ([area] if area else [])
+        if tpl is None:
+            tpl = bug_template()
+        title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
+        body = scrub(followup_body(pr, ln, parts, tpl[1], repro))
+        if key in attempted:
+            owner = current_shared_owner()
+            if owner is not None:
+                current = owner.authority.read(owner.resource)
+                pending = current.record.pending_effect if current is not None else None
+                details = (pending or {}).get("details") or {}
+                if (pending and pending.get("kind") == "github-timeline"
+                        and details.get("action") == "create" and details.get("body") == body):
+                    owner.authority.drop_effect(current, pending["operation_id"])
+            continue
         available = []
         for label in labels:
             try:
@@ -3726,15 +3740,21 @@ def file_followups(pr, vp, area=None):
                 continue
             available.append(label)
         labels = available
-        if tpl is None:
-            tpl = bug_template()
-        title = f"{tpl[0]}Follow-up from #{pr}: {parts[1] if len(parts) > 1 else parts[0]}"[:120]
-        body = scrub(followup_body(pr, ln, parts, tpl[1], repro))
+        previous_scope = getattr(SHARED_OPERATION_CONTEXT, "scope", None)
+        set_shared_operation_scope(f"followup-{pr}-{hashlib.sha256(key.encode()).hexdigest()}")
         try:
-            c = sh("gh", "issue", "create", "-R", REPO, "--title", title,
-                   "--body", body,
-                   *[x for lb in labels for x in ("--label", lb)])
+            try:
+                c = sh("gh", "issue", "create", "-R", REPO, "--title", title,
+                       "--body", body,
+                       *[x for lb in labels for x in ("--label", lb)])
+            finally:
+                if previous_scope is None:
+                    clear_shared_operation_scope()
+                else:
+                    set_shared_operation_scope(previous_scope)
         except Exception as exc:  # noqa: BLE001 -- a follow-up is advisory and cannot stop its review
+            attempted.add(key)
+            set_state(pr, followup_attempted=sorted(attempted))
             owner = current_shared_owner()
             if owner is not None:
                 current = owner.authority.read(owner.resource)
@@ -3743,8 +3763,6 @@ def file_followups(pr, vp, area=None):
                 if (pending and pending.get("kind") == "github-timeline"
                         and details.get("action") == "create" and details.get("body") == body):
                     owner.authority.drop_effect(current, pending["operation_id"])
-            attempted.add(key)
-            set_state(pr, followup_attempted=sorted(attempted))
             why = " ".join(str(exc).split())[:160] or type(exc).__name__
             log(f"#{pr} follow-up issue not filed: {why}")
             ledger(pr=pr, stage="followup-issue", ok=False, labels=labels, error=why)
