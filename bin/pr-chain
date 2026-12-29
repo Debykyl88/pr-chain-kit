@@ -5291,7 +5291,13 @@ def reproduction_failed(report, issue_body):
             attempt,
             re.I,
         )
-        if not has_observed_result or re.search(r"\b(?:instead of|rather than|not (?:on|in|the))\b", attempt, re.I):
+        if not has_observed_result or re.search(
+            r"\b(?:instead of|rather than|not (?:on|in|the)|"
+            r"(?:wrong|different|another|other|unrelated)\s+(?:page|screen|form|control|button|target|device|"
+            r"input|viewport|field|endpoint|route|service))\b",
+            attempt,
+            re.I,
+        ):
             continue
         for index, (step, terms) in enumerate(step_terms):
             has_step_context = set(terms) <= attempt_terms
