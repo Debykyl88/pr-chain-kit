@@ -53,6 +53,22 @@ class WaitingOrder(unittest.TestCase):
                     {"pr": 9, "stage": "agent", "ts": "2026-1-1T2:00:00"})
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
 
+    def test_legacy_timestamps_from_different_timezones_use_ledger_order(self):
+        previous_tz = os.environ.get("TZ")
+        try:
+            os.environ["TZ"] = "UTC"
+            time.tzset()
+            # PR 3 ran at 12:00 UTC; PR 9 ran later at 10:00 UTC-05:00.
+            self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T12:00:00"},
+                        {"pr": 9, "stage": "agent", "ts": "2026-01-01T10:00:00"})
+            self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [3, 9])
+        finally:
+            if previous_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous_tz
+            time.tzset()
+
     def test_fall_back_order_and_new_agent_timestamps_keep_absolute_time(self):
         previous_tz = os.environ.get("TZ")
         try:
