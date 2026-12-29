@@ -1453,6 +1453,71 @@ def _targets_configured_base(ctx, pr):
     return pr.get("baseRefName") == ctx.pc.CFG.branch and pr.get("isCrossRepository") is False
 
 
+def _stacked_state(ctx, pr, *, fresh=False):
+    """(why a stacked pull request stays parked or None, the merged pull request that owned its base or None)."""
+    branch, base = ctx.pc.CFG.branch, pr.get("baseRefName")
+    if base == branch:
+        return None, None
+    read = getattr(ctx.pc, "base_branch_prs", None)
+    try:
+        owners = [
+            row for row in (read(base, fresh=fresh) if callable(read) and base else []) if isinstance(row, dict)
+        ]
+    except (RuntimeError, OSError, ValueError) as exc:  # an unread base is never taken for a merged one
+        return f"stacked on {base}: its pull request could not be read ({str(exc)[:80]})", None
+    for row in owners:
+        if row.get("state") == "OPEN":
+            return f"stacked on {base}: waits for #{row.get('number')} to merge", None
+    if owners:
+        owner = max(owners, key=lambda row: row.get("number", 0))
+        if owner.get("state") == "MERGED" and owner.get("baseRefName") == branch:
+            head_oid = owner.get("headRefOid")
+            read_branch = getattr(ctx.pc, "gh_json", None)
+            repo = getattr(ctx.pc, "REPO", None)
+            if not isinstance(head_oid, str) or not callable(read_branch) or not repo:
+                return f"stacked on {base}: its merged owner could not be confirmed; a person sets the base", None
+            from urllib.parse import quote
+
+            try:
+                branch_row = read_branch("api", f"repos/{repo}/branches/{quote(base, safe='')}")
+            except (RuntimeError, OSError, ValueError) as exc:
+                return f"stacked on {base}: its branch could not be read after #{owner.get('number')} merged ({str(exc)[:80]})", None
+            current_head = (branch_row.get("commit") or {}).get("sha") if isinstance(branch_row, dict) else None
+            if current_head != head_oid:
+                return f"stacked on {base}: its head changed after #{owner.get('number')} merged; a person sets the base", None
+            return None, owner.get("number")
+        return f"stacked on {base}: #{owner.get('number')} did not merge into {branch}; a person sets the base", None
+    return f"stacked on {base}: no pull request owns that branch; a person sets the base", None
+
+
+def _stacked_reason(ctx, pr):
+    """None when the pull request targets the configured base, or the pull request that owned its base branch merged
+    there (#764: parking had no end, so such a pull request was never taken up); else why it stays parked."""
+    return _stacked_state(ctx, pr)[0]
+
+
+def _retarget_stacked(ctx, number, info):
+    """Under this run's claim, move a stacked pull request to the configured base once the pull request that owned
+    its base branch merged there. GitHub does it only when the merged branch is deleted (#764). True when moved."""
+    pc = ctx.pc
+    branch, base = pc.CFG.branch, info.get("baseRefName")
+    if info.get("isCrossRepository") is not False or base == branch:
+        return False
+    reason, merged = _stacked_state(ctx, info, fresh=True)
+    if reason or merged is None:
+        return False
+    try:
+        moved = pc.move_pr_base(number)
+        refused = (moved.stderr or moved.stdout or "").strip() if moved.returncode else None
+    except RuntimeError as exc:  # the publisher could not confirm it; the next run tries again
+        refused = str(exc)
+    if refused is not None:
+        pc.log(f"PR #{number}: base stays {base}: the move to {branch} was not confirmed: {refused[:140]}")
+        return False
+    pc.log(f"PR #{number}: base moved from {base} to {branch}: #{merged}, which owned {base}, merged")
+    return True
+
+
 def _missing_capability_reason(reason):
     if not isinstance(reason, str):
         return False
@@ -1720,7 +1785,9 @@ def _pr_is_candidate(ctx, pr):
         (pr.get("author") or {}).get("login")
     ):
         return False
-    if not _targets_configured_base(ctx, pr):
+    if not _targets_configured_base(ctx, pr) and (
+        pr.get("isCrossRepository") is not False or _stacked_reason(ctx, pr)
+    ):
         return False
     branch = pr.get("headRefName") or ""
     if pc.exclusion(n, branch) or pc.batch_pr_reason(n, branch):
@@ -2274,7 +2341,8 @@ def preview_prs(pc):
     for row in prs:
         reason = None
         if not _pr_is_candidate(ctx, row):
-            reason = "excluded by PR eligibility or saved workflow state"
+            stacked = _stacked_reason(ctx, row) if row.get("isCrossRepository") is False else None
+            reason = stacked or "excluded by PR eligibility or saved workflow state"
             number = row.get("number")
             label = getattr(pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
             if (
@@ -3293,7 +3361,11 @@ def _acquire(ctx, kind, number):
         if info.get("state") != "OPEN" or not ctx.pc.is_our_author((info.get("author") or {}).get("login")):
             ctx.why = f"PR #{number} must be open and owned by a configured author"
             return "error"
-        if not _targets_configured_base(ctx, info):
+        stacked = None if info.get("isCrossRepository") is not False else _stacked_reason(ctx, info)
+        if stacked:
+            ctx.why = f"PR #{number} is {stacked}"
+            return "error"
+        if info.get("isCrossRepository") is not False:
             ctx.why = f"PR #{number} must have a same-repository head and target {ctx.pc.CFG.branch}"
             return "error"
         if not info.get("headRefName") or (branch and branch != info["headRefName"]):
@@ -3673,6 +3745,8 @@ def shared_reconcile(ctx, args):
             if info.get("state") != "OPEN":
                 ctx.why = f"PR is {info.get('state')}"
                 return "closed_or_merged"
+            if _retarget_stacked(ctx, owner.number, info):
+                info = ctx.pc.pr_info(owner.number, fresh=True)
             if not _targets_configured_base(ctx, info):
                 ctx.why = f"PR #{owner.number} must have a same-repository head and target {ctx.pc.CFG.branch}"
                 return "unknown"
