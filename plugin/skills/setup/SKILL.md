@@ -99,8 +99,12 @@ If any of these is missing, add it on a new branch and open one pull request for
   code proves nothing: make it run the tests.
 - `.github/pull_request_template.md`. Review fails a PR body without these sections, so use this text:
 
+Do this before opening the PR. Search `gh issue list --state open` for an issue that tracks this setup work. Put
+its real number in the `Fixes #N` line. Never open the pull request with `Fixes #` blank or `N` as a placeholder.
+If there is no related open issue, ask the person to choose an issue or authorize creating one before opening the pull request.
+
   ```markdown
-  Fixes #
+  Fixes #N
 
   ## Fix brief
   <!-- Write two lines below this comment:
