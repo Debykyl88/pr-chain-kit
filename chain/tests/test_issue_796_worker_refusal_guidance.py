@@ -48,7 +48,7 @@ class WorkerRefusalGuidanceTest(unittest.TestCase):
 
     def test_refusal_details_are_saved_for_issue_and_pr_and_added_to_next_brief(self):
         path = "chain/tests/test_issue_796_fixture.py"
-        message = "isolated worker result was not accepted: worker committed unsafe content at " + path
+        message = "isolated worker result was not accepted: worker committed secret-like content at " + path
         cases = (("build", "i796", "build.md", {"ISSUE": 796}, "issues", "796"),
                  ("fix", 797, "fix.md", {"PR": 797}, "prs", "797"))
         fixture_value = "ghp_" + "aB3" * 12
@@ -59,6 +59,7 @@ class WorkerRefusalGuidanceTest(unittest.TestCase):
                     outdir = self.work / folder / number / "attempt"
                     pc._shared_agent_failure(role, "fixture", resource, outdir, None, message)
                     state_path = self.work / folder / number / "STATE.json"
+                    self.assertTrue(state_path.is_file(), "secret-like refusal was not persisted")
                     saved = json.loads(state_path.read_text(encoding="utf-8"))
                     self.assertEqual(saved["worker_refusal"], {
                         "reason": "secret-like content",
@@ -69,6 +70,13 @@ class WorkerRefusalGuidanceTest(unittest.TestCase):
                     self.assertIn(path, brief)
                     self.assertNotIn(fixture_value, brief)
                     self.assertNotIn(fixture_value, state_path.read_text(encoding="utf-8"))
+
+    def test_other_unsafe_worker_results_are_not_mislabeled_as_secret_refusals(self):
+        message = "isolated worker result was not accepted: worker committed unsafe content at unsafe-link"
+        outdir = self.work / "prs" / "798" / "attempt"
+        with patch.object(pc, "provider_for_model", return_value=("fixture", {})), patch.object(pc, "ledger"):
+            pc._shared_agent_failure("fix", "fixture", 798, outdir, None, message)
+        self.assertFalse((self.work / "prs" / "798" / "STATE.json").exists())
 
     def test_runtime_assembled_fixture_is_allowed_but_complete_literal_is_refused(self):
         assembled_source = 'key = "ghp_" + "aB3" * 12\n'
