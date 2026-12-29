@@ -2289,7 +2289,8 @@ def preview_prs(pc):
     for row in prs:
         reason = None
         if not _pr_is_candidate(ctx, row):
-            reason = _stacked_reason(ctx, row) or "excluded by PR eligibility or saved workflow state"
+            stacked = _stacked_reason(ctx, row) if row.get("isCrossRepository") is False else None
+            reason = stacked or "excluded by PR eligibility or saved workflow state"
             number = row.get("number")
             label = getattr(pc, "NEEDS_PERSON_LABEL", "chain/needs-person")
             if (
