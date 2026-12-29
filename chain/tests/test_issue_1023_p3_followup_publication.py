@@ -163,6 +163,14 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_uncertain_lost_issue_answer_does_not_leave_the_claim_pending(self):
+        self.lose_issue_answer = True
+
+        self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
     def test_nonzero_issue_reply_after_create_is_confirmed_before_new_operation_scope(self):
         original = self.github_run
 
