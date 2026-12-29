@@ -285,6 +285,9 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     def dispatch():
         proc = send()
         if proc.returncode and details["action"] == "label-create":
+            observed = _observe_state(details, env=env)
+            if isinstance(observed, Confirmed):
+                return observed.value
             return {"returncode": proc.returncode, "stdout": ""}
         if proc.returncode:
             raise PendingEffect("GitHub state change requires reconciliation")
