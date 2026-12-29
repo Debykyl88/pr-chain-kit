@@ -482,6 +482,133 @@ def scan(source, *, include_context=False, scan_embedded=True):
         for target in targets:
             if isinstance(target, ast.Name):
                 command_values[target.id] = assignment.value
+
+    unknown_command_value = object()
+    command_events = {}
+    command_names = {}
+    for node in ast.walk(tree):
+        scope = next(iter(scope_chain(node)), None)
+        names = ()
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = tuple(name for target in targets for name in target_names(target))
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            names = (node.target.id,)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name) and node.func.attr in {"append", "extend", "insert"}):
+            names = (node.func.value.id,)
+        if names:
+            command_events.setdefault(scope, []).append(node)
+            command_names.setdefault(scope, set()).update(names)
+    for events in command_events.values():
+        events.sort(key=lambda event: (event.lineno, event.col_offset))
+
+    command_state_cache = {}
+
+    def static_command_value(node, values):
+        if isinstance(node, ast.Constant) and type(node.value) in (str, int, float):
+            return node.value
+        if isinstance(node, ast.Name):
+            return values.get(node.id, unknown_command_value)
+        if isinstance(node, ast.Starred):
+            return static_command_value(node.value, values)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            result = []
+            for item in node.elts:
+                value = static_command_value(item.value if isinstance(item, ast.Starred) else item, values)
+                if isinstance(item, ast.Starred) and isinstance(value, (list, tuple)):
+                    result.extend(value)
+                else:
+                    result.append(value)
+            return tuple(result) if isinstance(node, ast.Tuple) else result
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = static_command_value(node.left, values), static_command_value(node.right, values)
+            if type(left) is type(right) and type(left) in (str, list, tuple):
+                return left + right
+            return unknown_command_value
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for item in node.values:
+                if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                    parts.append(item.value)
+                elif isinstance(item, ast.FormattedValue):
+                    value = static_command_value(item.value, values)
+                    if value is unknown_command_value:
+                        return unknown_command_value
+                    parts.append(str(value))
+                else:
+                    return unknown_command_value
+            return "".join(parts)
+        if isinstance(node, ast.Call) and not node.keywords:
+            fn = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if fn in {"str", "int", "float"} and len(node.args) == 1:
+                value = static_command_value(node.args[0], values)
+                if value is unknown_command_value:
+                    return unknown_command_value
+                try:
+                    return {"str": str, "int": int, "float": float}[fn](value)
+                except (TypeError, ValueError, OverflowError):
+                    return unknown_command_value
+            if ast.unparse(node.func) == "shlex.split" and len(node.args) == 1:
+                value = static_command_value(node.args[0], values)
+                return shlex.split(value) if isinstance(value, str) else unknown_command_value
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "split" and not node.args:
+                value = static_command_value(node.func.value, values)
+                return value.split() if isinstance(value, str) else unknown_command_value
+        return unknown_command_value
+
+    def command_state_before(use_node, scope):
+        key = (scope, use_node.lineno, use_node.col_offset)
+        if key in command_state_cache:
+            return command_state_cache[key]
+        values = {}
+        for event in command_events.get(scope, ()):
+            if (event.lineno, event.col_offset) >= (use_node.lineno, use_node.col_offset):
+                break
+            if isinstance(event, (ast.Assign, ast.AnnAssign)):
+                targets = event.targets if isinstance(event, ast.Assign) else [event.target]
+                value = static_command_value(event.value, values) if event.value is not None else unknown_command_value
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        values[target.id] = value
+            elif isinstance(event, ast.AugAssign) and isinstance(event.target, ast.Name):
+                name = event.target.id
+                old, new = values.get(name, unknown_command_value), static_command_value(event.value, values)
+                if isinstance(event.op, ast.Add) and isinstance(old, list) and isinstance(new, (list, tuple)):
+                    old.extend(new)
+                elif isinstance(event.op, ast.Add) and isinstance(old, str) and isinstance(new, str):
+                    values[name] = old + new
+                else:
+                    values[name] = unknown_command_value
+            elif isinstance(event, ast.Call):
+                name = event.func.value.id
+                old = values.get(name, unknown_command_value)
+                args = [static_command_value(arg, values) for arg in event.args]
+                if not isinstance(old, list) or event.keywords:
+                    values[name] = unknown_command_value
+                elif event.func.attr == "append" and len(args) == 1:
+                    old.append(args[0])
+                elif event.func.attr == "extend" and len(args) == 1 and isinstance(args[0], (list, tuple)):
+                    old.extend(args[0])
+                elif event.func.attr == "insert" and len(args) == 2 and type(args[0]) is int:
+                    old.insert(args[0], args[1])
+                else:
+                    values[name] = unknown_command_value
+        command_state_cache[key] = values
+        return values
+
+    def command_values_before(use_node):
+        scopes = [*scope_chain(use_node), None]
+        values = {}
+        for scope in reversed(scopes):
+            state = command_state_before(use_node, scope)
+            for name in command_names.get(scope, ()):
+                values[name] = state.get(name, unknown_command_value)
+            for name in function_parameters.get(scope, ()):
+                values.setdefault(name, unknown_command_value)
+            values.update(state)
+        return values
+
     for _ in range(len(assignments) + 1):
         changed = False
         for assignment in assignments:
@@ -591,8 +718,38 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 return literal_text(node.func.value, seen)
         return None
 
-    def command_words(node, seen=None):
+    def command_is_bound(name, use_node):
+        return any(
+            name in command_names.get(scope, ()) or name in function_parameters.get(scope, ())
+            for scope in (*scope_chain(use_node), None)
+        )
+
+    def command_words(node, seen=None, *, use_node=None, split_text=True):
         seen = set() if seen is None else seen
+        if use_node is not None:
+            value = static_command_value(node, command_values_before(use_node))
+            if isinstance(value, (list, tuple)):
+                words = [str(item) if type(item) in (str, int, float) else None for item in value]
+            elif type(value) in (str, int, float):
+                try:
+                    words = shlex.split(str(value)) if split_text else [str(value)]
+                except ValueError:
+                    return []
+            elif isinstance(node, ast.Name) and command_is_bound(node.id, use_node):
+                return []
+            else:
+                words = None
+            if words is not None:
+                index = 0
+                while index + 1 < len(words):
+                    if words[index] in {"-c", "-e", "--command"} and words[index + 1]:
+                        try:
+                            nested = shlex.split(words[index + 1])
+                        except ValueError:
+                            nested = []
+                        words[index + 1:index + 2] = nested
+                    index += 1
+                return words
         if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
             return command_words(command_values[node.id], seen | {node.id})
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -623,8 +780,14 @@ def scan(source, *, include_context=False, scan_embedded=True):
             index += 1
         return words
 
-    def is_argv_command(node, seen=None):
+    def is_argv_command(node, seen=None, *, use_node=None):
         seen = set() if seen is None else seen
+        if use_node is not None:
+            value = static_command_value(node, command_values_before(use_node))
+            if isinstance(value, (list, tuple)):
+                return True
+            if isinstance(node, ast.Name) and command_is_bound(node.id, use_node):
+                return False
         if isinstance(node, (ast.List, ast.Tuple)):
             return True
         if isinstance(node, ast.Name) and node.id in command_values and node.id not in seen:
@@ -640,7 +803,6 @@ def scan(source, *, include_context=False, scan_embedded=True):
                    "asyncio.create_subprocess_shell"}
     argv_calls = {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
                   "subprocess.check_output"}
-    executable_calls = shell_calls | argv_calls | {"asyncio.create_subprocess_exec"}
     duration = re.compile(r"^(?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?$", re.IGNORECASE)
     option = re.compile(
         r"^-{1,2}([\w-]*(?:timeout|(?:max|connect|read|write|request|total)-time|wait|sleep|delay|interval|after|time-limit)[\w-]*)$",
@@ -655,22 +817,24 @@ def scan(source, *, include_context=False, scan_embedded=True):
         if not call.args:
             return ()
         if callee in shell_calls:
-            words = command_words(call.args[0])
+            words = command_words(call.args[0], use_node=call)
         elif callee in argv_calls:
             command = call.args[0]
             shell = any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant)
                         and keyword.value.value is True for keyword in call.keywords)
-            if is_argv_command(command) or shell:
-                words = command_words(command)
+            if is_argv_command(command, use_node=call) or shell:
+                words = command_words(command, use_node=call)
             else:
                 words = []
         elif callee == "asyncio.create_subprocess_exec":
-            words = [literal_text(argument) for argument in call.args]
+            words = []
+            for argument in call.args:
+                words.extend(command_words(argument, use_node=call, split_text=False))
         else:
             words = []
             for argument in call.args:
-                if is_argv_command(argument):
-                    words.extend(command_words(argument))
+                if is_argv_command(argument, use_node=call):
+                    words.extend(command_words(argument, use_node=call))
                 else:
                     text = literal_text(argument)
                     if text is not None:
