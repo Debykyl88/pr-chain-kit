@@ -15,10 +15,14 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import fixture_config  # noqa: E402
-import shared_publisher  # noqa: E402
-from shared_authority import GitPushRefStore, ResourceIdentity, SharedAuthority  # noqa: E402
-from shared_publisher import PendingEffect, Publisher  # noqa: E402
+fixture_config = importlib.import_module("fixture_config")
+shared_publisher = importlib.import_module("shared_publisher")
+shared_authority = importlib.import_module("shared_authority")
+GitPushRefStore = shared_authority.GitPushRefStore
+ResourceIdentity = shared_authority.ResourceIdentity
+SharedAuthority = shared_authority.SharedAuthority
+PendingEffect = shared_publisher.PendingEffect
+Publisher = shared_publisher.Publisher
 
 HEAD = "a" * 40
 RUN_ID = 51535381742
