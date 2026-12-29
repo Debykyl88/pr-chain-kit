@@ -32,6 +32,12 @@ def main():
     assert not re.search(r"(?m)^(nohup )?pr-chain loop|^pr-chain run \S+ --land", "\n".join(re.findall(r"```bash\n(.*?)```", skill.split("## Go live")[0], re.DOTALL))), "go-live in setup"
     for rule in ("Do not run `--land` or `pr-chain loop` until the user says so", "Never ask for a password or token", "NO-BUILD"):
         assert rule in skill, f"the skill lost a safety rule: {rule}"
+    for rule in (
+        "Search `gh issue list --state open` for an issue that tracks this setup work.",
+        "Never open the pull request with `Fixes #` blank or `N` as a placeholder.",
+        "ask the person to choose an issue or authorize creating one before opening the pull request",
+    ):
+        assert rule in skill, f"the setup PR workflow lost {rule!r}"
     for step in (
         "## 1. Requirements",
         "Python 3.14+",
