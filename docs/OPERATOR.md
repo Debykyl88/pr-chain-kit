@@ -749,7 +749,8 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 When an issue build ends `BUILD-FAILED` or `BLOCKED`, the chain posts a comment on the issue with the state, the reason,
 the branch if there is one, and how to retry. It posts once for each distinct state and reason. A dry run posts nothing.
 
-A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned, when its report lists at least one attempt.
+A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned, when `## Checks run` contains a nonempty
+line starting with `Attempt:` that describes an action and result. A line that names commits does not count as an attempt.
 The closing comment lists what the builder tried (its `Checks run`) and what it could not try (its `Not done`). Reopening the
 issue puts it back in the queue. A builder that could not run the steps ends `BLOCKED cannot run here: <what is missing>`, and
 the issue stays open.

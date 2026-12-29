@@ -4447,28 +4447,18 @@ def report_section(text, name):
     return m.group(1).strip() if m else ""
 
 
-# a line under "Checks run" that says what was not done, or only names commits; when in doubt the issue stays open
-NO_ATTEMPT = re.compile(
-    r"\W*(?:(?:none|nothing|n/?a)\b.*"
-    r"|.*\bcommits?\b.*"
-    r"|.*\b(?:read(?:ing)?|search(?:ed|ing)?)\b.*\b(?:code|source)\b.*"
-    r"|.*\b(?:unavailable|not\s+available|not\s+installed|forbidden|prohibited|not\s+configured|permission\s+denied)\b.*"
-    r"|.*\b(?:does(?:\s+not|n't)|do(?:\s+not|n't))\s+(?:allow|permit|authorize)\b.*"
-    r"|.*\bnot\s+(?:allowed|permitted|authorized)\b.*"
-    r"|no\s+(?:commands?|checks?|tests?|attempts?|steps?|reproductions?)\b.*"
-    r"|not\s+(?:run|executed|attempted|tested|performed|possible|able)\b.*"
-    r"|(?:could(?:\s+not|n't)|can(?:\s+not|not|n't)|unable\s+to)\s+"
-    r"(?:run|execute|attempt|test|perform|start|launch|open)\b.*)?\W*",
-    re.I,
-)
-
-
 def reproduction_failed(report):
-    """True when the builder ran something and the problem did not happen (#791). Words after the ending name what it could
-    not run, and a report with no attempt proves nothing: both leave the issue open."""
+    """True when an explicit attempt was listed and the issue steps did not reproduce (#791)."""
     *lines, ending = report.splitlines()
-    return (ending.strip().rstrip(".").casefold() == "blocked cannot reproduce"
-            and any(not NO_ATTEMPT.fullmatch(line) for line in report_section("\n".join(lines), "Checks run").splitlines()))
+    return (
+        ending.strip().rstrip(".").casefold() == "blocked cannot reproduce"
+        and any(
+            line.strip().casefold().startswith("attempt:")
+            and line.partition(":")[2].strip()
+            and not re.search(r"\bcommits?\b", line, re.I)
+            for line in report_section("\n".join(lines), "Checks run").splitlines()
+        )
+    )
 
 
 def close_unreproduced(n, report):
