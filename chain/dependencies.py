@@ -114,23 +114,58 @@ def _outside_details(text: str) -> str:
     visible_lines: list[str] = []
     fence_char = ""
     fence_length = 0
+    fence_base_indent = 0
+    list_content_indents: list[int] = []
     for line in text.splitlines(keepends=True):
         line_text = line.rstrip("\r\n")
+        indent_match = re.match(r"[ \t]*", line_text)
+        indent_text = indent_match.group(0)
+        indent = len(indent_text.expandtabs(4))
+        line_content = line_text[len(indent_text):]
         inside_fence = bool(fence_char)
         if fence_char:
-            closing = re.fullmatch(
-                rf" {{0,3}}{re.escape(fence_char)}{{{fence_length},}}[ \t]*", line_text
+            closing_indent = indent - fence_base_indent
+            closing = (
+                re.fullmatch(rf"{re.escape(fence_char)}{{{fence_length},}}[ \t]*", line_content)
+                if 0 <= closing_indent <= 3
+                else None
             )
             if closing:
                 fence_char = ""
                 fence_length = 0
+                fence_base_indent = 0
         else:
-            opening = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", line_text)
+            if line_text.strip():
+                while list_content_indents and list_content_indents[-1] > indent:
+                    list_content_indents.pop()
+            content_indent = next(
+                (value for value in reversed(list_content_indents) if value <= indent),
+                None,
+            )
+            opening_allowed = (
+                indent <= 3
+                if content_indent is None
+                else 0 <= indent - content_indent <= 3
+            )
+            opening = re.match(r"(`{3,}|~{3,})(.*)$", line_content) if opening_allowed else None
             if opening and (opening.group(1)[0] != "`" or "`" not in opening.group(2)):
                 fence_char = opening.group(1)[0]
                 fence_length = len(opening.group(1))
+                fence_base_indent = content_indent or 0
                 inside_fence = True
-        if inside_fence or line_text.startswith(("    ", "\t")):
+            else:
+                list_marker = re.match(r"(?:[-+*]|\d+[.)])([ \t]+)", line_content)
+                if list_marker and (indent <= 3 or content_indent is not None):
+                    content_indent = indent
+                    for char in list_marker.group(0):
+                        content_indent += 4 - content_indent % 4 if char == "\t" else 1
+                    list_content_indents.append(content_indent)
+                    indented_code = False
+                else:
+                    indented_code = (
+                        indent >= (content_indent + 4 if content_indent is not None else 4)
+                    )
+        if inside_fence or (not fence_char and indented_code):
             visible_lines.append("".join("\n" if char == "\n" else "\r" if char == "\r" else " " for char in line))
         else:
             visible_lines.append(line)
