@@ -163,6 +163,24 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_nonzero_issue_reply_after_create_is_confirmed_before_new_operation_scope(self):
+        original = self.github_run
+
+        def create_then_error(args, **kwargs):
+            result = original(args, **kwargs)
+            if list(args[:2]) == ["issue", "create"] and result.returncode == 0:
+                return subprocess.CompletedProcess(result.args, 1, "", "response lost after issue creation")
+            return result
+
+        with patch.object(pc.github, "run", create_then_error):
+            with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+                self.run_followup()
+            with patch.object(pc, "current_shared_operation_scope", return_value="next-run"):
+                self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
 
 if __name__ == "__main__":
     raise SystemExit(unittest.main())

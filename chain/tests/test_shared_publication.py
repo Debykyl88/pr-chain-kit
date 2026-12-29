@@ -274,6 +274,32 @@ class SharedPublicationTests(unittest.TestCase):
         self.assertEqual(created, ["chain/review"])
         self.assertEqual(applied, {"chain/review", "triage"})
 
+    def test_cli_label_create_recovers_nonzero_lost_reply(self):
+        import github
+        from unittest.mock import patch
+
+        snapshot = self.claim(42)
+        authority = self.hosts[0]
+        command = ["gh", "label", "create", "chain/review", "-R", self.slug, "--force"]
+        labels, sends = set(), []
+
+        def send():
+            sends.append(True)
+            labels.add("chain/review")
+            return subprocess.CompletedProcess(command, 1, "", "response lost after label creation")
+
+        def read(args, **_kwargs):
+            return subprocess.CompletedProcess(args, 0, json.dumps({"name": "chain/review"}), "")
+
+        with patch.object(github, "run", read):
+            receipt = shared_publisher.publish_state_change(
+                Publisher(authority, snapshot), command, send, repo=self.slug, operation_id="lost-label-reply"
+            )
+
+        self.assertEqual(receipt.returncode, 0)
+        self.assertEqual(sends, [True])
+        self.assertIsNone(authority.read(snapshot.record.resource).record.pending_effect)
+
     def test_heartbeat_fields_update_between_progress_comments(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
