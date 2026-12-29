@@ -1041,6 +1041,30 @@ def test_dependency_classifier_ignores_details_tags_in_inline_code() -> None:
     assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
 
 
+def test_dependency_classifier_does_not_count_duplicate_package_rows_twice() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): update group with 2 updates",
+            "body": (
+                "| Package | From | To |\n"
+                "| --- | --- | --- |\n"
+                "| `foo` | `v1.0.0` | `v1.0.1` |\n"
+                "Updates foo from 1.0.0 to 1.0.1."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "unknown" and result.needs_human, result
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
