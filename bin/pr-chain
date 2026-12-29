@@ -891,81 +891,36 @@ def agent_run_count(pr):
 
 
 def last_agent_runs():
-    """{PR number: UTC sort key for its latest agent run}; None marks an unparseable run time."""
+    """Map each PR to its latest agent row's UTC time and ledger index; missing offsets have no UTC time."""
     try:
-        lines = LEDGER.read_text().splitlines()
+        lines = LEDGER.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         return {}
-    events = []
-    invalid = set()
+    last = {}
     for index, line in enumerate(lines):
         if '"agent"' not in line:
             continue
         try:
             row = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if (
             not isinstance(row, dict)
             or row.get("stage") != "agent"
             or type(row.get("pr")) is not int
+            or not isinstance(row.get("ts"), str)
         ):
             continue
-        if not isinstance(row.get("ts"), str):
-            invalid.add(row["pr"])
-            continue
+        at = None
         try:
             parsed = datetime.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S%z")
-            if parsed.utcoffset() is None:
-                raise ValueError("timestamp has no offset")
-            at = parsed.timestamp()
-            events.append({"index": index, "pr": row["pr"], "at": at})
-            continue
+            if parsed.utcoffset() is not None:
+                at = parsed.timestamp()
         except (ValueError, OverflowError, OSError):
             pass
-        try:
-            parsed = time.strptime(row["ts"], "%Y-%m-%dT%H:%M:%S")
-            choices = {}
-            for isdst in (0, 1):
-                candidate = time.mktime(tuple(parsed[:8]) + (isdst,))
-                if time.localtime(candidate)[:6] == parsed[:6]:
-                    choices[isdst] = candidate
-            at = time.mktime(parsed)
-        except (ValueError, OverflowError, OSError):
-            invalid.add(row["pr"])
-            continue
-        events.append({
-            "index": index,
-            "pr": row["pr"],
-            "date": parsed[:3],
-            "wall": parsed[:6],
-            "choices": choices,
-            "at": at,
-        })
-
-    fold_after = {}
-    previous_ambiguous = {}
-    for event in events:
-        choices = event.get("choices", {})
-        date = event.get("date")
-        if len(choices) != 2:
-            continue
-        previous = previous_ambiguous.get(date)
-        if previous and event["wall"] <= previous["wall"]:
-            fold_after.setdefault(date, event["index"])
-        previous_ambiguous[date] = event
-
-    last = {}
-    for event in events:
-        choices = event.get("choices", {})
-        date = event.get("date")
-        if len(choices) == 2 and date in fold_after:
-            isdst = 0 if event["index"] >= fold_after[date] else 1
-            event["at"] = choices[isdst]
-        timestamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(event["at"]))
-        last[event["pr"]] = max(last.get(event["pr"], ""), timestamp)
-    for pr in invalid:
-        last[pr] = None
+        previous = last.get(row["pr"])
+        if at is None or previous is None or previous[0] is None or at >= previous[0]:
+            last[row["pr"]] = (at, index)
     return last
 
 
