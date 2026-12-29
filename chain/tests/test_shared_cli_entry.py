@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from template_config import copy_template
+
 ROOT = Path(__file__).resolve().parents[2]
-PROPOSED = ROOT / "docs" / "specs" / "github-coordination" / "proposed"
 
 
 class SharedCliEntryTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class SharedCliEntryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="shared-cli-entry-") as temp:
             scratch = Path(temp)
             config_dir = scratch / "config"
-            shutil.copytree(PROPOSED, config_dir)
+            copy_template(config_dir)
 
             settings_path = config_dir / "settings.json"
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -141,7 +141,7 @@ class SharedCliEntryTests(unittest.TestCase):
                 "import json, sys\n"
                 f"slug={slug!r}\n"
                 "args=sys.argv[1:]\n"
-                "issue={'number':17,'title':'urgent fixture','body':'fixture issue','state':'OPEN',"
+                "issue={'number':17,'title':'urgent fixture','body':'Repro: run the fixture','state':'OPEN',"
                 "'state_reason':None,'labels':[{'name':'bug'},{'name':'priority/p1'}],"
                 "'assignees':[],'user':{'login':'fixture'},'created_at':'2026-01-01T00:00:00Z'}\n"
                 "pr={'number':71,'title':'lower priority fixture','body':'','state':'open','draft':False,"
@@ -159,6 +159,8 @@ class SharedCliEntryTests(unittest.TestCase):
                 "if args[:2]==['api','graphql']:\n"
                 " emit({'data':{'repository':{'pullRequests':{'nodes':[{'number':71,'reviewDecision':None,"
                 "'mergeStateStatus':'CLEAN','closingIssuesReferences':{'nodes':[]}}],"
+                "'pageInfo':{'hasNextPage':False,'endCursor':None}},"
+                "'issues':{'nodes':[{'number':17,'issueDependenciesSummary':{'blockedBy':0}}],"
                 "'pageInfo':{'hasNextPage':False,'endCursor':None}}}}}); raise SystemExit(0)\n"
                 "if args[:1]==['api']:\n"
                 " path=next((x for x in args[1:] if x=='user' or x.startswith('repos/') or x=='rate_limit'),'')\n"
@@ -167,6 +169,7 @@ class SharedCliEntryTests(unittest.TestCase):
                 "'graphql':{'remaining':5000,'limit':5000,'reset':0}}}); raise SystemExit(0)\n"
                 " if path.startswith('repos/'+slug+'/pulls?'): value=[pr]\n"
                 " elif path.startswith('repos/'+slug+'/issues?'): value=[issue]\n"
+                " elif path=='repos/'+slug+'/issues/17': value=issue\n"
                 " else: print('unexpected fixture API '+path,file=sys.stderr); raise SystemExit(2)\n"
                 " if '-i' in args: emit_include(value)\n"
                 " else: emit(value)\n"
@@ -177,7 +180,7 @@ class SharedCliEntryTests(unittest.TestCase):
             gh.chmod(0o755)
 
             config_dir = scratch / "config"
-            shutil.copytree(PROPOSED, config_dir)
+            copy_template(config_dir)
             settings_path = config_dir / "settings.json"
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
             settings["repo"].update(slug=slug, checkout=str(checkout), default_branch="main", python=sys.executable)

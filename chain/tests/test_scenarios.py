@@ -107,15 +107,25 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
         f = pc.WORK / "prs" / "1" / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(body)
     pc.STOPFILE.parent.mkdir(parents=True, exist_ok=True)
     pc.STOPFILE.write_text("stop") if stop else pc.STOPFILE.unlink(missing_ok=True)
-    pc.pr_info = lambda pr: info
+    pc.pr_info = lambda pr, **_kwargs: info
     pc.branch_head = lambda i: heads if heads and not rs else st["head"]  # heads: the head once every review ran
     pc.fetch = lambda i: "m"
     pc.release = lambda pr: None
-    def fold_(pr, i):
+    def fold_(pr, i, *, force=False):
         if fred[0]:
             fred[0] = False; raise getattr(pc, "FoldRed", RuntimeError)("FAILED tests/unit/test_x.py::t - assert 1 == 2")
         return st["head"] if fold else None
     pc.fold = fold_
+
+    def fold_or_red(pr, force=False, fresh=False):
+        try:
+            return pc.fold(pr, pc.pr_info(pr, fresh=fresh), force=force)
+        except pc.FoldRed as exc:
+            return exc
+        except pc.FoldResource as exc:
+            return exc
+
+    pc.fold_or_red = fold_or_red
     k = [0]
     def vfile(v, body="- P1 x.py:1 - x - y"):
         k[0] += 1; vp = tmp / f"v{k[0]}.md"; vp.write_text(f"{v}\nhead {st['head']}\nFindings:\n{body}\n"); return vp
@@ -139,7 +149,9 @@ def scenario(name, want, reviews=(("review", "PASS"), ("gate", "PASS")), fixes=(
     reruns = list(rerun)
     pc.ci_red = lambda pr, head: [{"name": "ci/tests"}] if reds and reds.pop(0) else []
     pc.ci_rerun = lambda pr, head, bad: bool(reruns and reruns.pop(0))
-    pc.ci_findings = lambda pr, rnd, head, bad: vfile("FAIL", "- P1 ci:0 - required CI check `ci/tests` is red")
+    pc.ci_findings = lambda pr, rnd, head, bad, foreign=None, main=None: vfile(
+        "FAIL", "- P1 ci:0 - required CI check `ci/tests` is red"
+    )
     pc.finding_key = (lambda t: "same") if flags.pop("same_findings", False) else (lambda t: t)
     pc.ui_review = lambda pr, rnd, head, a: (us.pop(0), vfile("ui"), head)
     pc.human_gate = lambda pr, head, ui_vp, a, **kw: pc.die(pr, "AWAIT-HUMAN", "screenshots posted")
@@ -309,6 +321,14 @@ scenario("redesign tried twice already: STUCK, no more agent runs", "STUCK",
 scenario("the redesign agent is blocked: STUCK", "STUCK",
          pre_state=dict(status="RESTING", head="h0", reviewed_head="h0", last_verdict="FAIL", rest_total=6), pre_files=old,
          reviews=[], fixes=["fixer said BLOCKED the class needs a product decision"])
+# #1034: a pause leaves an unreviewed fix behind, so the count of failed reviews decides right after the next one fails
+for failed, brief in ((8, "redesign.md"), (7, None)):
+    pc.LEDGER.write_text((json.dumps({"pr": 1, "stage": "verdict", "kind": "review", "verdict": "FAIL"}) + "\n") * failed)
+    scenario(f"paused with an unreviewed fix, then failed review {failed} in a row: {brief or 'the fixer'}, review, audit, merge", "MERGED",
+             pre_state={"status": "RESTING", "head": "h0", "reviewed_head": "h9", "last_verdict": "FAIL", "rest_total": 2}, pre_files=old,
+             reviews=[("review", "FAIL"), R, G], fixes=["OK"])
+    check(f"{failed} failed reviews in a row: the brief of the first fix", [kw.get("prompt") for kw in FIXKW], [brief])
+pc.LEDGER.unlink()
 # STUCK means this head is unfixable as designed, not that the PR is cursed: a real new push lifts it
 scenario("STUCK at an old head: a real new push lifts it, then review, gate, merge", "MERGED",
          pre_state=dict(status="STUCK", head="h9", stuck_head="h9", rest_total=6, redesigns=2), pre_files=old)
@@ -341,6 +361,14 @@ check("pick: retry cap is free once a person removed the label", free(dict(P, la
 pc.gh_json = saved_gh_json
 # ---------------------------------------------------------------- very low limits: an agent that can never finish
 F = ("review", "FAIL")
+# the end text says "pushed" only after a push (#824)
+for last_fix, claims in (("OK", True), ("fixer said BLOCKED x", False)):
+    said, quiet = [], pc.log
+    pc.log = said.append
+    scenario(f"round cap, the last fixer: {last_fix}", "RESTING", reviews=[("review", "FAIL")] * 4, fixes=["OK"] * 3 + [last_fix])
+    pc.log = quiet
+    check(f"round cap, the last fixer: {last_fix}: the text", ["the last fix is pushed" in line for line in said if "round cap" in line],
+          [claims])
 scenario("max_rounds 1, the review always fails: RESTING after one round", "RESTING", reviews=[F], fixes=["OK"], max_rounds=1)
 scenario("max_audits 1, the gate always fails: RESTING after one gate", "RESTING",
          reviews=[R, ("gate", "FAIL"), R], fixes=["OK"], max_audits=1)
@@ -571,7 +599,7 @@ for name, gh, move, signal, want, diff in (
         ("main-only move, approved: no new gate, label kept", "m" * 40, True, "approved", [], (0, "")),
         ("real changes to a UI file since the approved head: label removed", "n" * 40, False, "approved", ["remove", "comment"], (0, f"x.py\0{ui_file}\0")),
         ("real changes, diff unreadable: label removed", "n" * 40, False, "approved", ["remove", "comment"], (128, "")),
-        ("real changes, no UI file: approval stands, note posted", "n" * 40, False, "approved", ["comment"], (0, "bin/x.py\0tests/t.py\0")),
+        ("real changes, no UI file: old approval removed", "n" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0tests/t.py\0")),
         # review of kit #23: a --no-gate run reaches the gate with no audit of the new head: nothing may carry the approval to it
         ("real changes, no UI file, no audit PASS at the new head: label removed", "u" * 40, False, "approved", ["remove", "comment"], (0, "bin/x.py\0")),
         # round 2: an audit of an OLDER head (main merged since, no addendum) does not cover this one
@@ -983,7 +1011,7 @@ cf.unlink(); check("tripwire: a deleted file stops", g7.cfg_damage({"a": "1"}, g
 cf.write_text("{not json"); check("tripwire: an unreadable file stops", g7.cfg_damage({"a": "1"}, g7.cfg_snapshot())[0], ["the file is unreadable"])
 cf.write_text(json.dumps(base)); check("tripwire: snapshots hold digests, never values", "k1" in json.dumps(g7.cfg_snapshot()), False)
 
-# the 45-minute fresh-push rule must not block the chain's own fixer pushes (replay 01:46: 813/954/1012 blocked after the tripwire)
+# the fresh-push wait must not block the chain's own fixer pushes (replay 01:46: 813/954/1012 blocked after the tripwire)
 g8 = load_scenario_module("pc8")
 g8.LEDGER = tmp / "ledger8.jsonl"; g8.LEDGER.write_text(json.dumps({"pr": 1, "stage": "push", "head": "abc123"}) + "\n")
 check("chain_pushed: a head the chain pushed", g8.chain_pushed("abc123"), True)
@@ -1109,7 +1137,7 @@ pushes18 = []
 pc18 = types.SimpleNamespace(finding_key=g18.finding_key,
                               push_ready_review_fix=lambda *args: (pushes18.append(args), ("h2", "pushed"))[1])
 ctx18 = types.SimpleNamespace(pc=pc18, pr=18, a=types.SimpleNamespace(fix_model="model"),
-                              counts={"rounds": 2}, vp=tmp / "verdict18.md",
+                              counts={"rounds": 2}, vp=tmp / "verdict18.md", src="review replaced by red CI",
                               prev_key=g18.finding_key("PASS\nhead head\n"), head="head", fixed_in=fixdir18, why="")
 check("same_findings: a completed review-fix is validated and ends the repeated-finding lap",
       (steps18.same_findings(ctx18, {}), pushes18, ctx18.why.startswith("the same findings came back")),

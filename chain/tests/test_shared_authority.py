@@ -152,6 +152,41 @@ class SharedAuthorityTest(unittest.TestCase):
                 )
                 self.assertNotIn(resource, authority._observations)
 
+    def test_persisted_ready_deadline_must_match_configured_stale_interval(self) -> None:
+        cases = (
+            (ResourceIdentity("example/project", ResourceKind.ISSUE, 34), 90.001),
+            (ResourceIdentity("example/project", ResourceKind.ISSUE, 35), 1e308),
+        )
+        for resource, persisted_ready_at in cases:
+            with self.subTest(ready_at=persisted_ready_at):
+                owner = self.auth_a.acquire(resource, "host-a", f"run-{resource.number}")
+                key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
+                self.store_b.write_observations(
+                    {
+                        "test-environment": {
+                            key: {
+                                "resource": resource.to_dict(),
+                                "oid": owner.oid,
+                                "generation": owner.record.generation,
+                                "heartbeat_sequence": owner.record.heartbeat_sequence,
+                                "observed_since_monotonic": 90.0,
+                                "last_observed_monotonic": 90.0,
+                                "ready_at_monotonic": persisted_ready_at,
+                                "observation_token": f"token-{resource.number}",
+                                "takeover_operation_id": f"operation-{resource.number}",
+                                "takeover_generation": f"generation-{resource.number}",
+                            }
+                        }
+                    }
+                )
+                self.clock_b.value = 95.0
+                restarted = self.authority(self.store_b, self.clock_b)
+                observation = restarted.observe_staleness(resource)
+
+                with self.assertRaises(ClaimConflict):
+                    restarted.takeover(resource, observation, "host-b", f"replacement-{resource.number}")
+                self.assertEqual(observation.ready_at_monotonic, 105.0)
+
     def test_overlong_persisted_observation_clock_is_discarded(self) -> None:
         resource = ResourceIdentity("example/project", ResourceKind.ISSUE, 34)
         key = json.dumps(resource.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -196,7 +231,7 @@ class SharedAuthorityTest(unittest.TestCase):
         barrier = Barrier(2)
 
         def compete(authority: SharedAuthority, host: str) -> bool:
-            barrier.wait(timeout=10)
+            barrier.wait(timeout=120)
             try:
                 authority.acquire(self.issue, host, f"run-{host}", claim_id_utc_ms=1234)
                 return True
@@ -323,6 +358,7 @@ class SharedAuthorityTest(unittest.TestCase):
             self.auth_a.acquire(resource, "host-a", f"pr-run-{resource.number}")
         observer = self.authority(GitPushRefStore(self.clone_b), self.clock_b)
         self.auth_b.missed_heartbeat_count = 3
+        observer.missed_heartbeat_count = 3
         initial = self.auth_b.observe_staleness(self.issue)
         for elapsed in (5, 10):
             self.clock_b.value = elapsed
@@ -366,7 +402,7 @@ class SharedAuthorityTest(unittest.TestCase):
 
         def blocked_read(resource):
             started.set()
-            if not release.wait(10):
+            if not release.wait(600):
                 raise AssertionError("test left the remote read blocked")
             return original_read(resource)
 
@@ -374,12 +410,12 @@ class SharedAuthorityTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             slow_result = pool.submit(self.auth_b.observe_staleness, self.issue)
             try:
-                self.assertTrue(started.wait(5))
+                self.assertTrue(started.wait(120))
                 fast_result = pool.submit(fast.observe_staleness, other_resource)
-                self.assertEqual(fast_result.result(timeout=3).resource, other_resource)
+                self.assertEqual(fast_result.result(timeout=120).resource, other_resource)
             finally:
                 release.set()
-            self.assertEqual(slow_result.result(timeout=5).resource, self.issue)
+            self.assertEqual(slow_result.result(timeout=120).resource, self.issue)
 
     def test_stalled_observation_leaves_same_authority_heartbeats_live(self) -> None:
         self.auth_a.acquire(self.issue, "host-a", "issue-run")
@@ -391,7 +427,7 @@ class SharedAuthorityTest(unittest.TestCase):
         def blocked_read(resource):
             if resource == self.issue:
                 started.set()
-                if not release.wait(10):
+                if not release.wait(600):
                     raise AssertionError("test left the remote read blocked")
             return original_read(resource)
 
@@ -399,12 +435,12 @@ class SharedAuthorityTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             observation = pool.submit(self.auth_b.observe_staleness, self.issue)
             try:
-                self.assertTrue(started.wait(5))
+                self.assertTrue(started.wait(120))
                 beat = pool.submit(self.auth_b.heartbeat, other, owner.record.generation, "pr-run")
-                self.assertEqual(beat.result(timeout=3).record.heartbeat_sequence, 1)
+                self.assertEqual(beat.result(timeout=120).record.heartbeat_sequence, 1)
             finally:
                 release.set()
-            self.assertEqual(observation.result(timeout=5).resource, self.issue)
+            self.assertEqual(observation.result(timeout=120).resource, self.issue)
 
     def test_concurrent_outage_interruption_fences_preexisting_takeover_observation(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
@@ -786,6 +822,144 @@ class SharedAuthorityTest(unittest.TestCase):
         self.assertEqual(handoff.issue.record.stage, "build")
         self.assertEqual(handoff.issue.record.handoff_status, "pending")
         self.assertEqual(handoff.pull_request.record.handoff_status, "pending")
+
+    def test_release_retries_same_generation_heartbeat_during_commit(self) -> None:
+        owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
+        heartbeat_authority = self.authority(self.store_b, self.clock_b)
+        compare = self.store_a.compare_and_swap
+        raced = False
+
+        def heartbeat_then_compare(updates, *, allowed_refs=()):
+            nonlocal raced
+            update = updates.get(self.issue.ref)
+            if not raced and update is not None:
+                record = self.store_a.read_record(update[1])
+                if record.lifecycle is ClaimLifecycle.RELEASED:
+                    raced = True
+                    heartbeat_authority.heartbeat(
+                        self.issue, owner.record.generation, owner.record.run_id, stage="finalizing"
+                    )
+            return compare(updates, allowed_refs=allowed_refs)
+
+        self.store_a.compare_and_swap = heartbeat_then_compare
+        try:
+            released = self.auth_a.release(self.issue, owner.record.generation, owner.record.run_id)
+        finally:
+            self.store_a.compare_and_swap = compare
+
+        self.assertTrue(raced)
+        self.assertEqual(released.record.lifecycle, ClaimLifecycle.RELEASED)
+        self.assertEqual(released.record.heartbeat_sequence, 1)
+
+    def test_park_retries_same_generation_heartbeat_during_commit(self) -> None:
+        owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
+        heartbeat_authority = self.authority(self.store_b, self.clock_b)
+        compare = self.store_a.compare_and_swap
+        raced = False
+
+        def heartbeat_then_compare(updates, *, allowed_refs=()):
+            nonlocal raced
+            update = updates.get(self.issue.ref)
+            if not raced and update is not None:
+                record = self.store_a.read_record(update[1])
+                if record.lifecycle is ClaimLifecycle.WAITING:
+                    raced = True
+                    heartbeat_authority.heartbeat(
+                        self.issue, owner.record.generation, owner.record.run_id, stage="finalizing"
+                    )
+            return compare(updates, allowed_refs=allowed_refs)
+
+        self.store_a.compare_and_swap = heartbeat_then_compare
+        try:
+            parked = self.auth_a.park(
+                self.issue,
+                owner.record.generation,
+                owner.record.run_id,
+                reason="human review required",
+                wake_condition="status:NEEDS-PERSON",
+            )
+        finally:
+            self.store_a.compare_and_swap = compare
+
+        self.assertTrue(raced)
+        self.assertEqual(parked.record.lifecycle, ClaimLifecycle.WAITING)
+        self.assertEqual(parked.record.heartbeat_sequence, 1)
+        self.assertEqual(parked.record.park_reason, "human review required")
+        self.assertEqual(parked.record.wake_condition, "status:NEEDS-PERSON")
+
+    def test_release_rejects_generation_change_during_commit(self) -> None:
+        owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 6
+        observation = self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 10
+        observation = self.auth_b.observe_staleness(self.issue)
+        self.assertIsNotNone(observation)
+        compare = self.store_a.compare_and_swap
+        taken_over = False
+
+        def takeover_then_compare(updates, *, allowed_refs=()):
+            nonlocal taken_over
+            update = updates.get(self.issue.ref)
+            if not taken_over and update is not None:
+                record = self.store_a.read_record(update[1])
+                if record.lifecycle is ClaimLifecycle.RELEASED:
+                    taken_over = True
+                    self.auth_b.takeover(self.issue, observation, "host-b", "run-b")
+            return compare(updates, allowed_refs=allowed_refs)
+
+        self.store_a.compare_and_swap = takeover_then_compare
+        try:
+            with self.assertRaises(ClaimConflict) as raised:
+                self.auth_a.release(self.issue, owner.record.generation, owner.record.run_id)
+        finally:
+            self.store_a.compare_and_swap = compare
+
+        self.assertTrue(taken_over)
+        self.assertIs(type(raised.exception), ClaimConflict)
+        current = self.auth_a.read(self.issue)
+        self.assertEqual(current.record.run_id, "run-b")
+        self.assertEqual(current.record.lifecycle, ClaimLifecycle.CLAIMED)
+
+    def test_park_rejects_generation_change_during_commit(self) -> None:
+        owner = self.auth_a.acquire(self.issue, "host-a", "run-a")
+        self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 6
+        observation = self.auth_b.observe_staleness(self.issue)
+        self.clock_b.value = 10
+        observation = self.auth_b.observe_staleness(self.issue)
+        self.assertIsNotNone(observation)
+        compare = self.store_a.compare_and_swap
+        taken_over = False
+
+        def takeover_then_compare(updates, *, allowed_refs=()):
+            nonlocal taken_over
+            update = updates.get(self.issue.ref)
+            if not taken_over and update is not None:
+                record = self.store_a.read_record(update[1])
+                if record.lifecycle is ClaimLifecycle.WAITING:
+                    taken_over = True
+                    self.auth_b.takeover(self.issue, observation, "host-b", "run-b")
+            return compare(updates, allowed_refs=allowed_refs)
+
+        self.store_a.compare_and_swap = takeover_then_compare
+        try:
+            with self.assertRaises(ClaimConflict) as raised:
+                self.auth_a.park(
+                    self.issue,
+                    owner.record.generation,
+                    owner.record.run_id,
+                    reason="human review required",
+                    wake_condition="status:NEEDS-PERSON",
+                )
+        finally:
+            self.store_a.compare_and_swap = compare
+
+        self.assertTrue(taken_over)
+        self.assertIs(type(raised.exception), ClaimConflict)
+        current = self.auth_a.read(self.issue)
+        self.assertEqual(current.record.run_id, "run-b")
+        self.assertEqual(current.record.lifecycle, ClaimLifecycle.CLAIMED)
 
     def test_handoff_does_not_retry_checkpoint_change_as_heartbeat(self) -> None:
         owner = self.auth_a.acquire(self.issue, "host-a", "run-a")

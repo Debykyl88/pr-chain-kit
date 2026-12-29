@@ -12,6 +12,7 @@ Terminal screenshots: {{TERM_SHOTS}}
 
 <!--PR_FOCUS-->
 
+{{FIXER_EVIDENCE}}
 {{GUIDE}}
 
 ## What the scratch stack can and cannot show (know this before you plan)
@@ -39,7 +40,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
       A proof stages replies, peers and timing against the real built frontend and saves screenshots. Read its first 30 lines
       and `grep -n "process.env" <proof file>` for its switches (a scenario filter, a build folder, a browser path). {{WT}} is your own
       disposable worktree: building in it is allowed. From `{{WT}}/{{FE}}` run
-      `npm run build 2>&1 | tail -5` (skip when `dist/` exists) and
+      `npm run build 2>&1 | tail -5` (skip when `dist/index.html` exists; only the project's build folder is writable there) and
       `{{PW_CACHE}} HOME={{SCRATCH_HOME}}{{ENV}} <scenario switch> node tests/<proof>.mjs {{DIR}}/proof 2>&1 | tail -30`
       (the scenario switch is an env variable such as `HISTORY_PROOF_SCENARIOS=<scenario name>`; the browsers path is needed because the scratch HOME has no browser).
       Then copy the one or two proof screenshots that show the behavior to `{{SHOTS}}/proof-<name>.png`: only PNG files at the
@@ -83,7 +84,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
 
 | First line | Use it when |
 |---|---|
-| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens (#790 passed on an error screen that never showed the change). |
+| `PASS` | THE shot shows this PR's changed behavior (live or staged) and no P0, P1 or P2 was found. Never PASS on unrelated screens. |
 | `FAIL` | a shot you took shows a P0, P1 or P2 that this PR's diff causes. |
 | `STACK-BROKEN` | The tools broke, not the PR: the terminal screenshot tool exited 2, or (Kind A) only after this: you waited 60 seconds and reloaded once, the stack still shows a version-mismatch banner, a session that never starts, or a blank or error page, AND you cannot tie that to a line in this PR's diff. Paste the last relevant line of engine.log and web.log. A broken stack is never a FAIL finding. For Kind B use the proof (2b) instead; a broken stack does not stop it. |
 

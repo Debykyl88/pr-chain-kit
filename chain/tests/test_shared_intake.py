@@ -1,18 +1,252 @@
 """Shared intake chooses among available resources before starting workers."""
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import github
 import shared_steps
 from shared_authority import ClaimLifecycle, ResourceIdentity, ResourceKind
 
 
 class SharedIntakeTest(unittest.TestCase):
+    def test_automatic_picker_scans_issue_pages_beyond_ten(self):
+        client = object.__new__(github.Client)
+        client.repo = "sample/example"
+
+        def issue_page(path, max_age, project, stale):
+            page = int(parse_qs(urlsplit(path).query).get("page", ["1"])[0])
+            rows = [{"number": (page - 1) * 100 + offset, "state": "open", "labels": [], "assignees": []}
+                    for offset in range(1, 101)]
+            link = (f'<https://api.github.com/repos/sample/example/issues?state=open&per_page=100&page={page + 1}>'
+                    '; rel="next"' if page < 11 else "")
+            return {"body": project(rows), "link": link}
+
+        client._get = issue_page
+        self.pc.gh_client = lambda: client
+
+        self.assertEqual(len(shared_steps._open_issues(self.ctx)), 1100)
+
+    def test_automatic_picker_skips_issue_with_open_native_blocker(self):
+        self.add_issue(671, "ready")
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_closed_blockers_pass_but_one_open_blocker_holds(self):
+        self.add_issue(20, "ready")
+        self.add_issue(21, "ready")
+        self.blockers[20] = [{"number": 42, "state": "CLOSED"}]
+        self.blockers[21] = [{"number": 42, "state": "CLOSED"}, {"number": 43, "state": "OPEN"}]
+
+        candidates = shared_steps._eligible_issues(self.ctx, self.prs)
+        self.assertEqual([issue["number"] for issue in candidates], [20])
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 20)
+
+    def test_automatic_picker_skips_handoff_retry_with_open_native_blocker(self):
+        _parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready")
+        self.blockers[34] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+
+    def test_blocked_handoff_retry_keeps_the_repro_mark(self):
+        _parked, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug", "status/needs-repro")
+        self.bodies[34] = "## Root cause\nThe cache key is stale."
+        self.blockers[34] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertFalse(selected and selected.get("number") == 34 and selected.get("handoff_retry"))
+        self.assertEqual(self.issues[-1]["labels"], ["ready", "bug", "status/needs-repro"])
+        self.assertFalse(any("--remove-label" in call for call in self.label_updates), self.label_updates)
+
+    def test_dependency_read_failure_fails_closed_and_logs_retry_reason(self):
+        self.add_issue(671, "ready")
+        self.blockers[671] = RuntimeError("dependency API unavailable")
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertTrue(any("issue #671" in line and "dependency" in line for line in self.logs), self.logs)
+
+    def test_dependency_managed_label_does_not_override_independent_holds(self):
+        self.add_issue(671, "managed", "dependency-blocked", "blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertEqual(self.label_updates, [])
+
+    def test_dependency_blocked_alias_does_not_discard_general_selection_hold(self):
+        self.pick["dependency_blocked_label"] = "blocked"
+        self.add_issue(671, "managed", "blocked")
+        self.blockers[671] = []
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_dependency_managed_issue_preserves_human_unsupported_and_triage_holds(self):
+        for hold in ("manual-hold", "status/ready-for-human", "status/unsupported", "status/needs-approval",
+                     "status/needs-triage"):
+            with self.subTest(hold=hold):
+                self.issues.clear()
+                self.label_updates.clear()
+                self.pick["blocked_labels"].append(hold)
+                self.add_issue(671, "managed", "dependency-blocked", hold)
+                self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+                self.assertIsNone(shared_steps._choose(self.ctx))
+                self.assertEqual(self.label_updates, [])
+
+    def test_default_workflow_keeps_approval_hold_on_managed_issue(self):
+        workflow_path = Path(__file__).resolve().parents[2] / "docs/specs/github-coordination/proposed/workflow.json"
+        settings = json.loads(workflow_path.read_text())["nodes"]["shared_pick_issue"]["settings"]
+        self.pick.update(settings)
+        self.add_issue(671, "status/dependency-managed", "status/blocked-by-dependency", "status/needs-approval")
+        self.blockers[671] = []
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_dependency_managed_issue_is_eligible_when_its_blocker_closes(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 671)
+
+    def test_dependency_managed_issue_still_respects_assignment_and_claims(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.issues[0]["assignees"] = [{"login": "person"}]
+        self.blockers[671] = []
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.issues[0]["assignees"] = []
+        self.occupy(ResourceKind.ISSUE, 671)
+        self.assertIsNone(shared_steps._choose(self.ctx))
+
+    def test_unmanaged_blocked_label_stays_a_hold_after_dependency_closes(self):
+        self.add_issue(671, "status/blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.assertEqual(self.label_updates, [])
+
+    def test_explicit_managed_issue_ignores_only_its_dependency_hold_label(self):
+        self.pick["blocked_labels"].append("dependency-blocked")
+        self.ctx.external_entry = "issue"
+        self.ctx.external_context = {"requested_issue": 671}
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "requested": True}
+        self.pc.gh_json = Mock(return_value={
+            "number": 671, "title": "managed fixture", "body": "Repro: run it", "state": "OPEN",
+            "labels": [{"name": "managed"}, {"name": "dependency-blocked"}], "assignees": [],
+        })
+
+        self.assertEqual(shared_steps.shared_pick_issue(self.ctx, {}), "picked")
+
+    def test_claim_rechecks_native_blockers_before_acquiring_issue(self):
+        self.ctx.pc.DRY = False
+        self.ctx.shared.selected = {"kind": "issue", "number": 671}
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+
+        with patch.object(shared_steps, "_acquire", return_value="acquired") as acquire:
+            self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
+            acquire.assert_not_called()
+        self.assertIn("open native blocker", self.ctx.why)
+
+    def test_handoff_retry_rechecks_native_blockers_before_continuing(self):
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "OPEN"}]
+        self.ctx.shared.issue_number = 671
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+        release.assert_called_once_with(
+            self.ctx, 671, "issue #671 acquired an open native blocker before work started"
+        )
+
+    def test_handoff_retry_rechecks_manual_holds_and_assignment(self):
+        self.pick["blocked_labels"].append("manual-hold")
+        for hold, assignees in (("manual-hold", []), (None, [{"login": "person"}])):
+            with self.subTest(hold=hold, assignees=assignees):
+                self.issues.clear()
+                self.add_issue(671, "managed", "dependency-blocked", *([hold] if hold else []))
+                self.issues[0]["assignees"] = assignees
+                self.blockers[671] = []
+                self.ctx.shared.issue_number = 671
+                self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+
+                with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                        patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+                    self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+                release.assert_called_once()
+
+    def test_issue_verify_reconciles_managed_readiness_once(self):
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = [{"number": 42, "state": "CLOSED"}]
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        self.assertEqual(len(self.label_updates), 1)
+        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
+
+    def test_managed_marker_without_dependency_blocked_label_does_not_reconcile(self):
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "ready")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+
+        self.assertEqual(self.label_updates, [])
+
+    def test_handoff_retry_reconciles_managed_readiness_when_blockers_close(self):
+        self.ctx.shared.issue_number = 671
+        self.ctx.shared.selected = {"kind": "issue", "number": 671, "handoff_retry": True}
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"managed", "status/ready-for-agent"})
+
+    def test_dependency_blocked_alias_does_not_clear_general_verification_hold(self):
+        self.pick["dependency_blocked_label"] = "blocked"
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"), \
+                patch.object(shared_steps, "_release_issue_after_intake_check", return_value="lost") as release:
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "lost")
+
+        release.assert_called_once_with(self.ctx, 671, "issue #671 has manual hold label(s): blocked")
+
+    def test_dry_run_does_not_publish_managed_readiness(self):
+        self.pc.DRY = True
+        self.ctx.shared.issue_number = 671
+        self.add_issue(671, "managed", "dependency-blocked")
+        self.blockers[671] = []
+
+        with patch.object(shared_steps, "_verify_handler", return_value="verified"):
+            self.assertEqual(shared_steps.shared_issue_verify(self.ctx, {}), "verified")
+        self.assertEqual(self.label_updates, [])
+
     def test_failed_issue_wakes_only_with_changed_evidence_and_same_claim(self):
         parked = self.explicit_parked_issue(checkpoint_oid=None)
         parked.record.linked_resources = ()
@@ -85,16 +319,29 @@ class SharedIntakeTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.prs, self.issues, self.claims = [], [], {}
+        self.blockers = {}
+        self.logs, self.label_updates = [], []
+        self.bodies = {}
         self.pc = SimpleNamespace(
             REPO="sample/example", BLOCK_LABELS=set(), CFG=SimpleNamespace(branch="main"),
             is_our_author=lambda _: True, exclusion=lambda *_: None, batch_pr_reason=lambda *_: None, state_path=lambda n: self.root / str(n),
             excluded_issues=dict, build_history=dict, local_issue_work=lambda *args, **kwargs: None,
             local_issue_reconsiderable=lambda number: False,
             linked_issues=lambda pr: pr.get("links", []), NO_BUILD=self.root / "NO-BUILD",
-            gh_client=lambda: SimpleNamespace(prs=lambda **kw: self.prs, issues=lambda **kw: self.issues),
+            gh_client=lambda: SimpleNamespace(
+                prs=lambda **kw: self.prs,
+                issues=lambda **kw: self.issues,
+                issue_dependency_counts=self.issue_dependency_counts,
+                issue=self.issue_details,
+                get=self.get_issue,
+            ),
+            log=self.logs.append,
+            sh=self.issue_edit,
+            github=SimpleNamespace(run=lambda args, **kwargs: self.issue_edit("gh", *args, **kwargs)),
         )
         self.pc.STOPFILE = self.root / "STOP"
         self.pick = {"eligible_labels": ["ready"], "blocked_labels": ["blocked"],
+                     "dependency_managed_label": "managed", "dependency_blocked_label": "dependency-blocked",
                      "priority_order": ["high", "low"], "tie_breakers": ["oldest_issue_number"]}
         self.select = {"urgent_issue_priorities": ["high"]}
         nodes = {"shared_pick_issue": {"settings": self.pick}, "shared_select": {"settings": self.select},
@@ -103,8 +350,163 @@ class SharedIntakeTest(unittest.TestCase):
         self.authority.read.side_effect = self.claims.get
         self.authority.observe_staleness.return_value = None
         state = SimpleNamespace(enabled=True, workflow={"nodes": nodes}, authority=self.authority, selected=None,
-                                config={}, verification_delay=10)
-        self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={}, node="shared_select")
+                                config={}, verification_delay=10, publisher_factory=None, owner=None, pr_number=None)
+        self.ctx = SimpleNamespace(pc=self.pc, shared=state, external_entry="auto", external_context={},
+                                   node="shared_select", pr=None)
+
+    def get_issue(self, path, **kw):
+        return {"body": self.bodies.get(int(path.rsplit("/", 1)[1]), "## Steps to reproduce\n1. run it")}
+
+    def issue_dependency_counts(self, **kwargs):
+        for blockers in self.blockers.values():
+            if isinstance(blockers, Exception):
+                raise blockers
+        numbers = {issue["number"] for issue in self.issues} | set(self.blockers)
+        selected = self.ctx.shared.selected or {}
+        if type(selected.get("number")) is int:
+            numbers.add(selected["number"])
+        return {
+            number: sum(str(blocker.get("state", "")).upper() == "OPEN" for blocker in
+                        self.blockers.get(number, []))
+            for number in numbers
+        }
+
+    def issue_details(self, number, **kwargs):
+        row = next((issue for issue in self.issues if issue["number"] == number), None)
+        if row is None:
+            return None
+        return {"number": number, "state": row.get("state", "OPEN"), "labels": list(row.get("labels", [])),
+                "assignees": list(row.get("assignees", []))}
+
+    def issue_edit(self, *args, **kwargs):
+        number = int(args[3])
+        row = next(issue for issue in self.issues if issue["number"] == number)
+        labels = set(row.get("labels", []))
+        for flag in ("--add-label", "--remove-label"):
+            if flag not in args:
+                continue
+            values = args[args.index(flag) + 1].split(",")
+            labels = labels | set(values) if flag == "--add-label" else labels - set(values)
+        row["labels"] = sorted(labels)
+        self.label_updates.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def test_bug_without_reproduction_steps_is_passed_over_until_it_has_them(self):
+        self.add_issue(1, "ready", "bug")
+        self.add_issue(2, "ready", "bug")
+        self.bodies[1] = "It breaks sometimes. ## Evidence\nA log line."
+        for body in ("## Steps to reproduce\n1. x", "### Reproduce\n`cmd`", "Repro: run `cmd`",
+                     "- Exact reproduction: run `cmd`", "<!-- main-red:" + "a" * 40 + " -->",
+                     "## Root cause\nThe lock is read twice.", "## Cause\nx", "Root cause: x"):
+            self.bodies[2] = body
+            self.assertEqual(shared_steps._choose(self.ctx)["number"], 2, body)
+        self.bodies[1] = "Repro: run `cmd`"
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+
+    def test_incomplete_bug_is_marked_once_and_mark_clears_when_repro_is_added(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "It fails sometimes."
+
+        for _ in range(3):
+            self.assertIsNone(shared_steps._choose(self.ctx))
+
+        self.assertEqual(set(self.issues[0]["labels"]), {"ready", "bug", "status/needs-repro"})
+        self.assertEqual(sum("--add-label" in call for call in self.label_updates), 1)
+
+        self.bodies[1] = "### Steps to reproduce or root cause\nThe file is missing."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertNotIn("status/needs-repro", self.issues[0]["labels"])
+        self.assertEqual(sum("--remove-label" in call for call in self.label_updates), 1)
+
+    def test_bug_with_root_cause_is_picked_without_a_skip_mark(self):
+        self.pick["blocked_labels"].append("status/needs-repro")
+        self.add_issue(1, "ready", "bug")
+        self.bodies[1] = "## Root cause\nThe cache key is stale."
+
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.assertEqual(self.label_updates, [])
+
+    def test_bug_issue_template_requests_repro_steps_or_cause_under_a_recognized_heading(self):
+        template = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE" / "bug.yml"
+        self.assertIn("label: Steps to reproduce or root cause", template.read_text())
+        self.assertIsNotNone(shared_steps._REPRO.search("### Steps to reproduce or root cause\nA root cause."))
+
+    def test_only_bugs_need_reproduction_steps_and_a_request_by_number_still_builds(self):
+        self.add_issue(1, "ready")
+        self.bodies[1] = "Add concurrency tests."
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 1)
+        self.issues.clear()
+        self.add_issue(3, "ready", "bug")
+        self.bodies[3] = "no steps"
+        self.assertIsNone(shared_steps._choose(self.ctx))
+        self.ctx.external_entry, self.ctx.external_context = "issue", {"requested_issue": 3}
+        self.ctx.pr = None
+        self.assertEqual(shared_steps._choose(self.ctx)["number"], 3)
+
+    def test_updated_bug_description_is_seen_on_the_next_selector_pass(self):
+        import github
+
+        responses = iter(("No details yet.", "Repro: run the command."))
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            body = next(responses)
+            payload = json.dumps({"body": body})
+            output = f'HTTP/2.0 200 OK\r\nETag: "{len(calls)}"\r\n\r\n{payload}'
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        with patch.object(github, "login_for", return_value="fixture"), patch.object(
+            github, "run", side_effect=fake_run
+        ):
+            client = github.Client(self.pc.REPO, self.root, env={})
+            client.dry = False
+            self.pc.gh_client = lambda: client
+            issue = {"number": 34, "labels": [{"name": "bug"}]}
+
+            self.assertFalse(shared_steps._has_repro(self.ctx, issue))
+            self.assertTrue(shared_steps._has_repro(self.ctx, issue))
+            self.assertEqual(len(calls), 2)
+
+    def test_long_bug_description_does_not_stall_automatic_selection(self):
+        root = Path(__file__).resolve().parents[2]
+        script = f"""
+import sys
+sys.path.insert(0, {str(root / 'chain')!r})
+from types import SimpleNamespace
+from chain.shared_steps import _has_repro
+body = "\\n" * 4000 + "No reproduction steps or named cause."
+ctx = SimpleNamespace(pc=SimpleNamespace(
+    REPO="sample/example",
+    gh_client=lambda: SimpleNamespace(get=lambda *args, **kwargs: {{"body": body}}),
+    log=lambda message: None,
+))
+assert _has_repro(ctx, {{"number": 1, "labels": [{{"name": "bug"}}]}}) is False
+"""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", script], cwd=root, capture_output=True, text=True, timeout=3,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("a long bug description stalled automatic selection")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_handoff_retry_bug_waits_for_reproduction_details(self):
+        _, remote = self.handoff_parked_issue()
+        self.add_pr(6, "high", links=[34])
+        self.add_issue(34, "ready", "bug")
+        self.bodies[34] = "No reproduction steps or named cause."
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            selected = shared_steps._choose(self.ctx)
+            self.assertNotEqual(selected and selected["kind"], "issue")
+            self.bodies[34] = "Repro: run `cmd`."
+            selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["number"], 34)
+        self.assertTrue(selected["handoff_retry"])
 
     def add_issue(self, n, *labels):
         self.issues.append({"number": n, "labels": list(labels)})
@@ -311,6 +713,35 @@ class SharedIntakeTest(unittest.TestCase):
                 )
                 with patch.object(shared_steps, "_register_environment"):
                     self.assertEqual(shared_steps.shared_select(self.ctx, {}), "none")
+
+    def test_automatic_selector_wakes_changed_human_gate(self):
+        number = 476
+        old_head, new_head = "a" * 40, "b" * 40
+        self.add_pr(number, "low")
+        self.prs[0].update(state="OPEN", headRefOid=new_head)
+        saved_state = {"status": "AWAIT-HUMAN", "gate_head": old_head, "gate_at": "gate-time"}
+        self.pc.state_path(number).write_text(json.dumps(saved_state), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, number)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                lifecycle=ClaimLifecycle.WAITING,
+                generation="human-gate-generation",
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="human-gate-oid",
+        )
+        self.claims[resource] = snapshot
+        self.pc.pr_info = Mock(return_value={"state": "OPEN", "headRefOid": new_head})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps, "_register_environment"), patch.object(
+            shared_steps, "_read_remote_checkpoint", return_value=None
+        ):
+            self.assertEqual(shared_steps.shared_select(self.ctx, {}), "pr")
+
+        self.assertEqual(self.ctx.shared.selected["number"], number)
 
     def test_automatic_selector_rechecks_config_park_after_capability_is_configured(self):
         number = 578
@@ -653,6 +1084,37 @@ class SharedIntakeTest(unittest.TestCase):
         ])
         self.authority.observe_staleness.assert_not_called()
 
+    def test_pick_preview_shows_changed_await_human_head_as_available(self):
+        self.add_pr(41, "low")
+        saved = {"status": "AWAIT-HUMAN", "gate_head": "a" * 40, "gate_at": "gate-time"}
+        self.prs[0].update(state="OPEN", headRefOid="b" * 40, additions=2, deletions=1, files=[])
+        self.pc.state_path(41).write_text(json.dumps(saved), encoding="utf-8")
+        resource = ResourceIdentity(self.pc.REPO, ResourceKind.PR, 41)
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                generation="parked-generation",
+                lifecycle=ClaimLifecycle.WAITING,
+                wake_condition="status:AWAIT-HUMAN",
+                pending_effect=None,
+            ),
+            oid="parked-oid",
+        )
+        self.claims[resource] = snapshot
+        remote = SimpleNamespace(
+            claim_snapshot=snapshot,
+            manifest={"workflow_state": {"saved_state": saved}},
+        )
+        self.pc.pr_info = Mock(return_value={"headRefOid": "b" * 40})
+        self.pc.branch_head = lambda info: info["headRefOid"]
+
+        with patch.object(shared_steps.config, "SHARED_CONFIG", {"workflow": self.ctx.shared.workflow}), \
+                patch.object(shared_steps, "_new_authority", return_value=self.authority), \
+                patch.object(shared_steps, "_read_remote_checkpoint", return_value=remote):
+            rows = shared_steps.preview_prs(self.pc)
+
+        self.assertIsNone(rows[0]["owner"])
+
     def test_paused_explicit_issue_never_writes_a_claim(self):
         self.ctx.external_entry = "issue"
         self.ctx.pr = 34
@@ -836,6 +1298,39 @@ class SharedIntakeTest(unittest.TestCase):
         self.assertEqual(shared_steps.shared_reconcile(self.ctx, {}), "unknown")
         self.pc.sh.assert_not_called()
 
+    def test_existing_issue_branch_without_pr_reconciles_without_restored_state(self):
+        branch = "fix/issue-34-fixture"
+        self.ctx.shared.owner = SimpleNamespace(
+            kind="issue",
+            number=34,
+            snapshot=SimpleNamespace(
+                record=SimpleNamespace(owned_branch_ref=f"refs/heads/{branch}")
+            ),
+        )
+        self.ctx.shared.verified = True
+        self.pc.gh_json = lambda *_args: {"number": 34, "state": "OPEN"}
+        self.pc.shared_existing_issue_pr = lambda _number: None
+        self.pc.CHECKOUT = self.root / "checkout"
+        self.pc.sh = Mock(
+            return_value=SimpleNamespace(
+                stdout=f"{'a' * 40}\trefs/heads/{branch}\n"
+            )
+        )
+        self.pc.reconcile_issue_branch = Mock(return_value={"no_pr": True})
+
+        self.assertFalse(hasattr(self.ctx.shared, "restored_state"))
+        self.ctx.why = ""
+        self.assertEqual(
+            shared_steps.shared_reconcile(self.ctx, {}),
+            "issue_without_pr",
+            self.ctx.why,
+        )
+        self.assertEqual(
+            self.ctx.shared.restored_state,
+            {"issue": {"number": 34, "branch": branch}},
+        )
+        self.pc.reconcile_issue_branch.assert_called_once_with(34, branch)
+
     def test_handoff_recovery_rejects_changed_claim_checkpoint_or_pr_ownership(self):
         parked, remote = self.handoff_parked_issue()
         replacement = SimpleNamespace(record=parked.record, oid="newer-oid")
@@ -887,6 +1382,154 @@ class SharedIntakeTest(unittest.TestCase):
 
         self.assertEqual(shared_steps.shared_claim(self.ctx, {}), "error")
         self.authority.acquire.assert_not_called()
+
+    def test_simultaneous_auto_selectors_scan_past_claimed_prs(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "high")
+        self.add_pr(3, "low")
+        self.pc.NO_BUILD.touch()
+        workers = [
+            SimpleNamespace(
+                pc=self.pc,
+                shared=SimpleNamespace(**vars(self.ctx.shared)),
+                external_entry="auto",
+                external_context={},
+                node="shared_select",
+            )
+            for _ in range(3)
+        ]
+        choices = [shared_steps._choose(worker) for worker in workers]
+        self.assertEqual([choice["number"] for choice in choices], [2, 2, 2])
+
+        claimed = []
+        for worker, choice in zip(workers, choices):
+            with patch.object(shared_steps, "_register_environment"), patch.object(
+                shared_steps, "_choose", return_value=choice
+            ):
+                self.assertEqual(shared_steps.shared_select(worker, {}), "pr")
+            number = worker.shared.selected["number"]
+            self.assertNotIn(number, claimed)
+            claimed.append(number)
+            self.occupy(ResourceKind.PR, number)
+
+        self.assertEqual(claimed, [2, 1, 3])
+
+    def test_auto_worker_claim_loss_continues_to_next_ranked_pr(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "high")
+        self.add_pr(3, "low")
+        self.pc.NO_BUILD.touch()
+        self.pc.DRY = False
+        workers = [
+            SimpleNamespace(
+                pc=self.pc,
+                shared=SimpleNamespace(**vars(self.ctx.shared)),
+                external_entry="auto",
+                external_context={},
+                node="shared_select",
+            )
+            for _ in range(3)
+        ]
+        choices = [shared_steps._choose(worker) for worker in workers]
+        self.assertEqual([choice["number"] for choice in choices], [2, 2, 2])
+        for worker, choice in zip(workers, choices):
+            with patch.object(shared_steps, "_register_environment"), patch.object(
+                shared_steps, "_choose", return_value=choice
+            ):
+                self.assertEqual(shared_steps.shared_select(worker, {}), "pr")
+
+        attempts = []
+        outcomes = iter(("acquired", "unavailable", "acquired"))
+
+        def acquire(_ctx, kind, number):
+            attempts.append((kind, number))
+            return next(outcomes)
+
+        with patch.object(shared_steps, "_acquire", side_effect=acquire):
+            self.assertEqual(shared_steps.shared_claim(workers[0], {}), "pr_acquired")
+            self.assertEqual(shared_steps.shared_claim(workers[1], {}), "pr_acquired")
+
+        self.assertEqual(attempts, [("pr", 2), ("pr", 2), ("pr", 1)])
+        self.assertEqual(workers[1].shared.selected["number"], 1)
+
+    def test_successful_claim_fallback_does_not_log_lost_claim(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "high")
+        self.add_pr(3, "low")
+        self.pc.NO_BUILD.touch()
+        self.pc.DRY = False
+        workers = [
+            SimpleNamespace(
+                pc=self.pc,
+                shared=SimpleNamespace(**vars(self.ctx.shared)),
+                external_entry="auto",
+                external_context={},
+                node="shared_select",
+            )
+            for _ in range(3)
+        ]
+        choices = [shared_steps._choose(worker) for worker in workers]
+        for worker, choice in zip(workers, choices):
+            with patch.object(shared_steps, "_register_environment"), patch.object(
+                shared_steps, "_choose", return_value=choice
+            ):
+                self.assertEqual(shared_steps.shared_select(worker, {}), "pr")
+
+        logs = []
+        self.pc.log = logs.append
+        self.pc.pr_info = lambda number, fresh=True: {
+            "state": "OPEN",
+            "author": {"login": "worker"},
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "headRefName": f"branch-{number}",
+        }
+
+        def snapshot(resource, generation):
+            return SimpleNamespace(
+                record=SimpleNamespace(resource=resource, generation=generation), oid=None
+            )
+
+        def acquire(resource, _env, _run, **_kwargs):
+            if resource.number == 2:
+                raise RuntimeError("atomic claim conflict")
+            return snapshot(resource, "ours")
+
+        def read_claim(resource):
+            return snapshot(resource, "other") if resource.number == 2 else None
+
+        self.authority.acquire.side_effect = acquire
+        self.authority.read.side_effect = read_claim
+
+        with patch.object(shared_steps, "_run_identity", return_value=("env", "run")):
+            self.assertEqual(shared_steps.shared_claim(workers[1], {}), "pr_acquired")
+        shared_steps.finish(workers[1], "READY", {"means": "ready"})
+        self.assertFalse(any("claimed by another worker" in line for line in logs))
+
+    def test_auto_selector_keeps_claim_read_errors_on_fallback(self):
+        self.add_pr(1, "low")
+        self.add_pr(2, "low")
+        self.pc.NO_BUILD.touch()
+        reads = {}
+
+        def read_claim(resource):
+            number = resource.number
+            reads[number] = reads.get(number, 0) + 1
+            if number == 1 and reads[number] == 2:
+                return SimpleNamespace(record=SimpleNamespace(
+                    lifecycle=ClaimLifecycle.WORKING, pending_effect=None, linked_resources=()
+                ))
+            if number == 2:
+                raise OSError("claim store unavailable")
+            return None
+
+        self.authority.read.side_effect = read_claim
+        with patch.object(shared_steps, "_register_environment"):
+            selected = shared_steps.shared_select(self.ctx, {})
+
+        self.assertEqual(selected, "error")
+        self.assertEqual(reads, {1: 2, 2: 1})
+        self.assertIn("cannot read shared pr ownership", self.ctx.why)
 
     def test_pause_at_claim_boundary_retries_selection_and_finds_pr(self):
         self.add_pr(12, "low")
@@ -1150,6 +1793,37 @@ class SharedIntakeTest(unittest.TestCase):
             )
 
         self.assertEqual(json.loads(state_path.read_text(encoding="utf-8"))["why"], "")
+
+    def test_settled_pr_preempts_new_issue_even_when_issue_has_higher_priority(self):
+        self.add_pr(81, "low")
+        pr = self.prs[0]
+        pr.update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
+
+    def test_later_settled_pr_preempts_urgent_issue(self):
+        self.add_pr(80, "low")
+        self.prs[0].update(headRefOid="h80", state="OPEN", closingIssuesReferences=[])
+        self.add_pr(81, "low")
+        self.prs[1].update(headRefOid="h81", state="OPEN", closingIssuesReferences=[])
+        self.pc.state_path(81).write_text(
+            json.dumps({"status": "WAITING-CI", "ci_wait": "review", "ci_settled": "h81"}),
+            encoding="utf-8",
+        )
+        self.add_issue(90, "ready", "high")
+
+        selected = shared_steps._choose(self.ctx)
+
+        self.assertEqual(selected["kind"], "pr")
+        self.assertEqual(selected["number"], 81)
 
 
 if __name__ == "__main__":

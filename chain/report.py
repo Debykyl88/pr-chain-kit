@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 FOLLOWUP_DAYS = 14  # a fix commit on main this soon after a merge, touching the PR's files, counts as a follow-up (guess)
@@ -24,7 +25,13 @@ DAY = 86400
 
 
 def _epoch(ts):
-    """Ledger rows carry local wall-clock time (time.strftime, no zone). mktime reads it in this machine's zone."""
+    """Read offset-aware agent timestamps and legacy local wall-clock ledger timestamps."""
+    try:
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is not None:
+            return parsed.timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
     try:
         return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
     except (TypeError, ValueError, OverflowError):
@@ -237,9 +244,10 @@ def build(rows, states=None, commits=None, since=None):
 
 def git_history(checkout, branch="main", since=None):
     """Commits on `branch` (first parent), newest first: [{sha, epoch, subject, files}]. None if git cannot read it."""
-    cmd = ["git", "-C", str(checkout), "log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", branch]
+    cmd = ["git", "-C", str(checkout), "log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s"]
     if since:
-        cmd.insert(-1, f"--since={since}")
+        cmd.append(f"--since={since}")
+    cmd.extend(["--end-of-options", branch])
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
@@ -261,8 +269,8 @@ def git_history(checkout, branch="main", since=None):
 
 
 # A PR's commit on main: a squash ("Title (#N)") or a merge commit ("Merge pull request #N from owner/branch").
-PR_COMMIT = re.compile(r"\(#(\d+)\)\s*$|^Merge pull request #(\d+)\b")
-REVERT_PR = re.compile(r"#(\d+)\b")
+PR_COMMIT = re.compile(r"\(#(\d{1,18})(?!\d)\)\s*$|^Merge pull request #(\d{1,18})\b")
+REVERT_PR = re.compile(r"#(\d{1,18})\b")
 
 
 def followups(merged_prs, merged_ts, commits):
@@ -360,8 +368,8 @@ PROJECT_COLUMNS = ("issue", "pr", "size", "model", "role", "effort_actual_second
                    "cost_actual_usd", "cost_estimate_usd", "cost_status", "outcome", "rework")
 
 
-def project_rows(rows):
-    """Agent-level project spend rows. Unrecorded estimates, sizes, and costs stay explicitly unknown."""
+def project_rows(rows, *, since=None):
+    """Project rows use the full ledger for context; since filters exported agent runs only."""
     def valid_number(value):
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return False
@@ -371,11 +379,13 @@ def project_rows(rows):
             return False
 
     issues_by_pr = {}
+    issue_agent_prs = {}
+    pending_issue_agents = {}
     outcomes = {}
     review_fails = set()
     fixes = set()
     agents = []
-    for row in rows:
+    for row_index, row in enumerate(rows):
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
@@ -385,27 +395,41 @@ def project_rows(rows):
         if row.get("stage") == "build" and isinstance(issue, int) and not isinstance(issue, bool):
             if pr is not None:
                 issues_by_pr[pr] = issue
+                for agent_index in pending_issue_agents.pop(issue, []):
+                    issue_agent_prs[agent_index] = pr
             elif valid_issue_key:
                 issues_by_pr[raw_pr] = issue
         elif valid_issue_key:
             issues_by_pr[raw_pr] = int(issue_key)
-        if row.get("stage") == "end" and pr is not None:
+        if row.get("stage") in ("issue-start", "issue-end") and isinstance(issue, int) and not isinstance(issue, bool):
+            pending_issue_agents.pop(issue, None)
+        if row.get("stage") in ("end", "shared-end") and pr is not None:
             outcomes[pr] = row.get("status") if isinstance(row.get("status"), str) else "unknown"
         if key and row.get("stage") == "verdict" and row.get("kind") == "review" and row.get("verdict") == "FAIL":
             review_fails.add(key)
         if key and row.get("stage") in ("fix", "ui-fix", "land-fix"):
             fixes.add(key)
         if row.get("stage") == "agent":
-            agents.append(row)
+            if since is None or (_epoch(row.get("ts")) or 0) >= since:
+                agents.append((row_index, row))
+            if valid_issue_key:
+                agent_issue = int(issue_key)
+                pending_issue_agents.setdefault(agent_issue, []).append(row_index)
     result = []
-    for row in agents:
+    for row_index, row in agents:
         raw_pr = row.get("pr")
         pr = _pr(raw_pr)
         key = pr if pr is not None else raw_pr if isinstance(raw_pr, str) else None
+        issue = issues_by_pr.get(key, "unknown")
+        if pr is None and isinstance(issue, int) and not isinstance(issue, bool):
+            pr = issue_agent_prs.get(row_index)
+            if pr is not None:
+                key = pr
+                issue = issues_by_pr.get(pr, issue)
         actual_cost = row.get("cost")
         secs = row.get("secs")
         result.append({
-            "issue": issues_by_pr.get(key, "unknown"), "pr": pr if pr is not None else "unknown",
+            "issue": issue, "pr": pr if pr is not None else "unknown",
             "size": "unknown", "model": row.get("model") or "unknown", "role": row.get("role") or "unknown",
             "effort_actual_seconds": secs if valid_number(secs) else "unknown",
             "effort_estimate_seconds": "unknown", "cost_actual_usd": actual_cost if valid_number(actual_cost) else "unknown",
@@ -468,9 +492,7 @@ def run(work, *, as_json=False, since_days=None, checkout=None, branch="main", u
     out = out or sys.stdout
     rows, bad = load_ledger(Path(work, "ledger.jsonl"))
     if export:
-        if since is not None:
-            rows = [row for row in rows if (_epoch(row.get("ts")) or 0) >= since]
-        project = project_rows(rows)
+        project = project_rows(rows, since=since)
         if export == "csv":
             writer = csv.DictWriter(out, fieldnames=PROJECT_COLUMNS, lineterminator="\n")
             writer.writeheader()

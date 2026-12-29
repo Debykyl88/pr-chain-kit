@@ -69,17 +69,30 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(config.FLOW_FILE, self.dir / "workflow.json")
         self.assertEqual(cfg.models_file, self.dir / "models.json")
         self.assertEqual(config.load_flow()["agent_calls"]["escalate"], -1)
-        self.assertEqual(config.prompt_file("build.md"), self.dir / "prompts/build.md")
+        self.assertEqual(config.prompt_file("build.md"), config.PROMPTS_BASE / "build.md", "nobody edited the copy (#1041)")
+        self.assertEqual(config.prompt_copy("build.md"), self.dir / "prompts/build.md")
         self.assertTrue(config.updates_enabled())
         self.write("settings", {"updates": {"enabled": False}})
         self.assertFalse(config.updates_enabled())
+
+    def test_saved_manifest_allows_prompt_added_to_new_kit(self):
+        updated_kit = self.dir / "updated-kit"
+        updated_kit.mkdir()
+        shutil.copyfile(ROOT / "chain/flow.json", updated_kit / "flow.json")
+        shutil.copytree(ROOT / "chain/prompts", updated_kit / "prompts")
+        (updated_kit / "prompts/added-after-config-save.md").write_text("New prompt\n", encoding="utf-8")
+
+        with patch.object(shared_config, "__file__", str(updated_kit / "shared_config.py")):
+            sections, _, prompts, _ = shared_config.load_manifest(self.manifest)
+
+        self.assertNotIn("added-after-config-save", sections["prompts"]["templates"])
+        self.assertTrue(prompts["build.md"].is_file())
 
     def test_reject_runtime_budget_errors_before_dispatch(self):
         original = (self.dir / "workflow.json").read_text()
         for section, key, bad in (
             ("limits", "agent_timeout_minutes", -1),
             ("limits", "rest_stop", {}),
-            ("limits", "retry_cap", None),
             ("limits", "prs_at_once", {"value": True}),
             ("limits", "rest_hours_max", {"value": "0.25"}),
             ("agent_calls", "escalate", -2),
@@ -94,6 +107,16 @@ class TestManifest(unittest.TestCase):
                 self.write("workflow", workflow)
                 with self.assertRaisesRegex(ValueError, key):
                     shared_config.load_manifest(self.manifest)
+
+    def test_missing_workflow_limit_uses_current_default(self):
+        workflow = json.loads((self.dir / "workflow.json").read_text())
+        default_limits = json.loads((ROOT / "chain/flow.json").read_text())["limits"]
+        del workflow["limits"]["max_rounds"]
+        self.write("workflow", workflow)
+
+        config.configure_standalone()
+
+        self.assertEqual(config.SHARED_CONFIG["workflow"]["limits"]["max_rounds"], default_limits["max_rounds"])
 
     def test_large_workflow_limit_is_reported_without_traceback(self):
         workflow = json.loads((self.dir / "workflow.json").read_text())
@@ -264,6 +287,7 @@ class TestManifest(unittest.TestCase):
 
         sections, _, prompts, guide = shared_config.load_manifest(self.manifest)
         manifest = deepcopy(sections)
+        prompts["review.md"] = self.dir / "prompts/review.md"  # this test edits it: the copy, never the kit's own file
         with patch.object(config, "SHARED_PROMPTS", prompts), patch.object(config.CFG, "field_guide", guide):
             original = checkpoint_config_version(manifest)
             settings = manifest["settings"]
@@ -350,6 +374,31 @@ class TestManifest(unittest.TestCase):
         flow["nodes"]["shared_pick_issue"]["settings"]["priority_order"] = []
         flow["nodes"]["shared_select"]["settings"]["urgent_issue_priorities"] = []
         shared_config.validate_workflow(flow)
+
+    def test_dependency_readiness_labels_are_validated(self):
+        flow = shared_config.read_object(self.dir / "workflow.json")
+        settings = flow["nodes"]["shared_pick_issue"]["settings"]
+        settings.update(dependency_managed_label="managed", dependency_blocked_label="dependency-blocked")
+        shared_config.validate_workflow(flow)
+
+        for changes, expected in (
+            ({"dependency_managed_label": True}, "dependency_managed_label must be a nonempty string"),
+            ({"dependency_blocked_label": ""}, "dependency_blocked_label must be a nonempty string"),
+            ({"dependency_blocked_label": "managed"}, "dependency-managed labels must be distinct"),
+            ({"dependency_blocked_label": "status/blocked"},
+             "shared_pick_issue.dependency_blocked_label cannot be a blocked label"),
+        ):
+            with self.subTest(changes=changes):
+                invalid = shared_config.read_object(self.dir / "workflow.json")
+                settings = {"dependency_managed_label": "managed", "dependency_blocked_label": "dependency-blocked"}
+                settings.update(changes)
+                invalid["nodes"]["shared_pick_issue"]["settings"].update(settings)
+                with self.assertRaisesRegex(ValueError, expected):
+                    shared_config.validate_workflow(invalid)
+
+    def test_workflow_template_holds_issues_that_are_not_ready(self):
+        blocked = shared_config.read_object(self.dir / "workflow.json")["nodes"]["shared_pick_issue"]["settings"]["blocked_labels"]
+        self.assertLessEqual({"status/needs-approval", "status/needs-triage", "status/unsupported"}, set(blocked))
 
     def test_bad_ref_and_duplicate_key_rejected(self):
         self.write("config", {"schema_version": 1, "files": dict.fromkeys(shared_config.SECTIONS, "../outside.json")})

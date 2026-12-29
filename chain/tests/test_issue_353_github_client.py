@@ -137,7 +137,7 @@ assert fake.count(f"repos/{R}/pulls/7/files?per_page=100") == 1, "a head SHA's f
 fake = fresh()
 sha = "c" * 40
 runs = [{"name": f"job{i}", "status": "completed", "conclusion": "success", "started_at": "2026-12-09T00:00:00Z",
-         "id": i} for i in range(100)]
+         "completed_at": "2026-12-09T00:01:00Z", "id": i} for i in range(100)]
 nxt = f"https://api.github.com/repos/{R}/commits/{sha}/check-runs?per_page=100&page=2"
 fake.answer(f"repos/{R}/commits/{sha}/check-runs?per_page=100", 200, {"total_count": 101, "check_runs": runs},
             headers={"link": f'<{nxt}>; rel="next"'})
@@ -147,6 +147,7 @@ fake.answer(f"repos/{R}/commits/{sha}/status?per_page=100", 200, {"state": "fail
     {"context": "ci/security-scan", "state": "failure", "created_at": "2026-12-09T00:02:00Z"}]})
 out = github.Client(R, WORK).checks(sha)
 assert len(out) == 102, len(out)
+assert out[0]["completedAt"] == "2026-12-09T00:01:00Z", out[0]
 tests = next(x for x in out if x.get("name") == "ci/tests")
 assert tests["status"] == "IN_PROGRESS" and tests["conclusion"] is None and tests["startedAt"], tests
 scan = next(x for x in out if x.get("context") == "ci/security-scan")
@@ -190,6 +191,54 @@ try:
 except github.GitHubError:
     pass
 assert github._shape_id(lambda b: [b, "x"]) != github._shape_id(lambda b: [b, "y"])
+
+# 4c. Native blocker counts use a bounded, paginated query and distinguish open from closed dependencies.
+fake = fresh()
+responses = iter((
+    {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
+                                             "nodes": [{"number": 671, "issueDependenciesSummary": {"blockedBy": 1}}]}}}},
+    {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                             "nodes": [{"number": 672, "issueDependenciesSummary": {"blockedBy": 0}}]}}}},
+))
+orig = fake.__call__
+def fake_dependencies(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps(next(responses)), "") if "graphql" in argv \
+        else orig(argv, **kwargs)
+github.set_spawn(fake_dependencies)
+counts = github.Client(R, WORK).issue_dependency_counts(max_pages=2, max_age=0)
+assert counts == {671: 1, 672: 0}, counts
+assert "issueDependenciesSummary{blockedBy}" in github.Client.ISSUE_DEPENDENCIES_QUERY
+
+fake = fresh()
+orig = fake.__call__
+def failed_dependencies(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps({"errors": [{"message": "schema unavailable"}]}), "") \
+        if "graphql" in argv else orig(argv, **kwargs)
+github.set_spawn(failed_dependencies)
+try:
+    github.Client(R, WORK).issue_dependency_counts(max_pages=2, max_age=0)
+    raise AssertionError("an unreadable dependency summary was treated as empty")
+except github.GitHubError as exc:
+    assert "dependency" in str(exc).lower(), exc
+
+fake = fresh()
+responses = iter(
+    {"data": {"repository": {"issues": {
+        "pageInfo": {"hasNextPage": page < 11, "endCursor": f"cursor-{page}" if page < 11 else None},
+        "nodes": [{"number": page, "issueDependenciesSummary": {"blockedBy": 0}}],
+    }}}}
+    for page in range(1, 12)
+)
+orig = fake.__call__
+
+def many_dependency_pages(argv, **kwargs):
+    return subprocess.CompletedProcess(argv, 0, json.dumps(next(responses)), "") if "graphql" in argv \
+        else orig(argv, **kwargs)
+
+
+github.set_spawn(many_dependency_pages)
+counts = github.Client(R, WORK).issue_dependency_counts(max_pages=11, max_age=0)
+assert len(counts) == 11, counts
 
 # 5. Primary limit from headers: blocked until GitHub's reset; later calls do not start gh.
 fake = fresh()

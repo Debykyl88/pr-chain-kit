@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE / "kit" if (HERE / "kit" / "bin").is_dir() else HERE.parent  # installed wheel, else a clone
@@ -132,11 +133,18 @@ def text_of(p):
     return out.strip() if getattr(p, "returncode", 1) == 0 and isinstance(out, str) else ""
 
 
-def gh_run(*argv):
+def init_path(value, label):
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:
+        sys.exit(f"{label} refers to an unknown home directory: {value}")
+
+
+def gh_run(*argv, env=None):
     """One gh call through the kit's runner (the rate-limit guard); None when it cannot start."""
     import github  # chain/ is on sys.path by the time init calls this
     try:
-        return github.run(argv, timeout=20)
+        return github.run(argv, env=env, timeout=20, rate_guard=False)
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, subprocess.SubprocessError, github.Limited):  # detection is best effort: a failed read is an empty value, never a crash
         return None
 
@@ -158,6 +166,8 @@ def parse_init(args):
     ap.add_argument("--ui", choices=("on", "off"), help="screenshot review of UI changes")
     ap.add_argument("--shared", action="store_true", help=argparse.SUPPRESS)  # old spelling of DIR
     opts = ap.parse_args(args)
+    if opts.default_branch is not None and output("git", "check-ref-format", "--branch", opts.default_branch) != opts.default_branch:
+        ap.error("--default-branch must be a valid Git branch name")
     if opts.shared and not opts.directory:
         ap.error("--shared needs a folder")
     return opts
@@ -166,28 +176,47 @@ def parse_init(args):
 def detect(opts):
     """What this machine already knows. Every value may be empty; nothing is written."""
     checkout = opts.checkout or output("git", "rev-parse", "--show-toplevel")
-    git = ("git", "-C", str(Path(checkout).expanduser())) if checkout else None
+    git = ("git", "-C", str(init_path(checkout, "--checkout"))) if checkout else None
     remote = output(*git, "remote", "get-url", "origin") if git else ""
     found = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", remote)
     slug = opts.repo or (found[1] if found else "")
     head = output(*git, "symbolic-ref", "refs/remotes/origin/HEAD") if git else ""
-    branch = opts.default_branch or head.removeprefix("refs/remotes/origin/")
-    if not branch and slug:
-        branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch"))
-    branch = branch or "main"
-    author = opts.author or text_of(gh_run("api", "user", "--jq", ".login"))
-    status = text_of(gh_run("auth", "status"))
-    others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status)) if a != author]
+    # gh api can refresh expiring credentials; use a no-refresh token override for these reads.
+    api_env = dict(os.environ)
+    if not api_env.get("GH_TOKEN"):
+        token = text_of(gh_run("auth", "token", "--no-refresh"))
+        if token:
+            api_env["GH_TOKEN"] = token
+        else:
+            api_env = None
+    branch = opts.default_branch or ""
+    if not branch and slug and api_env:
+        branch = text_of(gh_run("api", f"repos/{slug}", "--jq", ".default_branch", env=api_env))
+    if not branch:
+        branch = head.removeprefix("refs/remotes/origin/")
+    author = opts.author or (text_of(gh_run("api", "user", "--jq", ".login", env=api_env)) if api_env else "")
+    status = text_of(gh_run("auth", "status", "--no-refresh"))
+    others = [a for a in dict.fromkeys(re.findall(r"Logged in to \S+ (?:account|as) (\S+)", status))
+              if a.casefold() != author.casefold()]
     required, seen = [], []
-    if slug:
+    if slug and branch and api_env:
+        encoded_branch = quote(branch, safe="")
         try:
-            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{branch}")) or "[]")
+            rules = json.loads(text_of(gh_run("api", f"repos/{slug}/rules/branches/{encoded_branch}", env=api_env)) or "[]")
             required = [c["context"] for rule in rules if rule.get("type") == "required_status_checks"
                         for c in rule["parameters"]["required_status_checks"]]
         except (ValueError, TypeError, KeyError, AttributeError):
             pass
+        try:
+            protection = json.loads(text_of(gh_run(
+                "api", f"repos/{slug}/branches/{encoded_branch}/protection/required_status_checks", env=api_env)) or "{}")
+            required += protection.get("contexts", [])
+            required += [check["context"] for check in protection.get("checks", [])]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass
         if not required:
-            names = text_of(gh_run("api", f"repos/{slug}/commits/{branch}/check-runs", "--jq", ".check_runs[].name"))
+            names = text_of(gh_run("api", f"repos/{slug}/commits/{encoded_branch}/check-runs", "--jq",
+                                   ".check_runs[].name", env=api_env))
             seen = sorted(set(names.splitlines()))
     return {"repo": slug, "checkout": checkout, "default_branch": branch, "author": author,
             "other_accounts": others, "checks": list(dict.fromkeys(required)), "seen_checks": seen}
@@ -206,7 +235,7 @@ def init(args):
     if opts.detect:
         print(json.dumps(detect(opts), indent=2))
         return
-    shared = (Path(opts.directory).expanduser() if opts.directory else config.user_manifest_path().parent).resolve()
+    shared = (init_path(opts.directory, "DIR") if opts.directory else config.user_manifest_path().parent).resolve()
     if shared.exists() and not dry_run:
         sys.exit(f"{shared} already exists; edit the files in it, or pass a new folder: pr-chain init DIR")
     if shared.exists() and dry_run:
@@ -215,8 +244,10 @@ def init(args):
     default_checks = json.dumps(found["checks"]) if found["checks"] else ""
     if opts.yes:
         slug, checkout, author = found["repo"], found["checkout"], found["author"]
-        merger, check_input = opts.approver or "", opts.checks if opts.checks is not None else default_checks
-        need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout), ("--author ACCOUNT", author),
+        merger = opts.approver or ""
+        check_input = opts.checks.strip() if opts.checks is not None else default_checks
+        need = [flag for flag, value in (("--repo owner/name", slug), ("--checkout PATH", checkout),
+                                         ("--default-branch BRANCH", found["default_branch"]), ("--author ACCOUNT", author),
                                          ("--approver ACCOUNT", merger), ("--checks NAMES", check_input)) if not value]
         if need:
             print("missing answers: " + ", ".join(need))
@@ -239,31 +270,45 @@ def init(args):
         checkout = opts.checkout or ask("Local checkout of that repo",
                                         found["checkout"] or (f"~/dev/{slug.split('/')[-1]}" if "/" in slug else ""))
         author = opts.author or ask("Account that opens PRs (you)", found["author"])
-        merger = opts.approver or ask("Account that approves and merges (a bot or second account)")
+        merger_default = found["other_accounts"][0] if found["other_accounts"] else ""
+        merger = opts.approver or ask("Account that approves and merges (a bot or second account)", merger_default)
         check_input = opts.checks if opts.checks is not None else ask(
             "Required CI checks (comma-separated or a JSON array for names containing commas)", default_checks or "ci/tests")
+    check_input = check_input.strip()
     if check_input.startswith("["):
         check_input = "json:" + check_input
     try:
         checks = config.parse_required_checks(check_input, strict_json=check_input.startswith("json:["))
     except ValueError as error:
         sys.exit(str(error))
+    empty_json_array = False
+    if check_input.startswith("json:"):
+        try:
+            parsed = json.loads(check_input[5:])
+            empty_json_array = isinstance(parsed, list) and not parsed
+        except ValueError:
+            pass
+    if not checks and not empty_json_array:
+        sys.exit("--checks must name at least one required CI check or use an explicit JSON array")
     if not (checkout and author and merger):
         sys.exit("repo, checkout and both accounts are required")
     if author.casefold() == merger.casefold():
         sys.exit("the approver must be a different account: GitHub does not let an author approve their own PR")
-    if not Path(checkout).expanduser().is_absolute():
-        checkout = str(Path(checkout).absolute())
+    checkout_path = init_path(checkout, "--checkout")
+    if not checkout_path.is_absolute():
+        checkout = str(checkout_path.absolute())
     text = (KIT / "pr-chain.toml").read_text()
-    q = lambda xs: "[" + ", ".join(json.dumps(x.strip()) for x in xs if x.strip()) + "]"
-    for a, b in (('slug = "owner/name"', f"slug = {json.dumps(slug)}"),
-                 ('checkout = "~/dev/name"', f"checkout = {json.dumps(checkout)}"),
+    def q(xs):
+        return "[" + ", ".join(json.dumps(x.strip(), ensure_ascii=False) for x in xs if x.strip()) + "]"
+    for a, b in (('slug = "owner/name"', f"slug = {json.dumps(slug, ensure_ascii=False)}"),
+                 ('checkout = "~/dev/name"', f"checkout = {json.dumps(checkout, ensure_ascii=False)}"),
                  ('authors = ["you", "your-bot"]', f"authors = {q([author, merger])}"), ('trusted = ["you"]', f"trusted = {q([author])}"),
-                 ('merger = "your-bot"', f"merger = {json.dumps(merger)}"),
+                 ('merger = "your-bot"', f"merger = {json.dumps(merger, ensure_ascii=False)}"),
                  ('approver_of = { "your-bot" = "you" }',
-                  f"approver_of = {{ {json.dumps(merger)} = {json.dumps(author)}, {json.dumps(author)} = {json.dumps(merger)} }}"),
-                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks)}"),
-                 ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'))}  "),
+                  (f"approver_of = {{ {json.dumps(merger, ensure_ascii=False)} = {json.dumps(author, ensure_ascii=False)}, "
+                   f"{json.dumps(author, ensure_ascii=False)} = {json.dumps(merger, ensure_ascii=False)} }}")),
+                 ('checks = ["ci/tests"]', f"checks = {json.dumps(checks, ensure_ascii=False)}"),
+                 ('models_file = ""  ', f"models_file = {json.dumps(str(USER_CFG.parent / 'models.json'), ensure_ascii=False)}  "),
                  ('# daily_token_cap = 500000', 'daily_token_cap = 500000')):
         assert a in text, a
         text = text.replace(a, b, 1)
@@ -280,17 +325,18 @@ def init(args):
     gh = shutil.which("gh")
     if not gh:
         missing.append("GitHub CLI (install gh)")
-    elif subprocess.run([gh, "auth", "status"], check=False, capture_output=True).returncode:
+    elif subprocess.run([gh, "auth", "status", "--no-refresh"], check=False, capture_output=True).returncode:
         missing.append("GitHub login (run gh auth login)")
     else:
         missing += [f"GitHub login for {account} (run gh auth login)" for account in (author, merger)
-                    if subprocess.run([gh, "auth", "token", "--user", account], check=False, capture_output=True).returncode]
+                    if subprocess.run([gh, "auth", "token", "--no-refresh", "--user", account], check=False,
+                                      capture_output=True).returncode]
     if not (shutil.which("claude") or shutil.which("codex")):
         missing.append("claude or codex CLI (install an agent CLI)")
-    if not Path(checkout).expanduser().is_dir():
+    if not init_path(checkout, "--checkout").is_dir():
         clone_url = shlex.quote(f"https://github.com/{slug}.git")
         clone_path = ("~/" + shlex.quote(checkout[2:]) if checkout.startswith("~/")
-                      else shlex.quote(str(Path(checkout).expanduser())))
+                      else shlex.quote(str(init_path(checkout, "--checkout"))))
         missing.append(f"local checkout (git clone {clone_url} {clone_path})")
     print("missing: " + "; ".join(missing) if missing else "Python, GitHub CLI login, git, agent CLI, and checkout found")
     if dry_run:
@@ -302,7 +348,7 @@ def init(args):
         import tomllib
         settings = tomllib.loads(text)
         settings.get("paths", {}).pop("models_file", None)
-        settings["repo"]["default_branch"] = found["default_branch"]
+        settings["repo"]["default_branch"] = found["default_branch"] or "main"
         if opts.landing:
             settings.setdefault("land", {})["mode"] = opts.landing
         if opts.ui:
