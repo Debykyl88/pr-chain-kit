@@ -221,6 +221,7 @@ def _live_shared_claims(cfg, *, temporary=False):
 @contextmanager
 def _shared_item_claim(cfg, kind, number):
     import config as chain_config
+    from shared_checkpoint import WorkerSupervisor
     from shared_authority import (
         ClaimConflict,
         ClaimLifecycle,
@@ -267,9 +268,23 @@ def _shared_item_claim(cfg, kind, number):
         yield False
         return
 
+    heartbeat_interval = authority.heartbeat_interval_seconds / 3
+    supervisor = WorkerSupervisor(
+        heartbeat=lambda: authority.heartbeat(
+            resource,
+            snapshot.record.generation,
+            run_id,
+            stage="steward",
+        ),
+        heartbeat_interval=heartbeat_interval,
+        checkpoint_interval=heartbeat_interval,
+        poll_interval=heartbeat_interval / 3,
+        worker_alive=lambda: True,
+    ).start()
     try:
-        yield True
+        yield supervisor
     finally:
+        supervisor.stop(timeout=None)
         authority.release(
             resource,
             snapshot.record.generation,
@@ -413,11 +428,14 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
 
         current = listed
         with ExitStack() as stack:
+            act_claim = True
             claim_guard = nullcontext(True)
             if status is None and mode == "act" and not dry_run and use_shared_claims:
                 claim_guard = _shared_item_claim(cfg, kind, number)
-            if status is None and mode == "act" and not dry_run and not stack.enter_context(claim_guard):
-                status = "skip_shared_claim"
+            if status is None and mode == "act" and not dry_run:
+                act_claim = stack.enter_context(claim_guard)
+                if not act_claim:
+                    status = "skip_shared_claim"
 
             if status is None and mode == "act" and not dry_run:
                 fields = "number,state,title,labels,author,comments" + (",headRefName" if kind == "pr" else "")
@@ -473,10 +491,14 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
                         else:
                             writes_before = result["writes"]
                             try:
+                                if act_claim is not True:
+                                    act_claim.assert_owned()
                                 if not has_comment:
                                     gh("comment", [kind, "comment", str(number), "--body",
                                                    comment_body, *repo_arg])
                                     result["writes"] += 1
+                                if act_claim is not True:
+                                    act_claim.assert_owned()
                                 gh("edit", [kind, "edit", str(number), "--add-label", str(label), *repo_arg])
                                 result["writes"] += 1
                                 status = "labeled"
