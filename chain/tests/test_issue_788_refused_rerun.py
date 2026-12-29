@@ -225,6 +225,25 @@ class SharedRerunEffectTests(unittest.TestCase):
             self.assertTrue(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
         self.assertIsNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
 
+    def test_legacy_command_rerun_stays_pending_without_attempt_timestamps(self):
+        with self.assertRaises(PendingEffect):
+            Publisher(self.hosts[0], self.snapshot).command(
+                self.argv,
+                lambda: subprocess.CompletedProcess(self.argv, 1, "", "already rerun"),
+                operation_id="old-rerun-missing-times",
+            )
+        pending = self.hosts[1].read(self.snapshot.record.resource)
+        run = {"id": RUN_ID, "run_attempt": 2, "repository": {"full_name": self.slug}}
+
+        def read(argv, **_kwargs):
+            route = argv[1]
+            row = {"workflow_runs": [run]} if "?per_page=100" in route else run
+            return self.api_row(row)
+
+        with mock.patch("github.run", side_effect=read):
+            self.assertFalse(shared_publisher.reconcile_pending_publication(self.hosts[1], pending, {}))
+        self.assertIsNotNone(self.hosts[1].read(self.snapshot.record.resource).record.pending_effect)
+
     def test_legacy_command_rerun_drops_unchanged_attempt(self):
         with self.assertRaises(PendingEffect):
             Publisher(self.hosts[0], self.snapshot).command(
