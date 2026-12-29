@@ -38,6 +38,8 @@ function isReady(textValue, tagName = "DIV") {
 }
 
 assert.equal(isReady("Getting started…", "H1"), true, "static heading copy must not block capture");
+assert.equal(isReady("Welcome aboard…"), true, "ordinary body copy ending in an ellipsis must not block capture");
+assert.equal(isReady("Loading folders"), false, "a known text-only loading status must block capture without punctuation");
 assert.equal(isReady("More options…", "BUTTON"), true, "static control copy must not block capture");
 assert.equal(isReady("Choose a folder, then wait…", "P"), true, "explanatory copy must not block capture");
 assert.equal(isReady("Loading folders…"), false, "a recognized loading status must block capture");
