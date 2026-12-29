@@ -302,7 +302,81 @@ def _observe_state(details, *, env=None):
     return Confirmed({"returncode": 0, "stdout": ""}) if done else Unknown
 
 
+def _run_rerun_number(argv, repo):
+    args = list(map(str, argv))
+    if len(args) < 7 or args[:3] != ["gh", "run", "rerun"] or not args[3].isdigit():
+        return None
+    seen_repo = False
+    seen_failed = False
+    index = 4
+    while index < len(args):
+        if args[index] in ("-R", "--repo") and not seen_repo and index + 1 < len(args):
+            seen_repo = args[index + 1] == repo
+            if not seen_repo:
+                return None
+            index += 2
+        elif args[index] == "--failed" and not seen_failed:
+            seen_failed = True
+            index += 1
+        else:
+            return None
+    return int(args[3]) if seen_repo and seen_failed else None
+
+
+def _read_run(details, *, env=None):
+    base = "repos/" + details["repository"]
+    row = json.loads(github.run(
+        ["api", f"{base}/actions/runs/{details['run_id']}"], env=env, check=True
+    ).stdout)
+    if not isinstance(row, dict):
+        raise TypeError("GitHub returned an invalid workflow run")
+    return row
+
+
+def _observe_run_rerun(details, *, env=None):
+    try:
+        row = _read_run(details, env=env)
+    except github.NotFound:
+        return Unknown
+    attempt = row.get("run_attempt")
+    if type(attempt) is not int:
+        return Unknown
+    if attempt > details["run_attempt"]:
+        return Confirmed({"returncode": 0, "stdout": ""})
+    if attempt == details["run_attempt"]:
+        return Confirmed({"returncode": 1, "stdout": ""})
+    return Unknown
+
+
+def publish_run_rerun(publisher, argv, send, *, repo, operation_id, env=None):
+    run_id = _run_rerun_number(argv, repo)
+    if run_id is None:
+        return publisher.command(argv, send, operation_id=operation_id)
+    details = {"repository": repo, "run_id": run_id}
+    current = _read_run(details, env=env)
+    if current.get("status") != "completed" or current.get("conclusion") == "success":
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    attempt = current.get("run_attempt")
+    if type(attempt) is not int:
+        raise RuntimeError("GitHub did not return the workflow run attempt required for rerun reconciliation")
+    details["run_attempt"] = attempt
+
+    def dispatch():
+        result = send()
+        if result.returncode:
+            raise PendingEffect("GitHub run rerun returned an error")
+        return {"returncode": 0, "stdout": ""}
+
+    result = publisher.perform(
+        operation_id, "github-run-rerun", details, dispatch,
+        lambda value: _observe_run_rerun(value, env=env),
+    )
+    return subprocess.CompletedProcess(argv, result["returncode"], result["stdout"], "")
+
+
 def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None):
+    if list(map(str, argv))[1:3] == ["run", "rerun"]:
+        return publish_run_rerun(publisher, argv, send, repo=repo, operation_id=operation_id, env=env)
     details = _state_details(argv, repo)
     if details is None:
         return publisher.command(argv, send, operation_id=operation_id)
@@ -341,10 +415,14 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     pending = snapshot.record.pending_effect
     if not pending:
         return True
-    if pending.get("kind") not in ("github-pr-create", "github-land", "github-timeline", "github-state") or snapshot.record.resource.repository != pending["details"]["repository"]:
+    if pending.get("kind") not in (
+            "github-pr-create", "github-land", "github-timeline", "github-state", "github-run-rerun"
+    ) or snapshot.record.resource.repository != pending["details"]["repository"]:
         return False
     try:
-        if pending["kind"] == "github-state":
+        if pending["kind"] == "github-run-rerun":
+            outcome = _observe_run_rerun(pending["details"])
+        elif pending["kind"] == "github-state":
             outcome = _observe_state(pending["details"])
         elif pending["kind"] == "github-land":
             from shared_landing import observe

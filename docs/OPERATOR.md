@@ -155,6 +155,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    If every failed required job carries GitHub's self-hosted runner lost communication annotation, the chain reruns
    the failed jobs once for that head and waits. A second lost-runner failure parks the PR with that reason; a readable
    test failure after the retry keeps the existing fixer route.
+   Before a CI or batch rerun is sent, the chain reads the workflow run again. If it is already active or green,
+   the chain waits for its result. In shared mode, a refused rerun is reconciled against its run ID and prior attempt;
+   a later attempt confirms the rerun, while an unchanged attempt clears the refused request.
 
 Configured merge-check failures include the exit code and the last output in stdout/stderr write order.
 For a suite of standalone test files, the `python-suite` example in `pr-chain.toml` reports the failing
