@@ -106,6 +106,14 @@ class CouldNotRun(unittest.TestCase):
                   "BLOCKED cannot reproduce")
         self.assertEqual(self.build(report)[1], [])
 
+    def test_code_and_runner_inspection_are_not_reproduction_attempts(self):
+        for attempt in ("Opened the source file and saw no failure.",
+                        "Ran grep through the implementation; no errors appeared.",
+                        "Opened the runner log; no failure appeared."):
+            with self.subTest(attempt=attempt):
+                report = f"## Checks run\nAttempt: {attempt}\n\nBLOCKED cannot reproduce"
+                self.assertEqual(self.build(report)[1], [])
+
     def test_commit_metadata_without_an_attempt_does_not_close(self):
         report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
                   "\n\nBLOCKED cannot reproduce")
