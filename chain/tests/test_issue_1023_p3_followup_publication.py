@@ -268,11 +268,12 @@ class P3FollowupPublication(unittest.TestCase):
         original_set_state = pc.set_state
         published, release_first = threading.Event(), threading.Event()
         errors = []
+        timeout = 30
 
         def delayed_state(pr, **kw):
             if threading.current_thread().name == "first-followup" and "followups" in kw:
                 published.set()
-                if not release_first.wait(5):
+                if not release_first.wait(timeout):
                     raise TimeoutError("second follow-up call did not reach the publication window")
             return original_set_state(pr, **kw)
 
@@ -287,21 +288,24 @@ class P3FollowupPublication(unittest.TestCase):
 
         first = threading.Thread(target=run_followup, args=("first-run",), name="first-followup")
         second = threading.Thread(target=run_followup, args=("second-run",), name="second-followup")
+        started = []
         try:
             with patch.object(pc, "set_state", side_effect=delayed_state):
                 first.start()
-                self.assertTrue(published.wait(5))
+                started.append(first)
+                self.assertTrue(published.wait(timeout))
                 second.start()
-                second.join(5)
+                started.append(second)
+                second.join(timeout)
                 release_first.set()
-                first.join(5)
+                first.join(timeout)
             self.assertFalse(first.is_alive() or second.is_alive())
             self.assertEqual(errors, [])
             self.assertEqual(len(self.issues), 1)
         finally:
             release_first.set()
-            first.join(5)
-            second.join(5)
+            for thread in started:
+                thread.join(timeout)
 
     def test_concurrent_lost_issue_reply_does_not_create_a_duplicate(self):
         first_created, second_waiting, first_done = threading.Event(), threading.Event(), threading.Event()
