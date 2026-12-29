@@ -5257,7 +5257,7 @@ def report_section(text, name):
 
 
 def reproduction_failed(report, issue_body):
-    """True only when the report has a structured attempt for every issue step (#791)."""
+    """True only for a complete, structured report of steps that did not reproduce (#791)."""
     lines = report.splitlines()
     if not lines or lines[-1].strip().rstrip(".").casefold() != "blocked cannot reproduce":
         return False
@@ -5274,117 +5274,29 @@ def reproduction_failed(report, issue_body):
             issue_steps.append(step.group(1))
     if not issue_steps:
         return False
+
     attempt_format = re.compile(
-        r"^Attempt:\s*Step\s+(\d+)\s*\|\s*Ran:\s*yes\s*\|\s*Action:\s*(.+?)\s*\|\s*Result:\s*(\S.*)$",
-        re.I,
-    )
-    not_run = re.compile(
-        r"\b(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+(?:run|try|attempt|start|launch|execute|perform)|"
-        r"\b(?:did not|didn't|was not|wasn't|were not|weren't)\s+(?:run|try|attempt|start|launch|execute|perform)|"
-        r"\bnot\s+(?:run|tried|attempted|performed)\b|\bunavailable\b|"
-        r"\b(?:i|we|the agent|the builder|the user)\s+(?:did not|didn't|could not|couldn't|never|was unable to|wasn't able to)\s+"
-        r"(?:actually\s+)?(?:do|did|carry out|complete(?:d)?|press(?:ed)?|click(?:ed)?|tap(?:ped)?|open(?:ed)?|"
-        r"close(?:d)?|save(?:d)?|submit(?:ted)?|"
-        r"select(?:ed)?|choose|chose|enter(?:ed)?|type|typed|navigate(?:d)?|visit(?:ed)?|reload(?:ed)?|refresh(?:ed)?|"
-        r"request(?:ed)?|start(?:ed)?|launch(?:ed)?|run|ran|try|tried|execute(?:d)?|perform(?:ed)?)\b|"
-        r"\b(?:read|opened|inspected|searched|grepped|reviewed|looked at)\s+(?:the\s+)?"
-        r"(?:source(?: file)?|code|implementation|runner log)\b|"
-        r"\b(?:on|at|in)\s+(?:the\s+)?[\w'-]+\s+(?:page|screen|form|view|tab|window)\s+instead\b|"
-        r"\b(?:on|at|in)\s+(?:a|an|another|some|the)\s+(?:different|alternate|other|wrong)\s+"
-        r"(?:page|screen|form|view|tab|window|device|control)\b",
-        re.I,
+        r"^Attempt: Step (\d+) \| Ran: yes \| Action: (.+?) \| Result: (not reproduced|reproduced)$", re.I
     )
 
     def normalized(value):
         return re.sub(r"\s+", " ", value).strip().rstrip(".").casefold()
 
-    target_pattern = re.compile(
-        r"\b(?:(?:the|a|an|this|that|my|your)\s+)?"
-        r"([\w'-]+(?:\s+[\w'-]+){0,2})\s+"
-        r"(page|screen|form|view|tab|window|device|control|service|endpoint|route|url|dialog|modal|field|button|menu|link|section)\b",
-        re.I,
-    )
-    viewport_pattern = re.compile(r"\b(\d{2,4})\s*(?:px|pixels?)\b", re.I)
-
-    def contradicts_target_or_viewport(action, result):
-        action_targets = [(normalized(match.group(1)), match.group(2).casefold())
-                          for match in target_pattern.finditer(action)]
-        result_targets = [(normalized(match.group(1)), match.group(2).casefold())
-                          for match in target_pattern.finditer(result)]
-        if result_targets and any(target not in action_targets for target in result_targets):
-            return True
-        action_viewports = set(viewport_pattern.findall(action))
-        result_viewports = set(viewport_pattern.findall(result))
-        return bool(action_viewports and result_viewports and action_viewports.isdisjoint(result_viewports))
-
-    operation_groups = (
-        (r"\b(?:press(?:es|ed|ing)?|click(?:s|ed|ing)?|tap(?:s|ped|ping)?)\b",
-         r"\b(?:press(?:es|ed|ing)?|click(?:s|ed|ing)?|tap(?:s|ped|ping)?|touch(?:es|ed|ing)?|"
-         r"activat(?:e|es|ed|ing)|us(?:e|es|ed|ing)|hit)\b"),
-        (r"\bopen(?:s|ed|ing)?\b", r"\b(?:open(?:s|ed|ing)?|load(?:s|ed|ing)?|visit(?:s|ed|ing)?)\b"),
-        (r"\bclose(?:s|d|ing)?\b", r"\bclose(?:s|d|ing)?\b"),
-        (r"\bsubmit(?:s|ted|ting)?\b", r"\bsubmit(?:s|ted|ting)?\b"),
-        (r"\bselect(?:s|ed|ing)?\b", r"\b(?:select(?:s|ed|ing)?|choos(?:e|es|ing)|chose|chosen)\b"),
-        (r"\b(?:enter(?:s|ed|ing)?|type(?:s|d|ing))\b", r"\b(?:enter(?:s|ed|ing)?|type(?:s|d|ing))\b"),
-        (r"\b(?:navigat(?:e|es|ed|ing)|visit(?:s|ed|ing)?)\b",
-         r"\b(?:navigat(?:e|es|ed|ing)|visit(?:s|ed|ing)?|open(?:s|ed|ing)?)\b"),
-        (r"\b(?:reload(?:s|ed|ing)?|refresh(?:es|ed|ing)?)\b",
-         r"\b(?:reload(?:s|ed|ing)?|refresh(?:es|ed|ing)?)\b"),
-        (r"\brequest(?:s|ed|ing)?\b", r"\b(?:request(?:s|ed|ing)?|send(?:s|ing)?|sent)\b"),
-        (r"\b(?:start(?:s|ed|ing)?|launch(?:es|ed|ing)?|run(?:s|ning)?|ran|execut(?:e|es|ed|ing))\b",
-         r"\b(?:start(?:s|ed|ing)?|launch(?:es|ed|ing)?|run(?:s|ning)?|ran|execut(?:e|es|ed|ing))\b"),
-        (r"\b(?:perform(?:s|ed|ing)?|complet(?:e|es|ed|ing)|do(?:es|ing)?|did|done|carry out|carried out)\b",
-         r"\b(?:perform(?:s|ed|ing)?|complet(?:e|es|ed|ing)|do(?:es|ing)?|did|done|carry out|carried out)\b"),
-    )
-    action_denial = re.compile(
-        r"\b(?:not|never|did not|didn't|could not|couldn't|cannot|can't|was not|wasn't|were not|weren't|"
-        r"would not|wouldn't|unable to|not allowed to|failed to|refused to|avoided|prevented from|refrained from)\b",
-        re.I,
-    )
-
-    def action_was_not_performed(action, result):
-        for action_pattern, result_pattern in operation_groups:
-            if not re.search(action_pattern, action, re.I):
-                continue
-            if (re.search(rf"{action_denial.pattern}(?:\s+[\w'-]+){{0,3}}\s+{result_pattern}", result, re.I)
-                    or re.search(rf"{result_pattern}(?:\s+[\w'-]+){{0,3}}\s+{action_denial.pattern}", result, re.I)
-                    or re.search(rf"\bno(?:\s+[\w'-]+){{0,2}}\s+{result_pattern}", result, re.I)):
-                return True
-        return bool(re.search(
-            r"\bno\s+(?:user\s+)?(?:action|step|attempt|reproduction|repro)\s+(?:was\s+)?"
-            r"(?:run|tried|attempted|performed|made|done|carried out|completed|happened|occurred|took place)\b|"
-            r"\bnothing\s+(?:(?:was|is|has been)\s+)?(?:done|performed|run|tried|attempted|carried out|completed)\b|"
-            r"\b(?:never|not|did not|didn't|could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
-            r"(?:actually\s+)?(?:attempt(?:ed|ing)?|try|tried|perform(?:ed|ing)?|run|ran|execute(?:d|ing)?|"
-            r"do|did|carry out|complete(?:d|ing)?)\b|"
-            r"\b(?:action|step|attempt|reproduction|repro)\b.{0,24}\b(?:left undone|unperformed|never happened|did not happen|"
-            r"didn't happen|never took place|did not take place|didn't take place|never occurred|did not occur|didn't occur|"
-            r"(?:was|were|is|are|has been|have been|had been)\s+(?:not|never)\s+"
-            r"(?:performed|done|run|tried|attempted|made|carried out|completed|executed|started)|"
-            r"(?:was|were|is|are|has been|have been|had been)\s+(?:skipped|omitted|bypassed|ignored))\b|"
-            r"\b(?:skipped|omitted|bypassed|ignored|avoided|refused)\b.{0,24}\b"
-            r"(?:action|step|attempt|reproduction|repro)\b|"
-            r"\b(?:was|were|is|are|stayed|stays|remained|remains|has been|have been)\s+"
-            r"(?:(?:never|not|still|completely|entirely|actually)\s+)*"
-            r"(?:untouched|unpressed|unclicked|untapped|unused)\b|"
-            r"\b(?:left|kept|stayed|remained)\s+(?:[\w'-]+\s+){0,2}"
-            r"(?:untouched|unpressed|unclicked|untapped|unused)\b",
-            result,
-            re.I,
-        ))
+    checks_body = report_section("\n".join(lines[:-1]), "Checks run")
+    checks = [line.strip() for line in checks_body.splitlines() if line.strip()]
+    if len(checks) != len(issue_steps) or report_section("\n".join(lines[:-1]), "Not done").casefold() != "none":
+        return False
 
     attempted_steps = set()
-    for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
-        match = attempt_format.fullmatch(line.strip())
+    for line in checks:
+        match = attempt_format.fullmatch(line)
         if not match:
-            continue
+            return False
         index = int(match.group(1)) - 1
-        if not 0 <= index < len(issue_steps):
-            continue
-        action, result = match.group(2), match.group(3).strip()
-        if (normalized(action) != normalized(issue_steps[index]) or not result or not_run.search(result)
-                or action_was_not_performed(action, result) or contradicts_target_or_viewport(action, result)):
-            continue
+        if (not 0 <= index < len(issue_steps) or index in attempted_steps
+                or normalized(match.group(2)) != normalized(issue_steps[index])
+                or match.group(3).casefold() != "not reproduced"):
+            return False
         attempted_steps.add(index)
     return len(attempted_steps) == len(issue_steps)
 

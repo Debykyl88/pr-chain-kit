@@ -22,11 +22,14 @@ merge gate rejects, which costs a whole fixer round before any review starts.
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
    If not reproduced, build nothing. Report commands and output, then end with:
-   - End with `BLOCKED cannot reproduce` only after trying all steps, viewports and inputs. List each attempt under `## Checks run` as
-     `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`; list untried steps under `## Not done`.
-     Free-form descriptions and commit names do not count as attempts.
+   - End with `BLOCKED cannot reproduce` only after trying every step, viewport and input. Under `## Checks run`, write exactly one
+     line for each numbered or bulleted step: `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced`
+     when that step ran and the issue did not occur, or use `Result: reproduced` when it did. Do not add prose to these lines;
+     `Result` is only one of those two values. Include `## Not done` with exactly `none` only if every step ran. The close check accepts
+     only the structured lines above, not descriptions, commit names or statements that an action was impossible.
    - End with `BLOCKED cannot run here: <what is missing>` if a forbidden service, unavailable system/device or unmerged change
-     prevents an attempt; the issue stays open. Availability checks and code reading/searches do not count as attempts.
+     prevents any required step. List the untried steps under `## Not done`; the issue stays open. Availability checks and code
+     reading/searches do not count as attempts.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
    and every sibling file with the same pattern, and pick the one place where a change fixes all of them. Fix every sibling
    you can prove; list the ones you could not prove under `Not done` in the report.

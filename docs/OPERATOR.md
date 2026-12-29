@@ -776,11 +776,11 @@ To add a custom button, add an `actions` array under `[board]` in `pr-chain.toml
 When an issue build ends `BUILD-FAILED` or `BLOCKED`, the chain posts a comment on the issue with the state, the reason,
 the branch if there is one, and how to retry. It posts once for each distinct state and reason. A dry run posts nothing.
 
-A build that ends `BLOCKED cannot reproduce` also closes the issue as not planned, when `## Checks run` contains a structured
-line for every numbered or bulleted reproduction step in the form `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`. The action must match that step's full text, and the result must report an observation. Free-form descriptions, attempts on another target, runner or device availability checks, code reading, and lines that name commits do not count.
-The closing comment lists what the builder tried (its `Checks run`) and what it could not try (its `Not done`). Reopening the
-issue puts it back in the queue. A builder that could not run the steps ends `BLOCKED cannot run here: <what is missing>`, and
-the issue stays open.
+A build that ends `BLOCKED cannot reproduce` closes the issue as not planned only when `## Checks run` contains exactly one
+structured line for every numbered or bulleted reproduction step: `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: not reproduced` or the same line ending in `Result: reproduced`. The action must match the step's full text, `Result` must be one of those exact values, and `## Not done` must say `none`. Free-form text in `Checks run`, attempts on another target, runner or device availability checks, code reading, and lines that name commits do not count.
+The closing comment lists the structured steps the builder tried. Reopening the issue puts it back in the queue. A builder that
+could not run a required step ends `BLOCKED cannot run here: <what is missing>`, lists untried steps under `## Not done`, and
+leaves the issue open.
 A generated main-red report is the exception: it stays open for the retry described below.
 
 The loop does not pick a `BUILD-FAILED` or `BLOCKED` issue again, with one exception described below. To retry any such
