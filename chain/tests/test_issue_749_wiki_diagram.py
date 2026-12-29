@@ -52,9 +52,7 @@ def render_wiki():
           named: {},
         };
         config.labels.build = '模型 <build>';
-        const workflow = JSON.parse(fs.readFileSync(
-          `${root}/docs/specs/github-coordination/proposed/workflow.json`, 'utf8',
-        ));
+        const workflow = JSON.parse(fs.readFileSync(`${root}/chain/flow.json`, 'utf8'));
         const fetch = async url => ({
           json: async () => url === '/api/config' ? config : url === '/api/state' ? { loop_on: false } : workflow,
         });
@@ -68,7 +66,8 @@ def render_wiki():
           });
           details[id] = elements.get('detail').innerHTML;
         }
-        console.log(JSON.stringify({ flow, details, labels: config.labels }));
+        const program = elements.get('prog').innerHTML;
+        console.log(JSON.stringify({ flow, details, labels: config.labels, program }));
         """
     )
     result = subprocess.run(
@@ -175,17 +174,26 @@ def test_every_card_and_model_role_label_is_visible_in_rendered_flow():
 
 def test_each_card_links_to_its_program_rows_after_rendering():
     root = Path(os.environ.get("REVIEW_ROOT", ROOT))
+    stock = json.loads((root / "chain" / "flow.json").read_text(encoding="utf-8"))
     workflow = json.loads(
         (root / "docs/specs/github-coordination/proposed/workflow.json").read_text(encoding="utf-8")
     )
-    nodes = set(workflow.get("flow", workflow)["nodes"])
+    nodes = set(stock["nodes"]) | set(workflow.get("flow", workflow)["nodes"])
     rendered = render_wiki()
     missing = {
-        card: [name for name in names(card) if name in nodes and f'href="#n-{name}"' not in rendered["details"][card]]
+        card: [
+            name
+            for name in names(card)
+            if name in nodes
+            and (
+                f'href="#n-{name}"' not in rendered["details"][card]
+                or f'id="n-{name}"' not in rendered["program"]
+            )
+        ]
         for card in CARDS
     }
     missing = {card: rows for card, rows in missing.items() if rows}
-    assert not missing, f"rendered Wiki cards are missing links to program rows: {missing}"
+    assert not missing, f"rendered Wiki cards are missing program rows or their links: {missing}"
 
 
 def test_checked_in_wiki_screenshot_matches_approved_digest():
