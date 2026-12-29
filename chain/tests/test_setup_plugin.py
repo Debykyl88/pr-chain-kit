@@ -44,7 +44,7 @@ def main():
         "Detect first. Ask only what you cannot find out",
         "only what is missing or a real choice",
         "## 4. Write the configuration",
-        "project.field_guide",
+        "prompts/project-field-guide.md",
         "## 5. Repository files",
         "open one pull request for the person to merge",
         "pr-chain permissions",
