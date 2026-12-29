@@ -20,7 +20,7 @@ loader = importlib.machinery.SourceFileLoader("pc_791", str(ROOT / "bin/pr-chain
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(pc)
 
-TRIED = ("## Checks run\nAttempt: Opened the page at 390px and pressed Save: the text was saved.\n\n"
+TRIED = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | Result: The text was saved.\n\n"
          "## Not done\nnothing\n\n")
 
 
@@ -149,7 +149,8 @@ class CouldNotRun(unittest.TestCase):
         self.assertEqual(self.build(report)[1], [])
 
     def test_negative_result_after_a_real_attempt_still_counts(self):
-        report = "## Checks run\nAttempt: No failure appeared after pressing Save at 390px.\n\nBLOCKED cannot reproduce"
+        report = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+                  "Result: The text did not save; no failure appeared.\n\nBLOCKED cannot reproduce")
         self.assertEqual(len(self.build(report)[1]), 1)
 
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
@@ -158,12 +159,13 @@ class CouldNotRun(unittest.TestCase):
                 closed = self.build(TRIED + ending)[1]
                 self.assertEqual(len(closed), 1)
                 self.assertIn("not planned", closed[0])
-                self.assertIn("pressed Save", closed[0][-1])
+                self.assertIn("Action: Press Save", closed[0][-1])
 
     def test_the_builder_is_told_both_endings(self):
         text = (ROOT / "chain/prompts/build.md").read_text()
         self.assertIn("`BLOCKED cannot run here: <what is missing>`", text)
         self.assertIn("`BLOCKED cannot reproduce`", text)
+        self.assertIn("`Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`", text)
 
 
 if __name__ == "__main__":

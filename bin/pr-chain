@@ -5217,7 +5217,7 @@ def report_section(text, name):
 
 
 def reproduction_failed(report, issue_body):
-    """True when an explicit attempt was listed and the issue steps did not reproduce (#791)."""
+    """True only when the report has a structured attempt for every issue step (#791)."""
     lines = report.splitlines()
     if not lines or lines[-1].strip().rstrip(".").casefold() != "blocked cannot reproduce":
         return False
@@ -5232,83 +5232,35 @@ def reproduction_failed(report, issue_body):
         step = re.match(r"^\s*(?:\d+[.)]|[-*])\s+(.+)", body_line)
         if in_steps and step:
             issue_steps.append(step.group(1))
-    generic = {
-        "a", "an", "and", "app", "application", "are", "as", "at", "be", "because", "browser", "builder",
-        "button", "by", "click", "clicked", "clicking", "connect", "connected", "connecting", "could", "did",
-        "do", "does", "enter", "entered", "entering", "execute", "executed", "executing", "for", "from", "give",
-        "in", "into", "is", "issue", "issues", "it", "menu", "navigate", "navigated", "navigating", "of", "on",
-        "open", "opened", "opening", "or", "page", "press", "pressed", "pressing", "request", "requested",
-        "requesting", "reproduce", "reproduced", "reproduction", "run", "ran", "running", "screen", "select",
-        "selected", "selecting", "send", "sent", "sending", "site", "should", "start", "started", "starting",
-        "step", "steps", "submit", "submitted", "submitting", "the", "then", "to", "type", "typed", "typing",
-        "use", "user", "visit", "visited", "visiting", "website", "when", "whose", "with", "you", "your",
-    }
-    step_terms = []
-    for step in issue_steps:
-        terms = []
-        for raw_word in re.findall(r"[\w./-]+", step.casefold()):
-            word = raw_word.rstrip(".")
-            if (len(word) > 2 or word.isdigit()) and word not in generic:
-                terms.append(word)
-        if terms:
-            step_terms.append((step, terms))
-    if not step_terms:
+    if not issue_steps:
         return False
-    action_patterns = (
-        r"\bopen(?:ed|ing)?\b", r"\bclick(?:ed|ing)?\b", r"\bpress(?:ed|ing)?\b", r"\btype(?:d|ing)?\b",
-        r"\benter(?:ed|ing)?\b", r"\bstart(?:ed|ing)?\b", r"\bsubmit(?:ted|ting)?\b",
-        r"\b(?:run|ran|running)\b", r"\bexecut(?:e|ed|ing)\b", r"\bnavigat(?:e|ed|ing)\b",
-        r"\brequest(?:ed|ing)?\b", r"\b(?:send|sent|sending)\b", r"\bselect(?:ed|ing)?\b",
-        r"\bvisit(?:ed|ing)?\b", r"\bconnect(?:ed|ing)?\b",
+    attempt_format = re.compile(
+        r"^Attempt:\s*Step\s+(\d+)\s*\|\s*Ran:\s*yes\s*\|\s*Action:\s*(.+?)\s*\|\s*Result:\s*(\S.*)$",
+        re.I,
     )
+    not_run = re.compile(
+        r"\b(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+(?:run|try|attempt|start|launch|execute|perform)|"
+        r"\b(?:did not|didn't|was not|wasn't|were not|weren't)\s+(?:run|try|attempt|start|launch|execute|perform)|"
+        r"\bnot\s+(?:run|tried|attempted|performed)\b|\bunavailable\b",
+        re.I,
+    )
+
+    def normalized(value):
+        return re.sub(r"\s+", " ", value).strip().rstrip(".").casefold()
+
     attempted_steps = set()
     for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
-        attempt = line.partition(":")[2].strip()
-        if not line.strip().casefold().startswith("attempt:") or not attempt:
+        match = attempt_format.fullmatch(line.strip())
+        if not match:
             continue
-        if re.search(r"\bcommits?\b", line, re.I):
+        index = int(match.group(1)) - 1
+        if not 0 <= index < len(issue_steps):
             continue
-        if re.search(
-            r"\b(?:(?:could not|couldn't|cannot|can't|unable to|not allowed to)\s+"
-            r"(?:run|try|attempt|start|launch|execute)|(?:did not|didn't|was not|wasn't|were not|weren't)\s+"
-            r"(?:run|try|attempt|start|launch|execute)|not\s+(?:run|tried|attempted)|unavailable)\b",
-            line,
-            re.I,
-        ):
+        action, result = match.group(2), match.group(3).strip()
+        if normalized(action) != normalized(issue_steps[index]) or not result or not_run.search(result):
             continue
-        if re.search(
-            r"\b(?:code|source|implementation|readme|documentation|docs?|grep|ripgrep|runner|device|availability|"
-            r"log(?:s|file)?|inspect(?:ed|ing)?|search(?:ed|ing)?)\b",
-            line,
-            re.I,
-        ):
-            continue
-        attempt_words = [word.rstrip(".") for word in re.findall(r"[\w./-]+", attempt.casefold())]
-        attempt_terms = set(attempt_words)
-        has_observed_result = re.search(
-            r"(?:=>|:\s*\S|\b(?:saw|observed|got|result(?:ed)?|returned|displayed|showed|appeared|"
-            r"remained|failed|passed|saved|no failure|no errors?|nothing happened|all tests? (?:passed|failed)|green)\b)",
-            attempt,
-            re.I,
-        )
-        if not has_observed_result or re.search(
-            r"\b(?:instead of|rather than|not (?:on|in|the)|"
-            r"(?:wrong|different|another|other|unrelated)\s+(?:page|screen|form|control|button|target|device|"
-            r"input|viewport|field|endpoint|route|service))\b",
-            attempt,
-            re.I,
-        ):
-            continue
-        for index, (step, terms) in enumerate(step_terms):
-            has_step_context = set(terms) <= attempt_terms
-            if has_step_context and len(terms) > 2:
-                ordered_words = iter(attempt_words)
-                has_step_context = all(any(word == term for word in ordered_words) for term in terms)
-            has_reproduction_action = any(re.search(pattern, step, re.I) and re.search(pattern, attempt, re.I)
-                                          for pattern in action_patterns)
-            if has_step_context and has_reproduction_action:
-                attempted_steps.add(index)
-    return len(attempted_steps) == len(step_terms)
+        attempted_steps.add(index)
+    return len(attempted_steps) == len(issue_steps)
 
 
 def close_unreproduced(n, report):

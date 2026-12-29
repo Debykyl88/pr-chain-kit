@@ -22,9 +22,10 @@ merge gate rejects, which costs a whole fixer round before any review starts.
    a user should see afterwards. The reviewer builds the same list from the issue and checks you against it.
 2. Reproduce by running code. Use the shortest command or test on {{BASE_BRANCH}} at {{MAIN}}.
    If not reproduced, build nothing. Report commands and output, then end with:
-   - `BLOCKED cannot reproduce` only after trying every issue step, viewport and input. Under `## Checks run`, list every
-     step as a nonempty `Attempt:` line naming its action, target and context in order and the result (e.g.,
-     `Attempt: Pressed Save at 390px; the text was saved.`). Put untried steps under `## Not done`. Commit names do not count.
+   - `BLOCKED cannot reproduce` only after trying every issue step, viewport and input. Under `## Checks run`, write one
+     structured line per tried step: `Attempt: Step <number> | Ran: yes | Action: <exact step text> | Result: <what happened>`.
+     Copy the full step text into `Action` and report an observed result. Put untried steps under `## Not done`. Commit names
+     and free-form descriptions do not count as attempts.
    - `BLOCKED cannot run here: <what is missing>` if a step needs a forbidden service, unavailable system or device, or an
      unmerged change. It stays open. Availability checks and code reading/searches do not count as attempts.
 3. Find the producer. Trace the wrong value back to where it is made. `grep -rn` every caller of the function you will change
