@@ -5298,6 +5298,27 @@ def reproduction_failed(report, issue_body):
     def normalized(value):
         return re.sub(r"\s+", " ", value).strip().rstrip(".").casefold()
 
+    target_pattern = re.compile(
+        r"\b(?:(?:the|a|an|this|that|my|your)\s+)?"
+        r"([\w'-]+(?:\s+[\w'-]+){0,2})\s+"
+        r"(?:page|screen|form|view|tab|window|device|control|service|endpoint|route|url|dialog|modal|field|button|menu|link|section)\b",
+        re.I,
+    )
+    viewport_pattern = re.compile(r"\b(\d{2,4})\s*(?:px|pixels?)\b", re.I)
+
+    def contradicts_target_or_viewport(action, result):
+        action_targets = [normalized(match.group(1)) for match in target_pattern.finditer(action)]
+        result_targets = [normalized(match.group(1)) for match in target_pattern.finditer(result)]
+        if result_targets and any(
+            not any(set(re.findall(r"\w+", action_target)) & set(re.findall(r"\w+", result_target))
+                    for action_target in action_targets)
+            for result_target in result_targets
+        ):
+            return True
+        action_viewports = set(viewport_pattern.findall(action))
+        result_viewports = set(viewport_pattern.findall(result))
+        return bool(action_viewports and result_viewports and action_viewports.isdisjoint(result_viewports))
+
     attempted_steps = set()
     for line in report_section("\n".join(lines[:-1]), "Checks run").splitlines():
         match = attempt_format.fullmatch(line.strip())
@@ -5307,7 +5328,8 @@ def reproduction_failed(report, issue_body):
         if not 0 <= index < len(issue_steps):
             continue
         action, result = match.group(2), match.group(3).strip()
-        if normalized(action) != normalized(issue_steps[index]) or not result or not_run.search(result):
+        if (normalized(action) != normalized(issue_steps[index]) or not result or not_run.search(result)
+                or contradicts_target_or_viewport(action, result)):
             continue
         attempted_steps.add(index)
     return len(attempted_steps) == len(issue_steps)
