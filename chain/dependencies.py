@@ -27,6 +27,7 @@ _RENOVATE_ROW_RE = re.compile(
     r"`?v?(?P<old>\d+(?:\.\d+)*[^`\s|]*)`?\s*(?:->|→)\s*`?v?(?P<new>\d+(?:\.\d+)*[^`\s|]*)`?",
 )
 _DETAILS_TAG_RE = re.compile(r"<\s*(?P<closing>/)?\s*details\b[^>]*>", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
 _INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)")
 _UPDATE_COUNT_RE = re.compile(r"\b(?P<count>\d+)\s+updates?\b", re.IGNORECASE)
 _SEMVER_RE = re.compile(r"^[vV]?(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?$")
@@ -112,6 +113,25 @@ def _outside_details(text: str) -> str:
         else:
             visible_lines.append(line)
     visible_text = "".join(visible_lines)
+
+    code_spans = tuple(
+        match.span() for match in _INLINE_CODE_SPAN_RE.finditer(visible_text)
+    )
+    comment_spans: list[tuple[int, int]] = []
+    code_span_index = 0
+    for comment in _HTML_COMMENT_RE.finditer(visible_text):
+        while code_span_index < len(code_spans) and code_spans[code_span_index][1] <= comment.start():
+            code_span_index += 1
+        if code_span_index < len(code_spans) and code_spans[code_span_index][0] <= comment.start() < code_spans[code_span_index][1]:
+            continue
+        comment_spans.append(comment.span())
+    if comment_spans:
+        visible_chars = list(visible_text)
+        for start, end in comment_spans:
+            for index in range(start, end):
+                if visible_chars[index] not in "\r\n":
+                    visible_chars[index] = " "
+        visible_text = "".join(visible_chars)
 
     pieces: list[str] = []
     depth = 0
