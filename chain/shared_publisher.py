@@ -72,7 +72,7 @@ class Publisher:
         if reconcile is not None:
             try:
                 outcome = reconcile(details)
-            except Exception as exc:
+            except (Exception, github.Limited) as exc:
                 if details.get("action") == "run-cancel":
                     self.authority.drop_effect(self.snapshot, operation_id)
                     raise PendingEffect(f"{kind} has an unconfirmed outcome") from exc
@@ -349,7 +349,7 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
             outcome = observe(pending["details"])
         else:
             outcome = lookup(pending["details"])
-    except Exception:
+    except (Exception, github.Limited):
         if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
             outcome = Unknown
         else:
