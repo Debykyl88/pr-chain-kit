@@ -48,6 +48,7 @@ class Visibility:
         self.record = snapshot.record
         self.config = github_config
         self.request = request
+        self._unconfirmed_label_writes = {}
 
     def event(self, event_id, *, stage=None, message=None, fields=None):
         """Update owned fields/labels and append a deduplicated event to linked timelines."""
@@ -139,7 +140,7 @@ class Visibility:
             stage = self.config.get("stage_aliases", {}).get(stage, stage)
         if stage in self.config["stage_labels"] or stage == "complete":
             for number in sorted(links):
-                self._labels(f"repos/{resource.repository}/issues/{number}", stage)
+                self._labels(f"repos/{resource.repository}/issues/{number}", stage, event_key)
         if message:
             details = f"Environment `{record.environment_id}` · run `{record.run_id}`"
             if record.checkpoint_oid:
@@ -167,7 +168,7 @@ class Visibility:
             return
         self.pub.perform(event_key + "/fields", "issue-fields", {"path": path, "values": values}, update, observe)
 
-    def _labels(self, base, stage):
+    def _labels(self, base, stage, event_key):
         labels = self.config["stage_labels"]
         desired = labels.get(stage)
         # Only this configuration's labels are owned by the chain. Removing one by
@@ -186,7 +187,10 @@ class Visibility:
             adding = name == desired
             if (name.casefold() in actual) == adding:
                 continue
-            self._label(path, name, adding, present)
+            action = "add" if adding else "remove"
+            label_key = hashlib.sha256(f"{name}/{action}".encode()).hexdigest()
+            operation_id = f"{event_key}/label/{base.rsplit('/', 1)[-1]}/{label_key}"
+            self._label(path, name, adding, present, operation_id)
 
     def _ensure_label(self, name):
         path = f"repos/{self.record.resource.repository}/labels"
@@ -196,10 +200,9 @@ class Visibility:
                 raise LostOwnership("ownership changed while a stage label was checked")
             self.request("POST", path, {"name": name, "color": "ededed"})
 
-    def _label(self, path, name, adding, present):
-        """Send one label change. Doing it twice has the same result as doing it once and the next event compares again, so
-        it needs no record in the claim: every record costs two pushes, and a lost answer would block the claim (#1055)."""
-        record, rows, fault = self.record, None, None
+    def _label(self, path, name, adding, present, operation_id):
+        """Send one label change directly; a repeated ambiguity records a fence for a possibly late request."""
+        record, rows, fault, write_attempted = self.record, None, None, False
         try:
             if not self.pub.authority.verify(record.resource, record.generation, record.run_id):
                 raise LostOwnership("ownership changed before a stage label was written")
@@ -207,17 +210,35 @@ class Visibility:
                 self._ensure_label(name)
                 if not self.pub.authority.verify(record.resource, record.generation, record.run_id):
                     raise LostOwnership("ownership changed while a stage label was prepared")
+                write_attempted = True
                 rows = self.request("POST", path, {"labels": [name]})
             else:
+                write_attempted = True
                 rows = self.request("DELETE", path + "/" + quote(name, safe=""))
         except LostOwnership:
             raise
         except Exception as exc:  # noqa: BLE001 -- the answer was lost or refused; what GitHub shows decides
             fault = exc
         # GitHub answers both requests with the labels that are there now.
-        shown = {row["name"].casefold() for row in rows} if isinstance(rows, list) else present()
-        if (name.casefold() in shown) != adding:
-            raise PendingEffect("GitHub has not confirmed the stage label") from fault
+        try:
+            shown = {row["name"].casefold() for row in rows} if isinstance(rows, list) else present()
+        except Exception as exc:  # noqa: BLE001 -- a failed read cannot settle an ambiguous write
+            fault = fault or exc
+            shown = None
+        if shown is not None and (name.casefold() in shown) == adding:
+            self._unconfirmed_label_writes.pop(operation_id, None)
+            return
+        if write_attempted:
+            failures = self._unconfirmed_label_writes.get(operation_id, 0) + 1
+            self._unconfirmed_label_writes[operation_id] = failures
+            if failures > 1:
+                self.pub.authority.begin_effect(
+                    self.pub.snapshot,
+                    operation_id,
+                    "stage-label",
+                    {"path": path, "label": name, "action": "add" if adding else "remove"},
+                )
+        raise PendingEffect("GitHub has not confirmed the stage label") from fault
 
     def _comment(self, base, event_key, message):
         path = base + "/comments"
