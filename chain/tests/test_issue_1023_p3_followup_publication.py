@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -226,6 +227,45 @@ class P3FollowupPublication(unittest.TestCase):
 
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
+    def test_distinct_operation_scopes_share_one_completed_followup_create(self):
+        original_set_state = pc.set_state
+        published, release_first = threading.Event(), threading.Event()
+        errors = []
+
+        def delayed_state(pr, **kw):
+            if threading.current_thread().name == "first-followup" and "followups" in kw:
+                published.set()
+                if not release_first.wait(5):
+                    raise TimeoutError("second follow-up call did not reach the publication window")
+            return original_set_state(pr, **kw)
+
+        def run_followup(scope):
+            try:
+                pc.set_shared_operation_scope(scope)
+                self.run_followup()
+            except Exception as exc:  # noqa: BLE001 -- surface thread failures in the test thread
+                errors.append(exc)
+            finally:
+                pc.clear_shared_operation_scope()
+
+        first = threading.Thread(target=run_followup, args=("first-run",), name="first-followup")
+        second = threading.Thread(target=run_followup, args=("second-run",), name="second-followup")
+        try:
+            with patch.object(pc, "set_state", side_effect=delayed_state):
+                first.start()
+                self.assertTrue(published.wait(5))
+                second.start()
+                second.join(5)
+                release_first.set()
+                first.join(5)
+            self.assertFalse(first.is_alive() or second.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(len(self.issues), 1)
+        finally:
+            release_first.set()
+            first.join(5)
+            second.join(5)
 
     def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
         original, lost = self.github_run, [True]
