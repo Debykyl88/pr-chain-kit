@@ -3592,7 +3592,6 @@ def screenshot_only_failure(path):
         text = path.read_text(encoding="utf-8").lower()
     except OSError:
         return False
-    normalized = " ".join(text.split())
     findings_header = re.search(r"(?im)^\s*findings:\s*", text)
     if findings_header:
         findings = re.split(r"(?im)^\s*(?:earlier findings|follow-up|summary):", text[findings_header.end():], maxsplit=1)[0]
@@ -3614,15 +3613,21 @@ def screenshot_only_failure(path):
             and "timeout" in bullet
             for bullet in bullets
         )
-    playwright_timeout = bool(re.search(
-        r"(?im)^\s*summary:\s*(?:page\.[a-z][\w.]*:\s*)?timeout\s+\d+(?:\.\d+)?\s*"
-        r"(?:ms|msec|seconds?|secs?)\s+exceeded\b",
-        text,
+    summary_match = re.search(r"(?im)^\s*summary:\s*(.*)$", text)
+    summary = " ".join(summary_match.group(1).split()) if summary_match else ""
+    playwright_timeout = bool(re.fullmatch(
+        r"(?:browser automation failed:\s*)?(?:page\.[a-z][\w.]*:\s*)?"
+        r"(?:timeout\s+\d+(?:\.\d+)?\s*(?:ms|msec|seconds?|secs?)\s+exceeded|timed out)"
+        r"(?:[.;]\s*the page never loaded)?[.!]?",
+        summary,
     ))
-    return playwright_timeout or any(phrase in normalized for phrase in (
-        "shot could not be produced", "screenshot could not be produced", "could not produce the shot",
-        "could not produce the screenshot", "shot cannot be produced", "screenshot cannot be produced",
+    screenshot_unavailable = bool(re.fullmatch(
+        r"(?:the )?(?:shot|screenshot) (?:could not|cannot) be produced"
+        r"(?: because (?:(?:page\.[a-z][\w.]* )?timed out))?[.!]?"
+        r"|could not produce (?:the )?(?:shot|screenshot)[.!]?",
+        summary,
     ))
+    return playwright_timeout or screenshot_unavailable
 
 
 def computer_busy_reason(load, limit, detail):
