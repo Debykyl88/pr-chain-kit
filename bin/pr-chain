@@ -7111,8 +7111,6 @@ def batch_overdue(b, rollup):
 
     limit, most = LIM["ci_wait_max_minutes"], LIM["batch_ci_max_minutes"]
     now, opened = time.time(), epoch(b["opened"])
-    if now - opened <= limit * 60:
-        return None, ""
     running = [c for c in rollup
                if (c.get("name") or c.get("context")) in kit.CHECKS
                and str(c.get("status") or "").upper() == "IN_PROGRESS"]
@@ -7121,7 +7119,11 @@ def batch_overdue(b, rollup):
         started = min(max(opened, epoch(c.get("startedAt"))) for c in running)
         if now - started > most * 60:
             return most, ""
+        if now - opened <= limit * 60:
+            return None, ""
         return None, f"; past {limit} min, kept open because {len(running)} job(s) run (active-job limit {most} min)"
+    if now - opened <= limit * 60:
+        return None, ""
     if now - last > limit * 60:
         return limit, ""
     return None, f"; past {limit} min, kept open because one finished recently"
