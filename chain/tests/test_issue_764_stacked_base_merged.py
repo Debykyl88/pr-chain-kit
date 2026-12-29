@@ -21,11 +21,11 @@ shared_steps = import_module("shared_steps")
 
 REPO = "fixture/example"
 OWNERS = {
-    "feature-merged": [{"number": 7, "state": "MERGED", "baseRefName": "main"}],
+    "feature-merged": [{"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40}],
     "feature-open": [{"number": 6, "state": "OPEN", "baseRefName": "main"}],
     "feature-closed": [{"number": 5, "state": "CLOSED", "baseRefName": "main"}],
     "feature-elsewhere": [{"number": 4, "state": "MERGED", "baseRefName": "feature-open"}],
-    "feature-reused": [{"number": 3, "state": "MERGED", "baseRefName": "main"},
+    "feature-reused": [{"number": 3, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40},
                        {"number": 2, "state": "OPEN", "baseRefName": "main"}],
 }
 
@@ -56,6 +56,7 @@ class StackedBaseMerged(unittest.TestCase):
         self.base_branch_prs_impl = getattr(pc, "base_branch_prs", None)
         for name, value in (("exclusion", lambda *a: None), ("batch_pr_reason", lambda *a: None),
                             ("base_branch_prs", lambda branch, fresh=False: OWNERS.get(branch, [])),
+                            ("gh_json", lambda *_args: {"commit": {"sha": "a" * 40}}),
                             ("sh", Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr=""))),
                             ("log", Mock())):
             patcher = patch.object(pc, name, value, create=True)
@@ -88,11 +89,14 @@ class StackedBaseMerged(unittest.TestCase):
     def test_an_open_fork_pr_with_the_same_head_does_not_own_the_base(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
         rows = [
-            {"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False},
+            {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40,
+             "isCrossRepository": False},
             {"number": 99, "state": "OPEN", "baseRefName": "main", "isCrossRepository": True},
         ]
 
         def owners(*args):
+            if len(args) > 1 and "/branches/" in args[1]:
+                return {"commit": {"sha": "a" * 40}}
             fields = args[args.index("--json") + 1].split(",")
             return [{key: value for key, value in owner.items() if key in fields} for owner in rows]
 
@@ -132,7 +136,8 @@ class StackedBaseMerged(unittest.TestCase):
     def test_closed_branch_reuse_does_not_use_an_older_merged_owner(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
         owners = [
-            {"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False},
+            {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40,
+             "isCrossRepository": False},
             {"number": 9, "state": "CLOSED", "baseRefName": "main", "isCrossRepository": False},
         ]
 
@@ -152,7 +157,8 @@ class StackedBaseMerged(unittest.TestCase):
     def test_newer_merged_owner_supersedes_an_older_closed_pr(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
         owners = [
-            {"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False},
+            {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40,
+             "isCrossRepository": False},
             {"number": 5, "state": "CLOSED", "baseRefName": "main", "isCrossRepository": False},
         ]
 
@@ -171,7 +177,8 @@ class StackedBaseMerged(unittest.TestCase):
 
     def test_owner_lookup_fails_closed_when_cli_limit_is_reached(self):
         self.assertTrue(callable(self.base_branch_prs_impl), "stacked base owner lookup is missing")
-        owners = [{"number": 7, "state": "MERGED", "baseRefName": "main", "isCrossRepository": False}]
+        owners = [{"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40,
+                   "isCrossRepository": False}]
         owners.extend(
             {"number": number, "state": "CLOSED", "baseRefName": "main", "isCrossRepository": False}
             for number in range(100, 1099)
@@ -233,7 +240,7 @@ class StackedBaseMerged(unittest.TestCase):
     def test_batch_landed_base_wakes_its_stacked_dependent(self):
         head = "b" * 40
         saved = {"status": "BATCH-READY", "head": head, "gate_head": head}
-        owner = {"number": 7, "state": "MERGED", "baseRefName": "main"}
+        owner = {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40}
         dependent = row(8, "feature-batched", state="OPEN")
         planned, started = [], []
 
@@ -282,9 +289,18 @@ class StackedBaseMerged(unittest.TestCase):
             patch.object(self.pc, "batch_ready", return_value={7: owner_saved, 8: dependent_saved}),
             patch.object(self.pc, "pr_info", side_effect=lambda number: owner if number == 7 else dependent),
             patch.object(self.pc, "branch_head", side_effect=lambda info: info["headRefOid"]),
-            patch.object(self.pc, "base_branch_prs", return_value=[{"number": 7, "state": "MERGED", "baseRefName": "main"}]),
+            patch.object(
+                self.pc,
+                "base_branch_prs",
+                return_value=[{"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": owner_head}],
+            ),
             patch.object(self.pc, "pr_state", return_value="MERGED"),
-            patch.object(self.pc, "gh_json", return_value={"state": "MERGED"}),
+            patch.object(
+                self.pc,
+                "gh_json",
+                side_effect=lambda *args: {"commit": {"sha": owner_head}} if "/branches/" in args[1]
+                else {"state": "MERGED"},
+            ),
             patch.object(self.pc, "batch_landed") as batch_landed,
             patch.object(self.pc, "_shared_batch_finish_claims"),
             patch.object(self.pc, "drop_shared_owner"),
@@ -317,6 +333,23 @@ class StackedBaseMerged(unittest.TestCase):
         for base in ("feature-open", "feature-closed", "feature-nobody"):
             self.assertFalse(retarget(self.ctx, 8, row(8, base)), base)
         self.pc.sh.assert_not_called()
+
+    def test_a_base_advanced_after_its_owner_merged_stays_parked(self):
+        owner = {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40}
+        with (
+            patch.object(self.pc, "base_branch_prs", return_value=[owner]),
+            patch.object(self.pc, "gh_json", return_value={"commit": {"sha": "b" * 40}}) as branch_read,
+            patch.object(
+                self.pc,
+                "move_pr_base",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as move,
+        ):
+            moved = shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature"))
+
+        self.assertFalse(moved, "the merged owner does not cover commits pushed to the base branch later")
+        branch_read.assert_called_once_with("api", f"repos/{REPO}/branches/feature")
+        move.assert_not_called()
 
     def test_the_publisher_can_confirm_a_base_change(self):
         argv = ["gh", "pr", "edit", "8", "-R", REPO, "--base", "main"]
