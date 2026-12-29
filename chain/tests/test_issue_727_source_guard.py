@@ -342,12 +342,12 @@ class SourceGuard(unittest.TestCase):
 
     def test_executable_timeouts_survive_branch_and_copy_argv_builders(self):
         cases = (
-            ('command = ["true"]\nif condition:\n    command = ["timeout", "30", "true"]\n'
-             'else:\n    command = ["true"]\nsubprocess.run(command)\n', (6, "timeout=30")),
-            ('command = ["timeout"]\ncommand = command.copy()\ncommand.append("40")\n'
-             'command.append("true")\nsubprocess.run(command)\n', (5, "timeout=40")),
-            ('command = ["timeout"]\ncommand = list(command)\ncommand.extend(["50", "true"])\n'
-             'subprocess.run(command)\n', (4, "timeout=50")),
+            (('command = ["true"]\nif condition:\n    command = ["timeout", "30", "true"]\n'
+              'else:\n    command = ["true"]\nsubprocess.run(command)\n'), (6, "timeout=30")),
+            (('command = ["timeout"]\ncommand = command.copy()\ncommand.append("40")\n'
+              'command.append("true")\nsubprocess.run(command)\n'), (5, "timeout=40")),
+            (('command = ["timeout"]\ncommand = list(command)\ncommand.extend(["50", "true"])\n'
+              'subprocess.run(command)\n'), (4, "timeout=50")),
             ('command = ["timeout", "true"]\ncommand[1] = "60"\nsubprocess.run(command)\n',
              (3, "timeout=60")),
             ('command = ["timeout", "true"]\ncommand[1:1] = ["70"]\nsubprocess.run(command)\n',
@@ -359,10 +359,10 @@ class SourceGuard(unittest.TestCase):
 
     def test_executable_timeouts_in_conditional_argv_expressions_are_reported(self):
         cases = (
-            ('command = ["timeout", "30", "true"] if condition else ["true"]\n'
-             'subprocess.run(command)\n', (2, "timeout=30")),
-            ('command = condition and ["timeout", "40", "true"]\n'
-             'subprocess.run(command)\n', (2, "timeout=40")),
+            (('command = ["timeout", "30", "true"] if condition else ["true"]\n'
+              'subprocess.run(command)\n'), (2, "timeout=30")),
+            (('command = condition and ["timeout", "40", "true"]\n'
+              'subprocess.run(command)\n'), (2, "timeout=40")),
         )
         for source, expected in cases:
             with self.subTest(expected=expected):

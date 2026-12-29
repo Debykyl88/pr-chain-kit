@@ -314,13 +314,28 @@ def scan(source, *, include_context=False, scan_embedded=True):
         anchor = ast.dump(statement or node, include_attributes=False)
         # Python 3.15 omits load contexts in ast.dump; 3.14 still prints them.
         anchor = re.sub(r"(?:, )?ctx=Load\(\)", "", anchor)
-        return f"{scope}|{hashlib.sha256(anchor.encode()).hexdigest()[:12]}"
+        position = statement or node
+        return f"{scope}|{hashlib.sha256(anchor.encode()).hexdigest()[:12]}|{position.lineno}:{position.col_offset}"
 
     local_parameters = {}
+    local_definitions = {}
     for definition in ast.walk(tree):
         if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = definition.args.posonlyargs + definition.args.args
             local_parameters[definition.name] = tuple(argument.arg for argument in args)
+            local_definitions[definition.name] = definition
+
+    local_calls = {}
+    for call in ast.walk(tree):
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id in local_definitions):
+            local_calls.setdefault(local_definitions[call.func.id], []).append(call)
+
+    def local_arguments(call, definition):
+        parameters = local_parameters.get(definition.name, ())
+        values = dict(zip(parameters, call.args))
+        values.update({keyword.arg: keyword.value for keyword in call.keywords if keyword.arg in parameters})
+        return values
 
     modules, symbols, aliases = {}, {}, {}
     for statement in ast.walk(tree):
@@ -460,6 +475,15 @@ def scan(source, *, include_context=False, scan_embedded=True):
                     return [(value, assignment) for assignment, value in eligible]
                 return []
             if parameter:
+                if not TUNING_CONTEXT.search(name):
+                    values = [
+                        (argument, call)
+                        for call in local_calls.get(scope, ())
+                        if (argument := local_arguments(call, scope).get(name)) is not None
+                        and numeric_alias_expression(argument)
+                    ]
+                    if values:
+                        return values
                 return []
 
         bindings = assignment_values.get((None, name), ())
@@ -612,11 +636,12 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 return value.split() if isinstance(value, str) else unknown_command_value
         return unknown_command_value
 
-    def command_state_before(use_node, scope):
+    def command_state_before(use_node, scope, parameter_values=None):
         key = (scope, use_node.lineno, use_node.col_offset)
-        if key in command_state_cache:
+        if not parameter_values and key in command_state_cache:
             return command_state_cache[key]
-        values = {}
+        values = {name: value for name, value in (parameter_values or {}).items()
+                  if name in function_parameters.get(scope, ())}
         for event in command_events.get(scope, ()):
             if (event.lineno, event.col_offset) >= (use_node.lineno, use_node.col_offset):
                 break
@@ -667,20 +692,47 @@ def scan(source, *, include_context=False, scan_embedded=True):
                     old.insert(args[0], args[1])
                 else:
                     values[name] = unknown_command_value
-        command_state_cache[key] = values
+        if not parameter_values:
+            command_state_cache[key] = values
         return values
 
-    def command_values_before(use_node):
+    def command_values_before(use_node, parameter_values=None):
         scopes = [*scope_chain(use_node), None]
         values = {}
         for scope in reversed(scopes):
-            state = command_state_before(use_node, scope)
+            state = command_state_before(use_node, scope, parameter_values)
             for name in command_names.get(scope, ()):
                 values[name] = state.get(name, unknown_command_value)
             for name in function_parameters.get(scope, ()):
                 values.setdefault(name, unknown_command_value)
             values.update(state)
         return values
+
+    wrapper_parameter_cache = {}
+
+    def wrapper_parameter_contexts(use_node, seen=None):
+        seen = set() if seen is None else seen
+        definition = next((scope for scope in scope_chain(use_node)
+                           if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+        if definition is None or definition in seen:
+            return ({},)
+        if definition in wrapper_parameter_cache:
+            return wrapper_parameter_cache[definition]
+        calls = local_calls.get(definition, ())
+        contexts = []
+        for call in calls:
+            for outer_values in wrapper_parameter_contexts(call, seen | {definition}):
+                caller_values = command_values_before(call, outer_values)
+                bound = {}
+                for name, argument in local_arguments(call, definition).items():
+                    value = static_command_value(argument, caller_values)
+                    if type(value) in (int, float):
+                        bound[name] = value
+                if bound:
+                    contexts.append({**outer_values, **bound})
+        result = tuple(contexts) or ({},)
+        wrapper_parameter_cache[definition] = result
+        return result
 
     for _ in range(len(assignments) + 1):
         changed = False
@@ -797,10 +849,10 @@ def scan(source, *, include_context=False, scan_embedded=True):
             for scope in (*scope_chain(use_node), None)
         )
 
-    def command_words(node, seen=None, *, use_node=None, split_text=True):
+    def command_words(node, seen=None, *, use_node=None, split_text=True, parameter_values=None):
         seen = set() if seen is None else seen
         if use_node is not None:
-            value = static_command_value(node, command_values_before(use_node))
+            value = static_command_value(node, command_values_before(use_node, parameter_values))
             if isinstance(value, (list, tuple)):
                 words = [str(item) if type(item) in (str, int, float) else None for item in value]
             elif type(value) in (str, int, float):
@@ -853,10 +905,10 @@ def scan(source, *, include_context=False, scan_embedded=True):
             index += 1
         return words
 
-    def is_argv_command(node, seen=None, *, use_node=None):
+    def is_argv_command(node, seen=None, *, use_node=None, parameter_values=None):
         seen = set() if seen is None else seen
         if use_node is not None:
-            value = static_command_value(node, command_values_before(use_node))
+            value = static_command_value(node, command_values_before(use_node, parameter_values))
             if isinstance(value, (list, tuple)):
                 return True
             if isinstance(node, ast.Name) and command_is_bound(node.id, use_node):
@@ -886,28 +938,29 @@ def scan(source, *, include_context=False, scan_embedded=True):
         r"((?:\d+(?:\.\d*)?|\.\d+)(?:ms|s|m|h|d)?)$", re.IGNORECASE,
     )
 
-    def executable_limits(call, callee):
+    def executable_limits(call, callee, parameter_values=None):
         if not call.args:
             return ()
         if callee in shell_calls:
-            words = command_words(call.args[0], use_node=call)
+            words = command_words(call.args[0], use_node=call, parameter_values=parameter_values)
         elif callee in argv_calls:
             command = call.args[0]
             shell = any(keyword.arg == "shell" and isinstance(keyword.value, ast.Constant)
                         and keyword.value.value is True for keyword in call.keywords)
-            if is_argv_command(command, use_node=call) or shell:
-                words = command_words(command, use_node=call)
+            if is_argv_command(command, use_node=call, parameter_values=parameter_values) or shell:
+                words = command_words(command, use_node=call, parameter_values=parameter_values)
             else:
                 words = []
         elif callee == "asyncio.create_subprocess_exec":
             words = []
             for argument in call.args:
-                words.extend(command_words(argument, use_node=call, split_text=False))
+                words.extend(command_words(argument, use_node=call, split_text=False,
+                                           parameter_values=parameter_values))
         else:
             words = []
             for argument in call.args:
-                if is_argv_command(argument, use_node=call):
-                    words.extend(command_words(argument, use_node=call))
+                if is_argv_command(argument, use_node=call, parameter_values=parameter_values):
+                    words.extend(command_words(argument, use_node=call, parameter_values=parameter_values))
                 else:
                     text = literal_text(argument)
                     if text is not None:
@@ -983,8 +1036,9 @@ def scan(source, *, include_context=False, scan_embedded=True):
                 f"{node.func.value.id}.{fn}"
                 if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else fn
             )
-            for what, value in executable_limits(node, executable_name):
-                hit_text(node, what, value)
+            for parameter_values in wrapper_parameter_contexts(node):
+                for what, value in executable_limits(node, executable_name, parameter_values):
+                    hit_text(node, what, value)
             positional_cap_call = bool(POSITIONAL_CAP_CALL.search(callee))
             text_join = (fn == "join" and isinstance(node.func, ast.Attribute)
                          and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))
@@ -1190,7 +1244,7 @@ fixed("chain/shared_checkpoint.py", STORED, "DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1
       "__init__(heartbeat_interval)=15 * 60", "__init__(checkpoint_interval)=15 * 60")
 fixed("chain/shared_checkpoint.py", POLL, "__init__(poll_interval)=0.25")
 fixed("chain/shared_checkpoint.py", CAS, "range=3")
-fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1", "compare='040000'")
+fixed("chain/shared_checkpoint.py", FORMAT, "maxsplit=1")
 fixed("chain/shared_config.py", FORMAT, "range=4")
 fixed("chain/shared_config.py", RULE, "file_limit addend=8388608", "total_limit addend=67108864")
 fixed("chain/shared_config.py", STORED, "interval addend=6 * 3600")
@@ -1228,6 +1282,7 @@ fixed("bin/pr-chain-loop", THREADS, "min=8", "range=9")
 fixed("bin/pr-chain-board", POLL, "sleep=0.8", "sleep=0.25")
 fixed("bin/pr-chain-board", PAGES, "max_pages=10")
 fixed("chain/chain_steps.py", "increments one redesign attempt", "tries addend=1")
+fixed("chain/chain_steps.py", "-1 is the reverse scan's exclusive lower index", "range=-1")
 fixed("chain/egress_proxy.py", "initializes or increments the blocked-message counter",
       "blocked_log_count=0", "blocked_log_count=1")
 fixed("chain/github.py", "force a fresh read or reset the hourly counters", "max_age=0", "limited=0")
@@ -1268,6 +1323,10 @@ fixed("chain/chain_engine.py", SENTINEL, "limit_of addend='inf'", "limits addend
 fixed("chain/place_log.py", SENTINEL, "limit addend='inf'", "limit='inf'", "limit=-1")
 fixed("chain/shared_steps.py", SENTINEL, "limit addend='inf'", "limit_focus addend='inf'", "limit_open addend='inf'")
 fixed("chain/shared_worker.py", "None means the worker has no timeout", "deadline addend='inf'")
+fixed("chain/shared_worker.py", "bounds emergency Docker cleanup calls so worker reaping cannot hang",
+      "_WORKER_DOCKER_CLEANUP_TIMEOUT=8")
+fixed("chain/shared_worker.py", "bounds Docker inspect argument batches", "range=128")
+fixed("bin/pr-chain", "zero means the model command is not paused", "model_limit_until addend=0")
 fixed("bin/pr-chain-board", SENTINEL, "cap='inf'")
 fixed("bin/worktree-janitor", "the existing environment override for its minimum idle age", "MIN_IDLE_H addend='6'")
 fixed("bin/pr-chain", SENTINEL, "AGENT_TIMEOUT addend=-1", "agent_tokens addend=-1")
@@ -1294,6 +1353,9 @@ fixed("chain/report.py", "an elapsed-seconds accumulator starts at zero", "secs 
 fixed("chain/shared_config.py", "zero is a valid existing update interval", "valid_interval addend=0")
 fixed("chain/shared_steps.py", "zero means the workflow opens no issues, or initializes a retry counter",
       "max_issues addend=0", "retry_cap_hit addend=0")
+fixed("chain/shared_steps.py", "rounds saved retry timestamps up to whole seconds", "build_error_retry_at addend=0",
+      "build_error_retry_at addend=0.999", "build_error_retry_at addend=1")
+fixed("chain/shared_steps.py", "one-based index of the model-name regex capture group", "limit_model addend=1")
 fixed("chain/shared_steps.py", "increments the per-head retry counter once", "_retryable_state_fields addend=1", "retries=1")
 fixed("chain/shared_steps.py", "seconds per hour and the existing exponential rest-backoff schedule",
       "deadline addend=3600", "deadline addend=2")
@@ -1325,340 +1387,247 @@ fixed("bin/worktree-janitor", "converts an idle duration from seconds to hours",
 
 # (file, expression): exact safe statement context and occurrence count.
 FIXED_CONTEXTS = {
-    ('bin/pr-chain', 'AGENT_TIMEOUT addend=-1'): {'<module>|df3767b9293f': 1},
-    ('bin/pr-chain', 'CAPS addend=0'): {'<module>|a95c98be9d57': 1},
-    ('bin/pr-chain', 'agent_run_count return=0'): {'agent_run_count|b2bbc444950f': 1},
-    ('bin/pr-chain', 'agent_timeout=-1'): {'<module>|df3767b9293f': 1},
-    ('bin/pr-chain', 'agent_tokens addend=-1'): {'agent_tokens|32f8e48bfb36': 1},
-    ('bin/pr-chain', 'caps addend=0'): {'review|ea1ffe1bcdae': 1},
-    ('bin/pr-chain', 'compare=-1'): {'main|caa41d47696f': 1},
-    ('bin/pr-chain', 'compare=100'): {
-        'batch_runner_diagnosis|dabc8671c4bb': 1,
-        'lost_runner_ci_failures|dabc8671c4bb': 1,
-    },
-    ('bin/pr-chain', 'controller_wait_timeout addend=0'): {'_run_shared_agent|71698c92ae51': 1},
-    ('bin/pr-chain', 'cooldown_seconds addend=0.999'): {
-        'issue_retry_policy|1bee2eb22139': 1,
-        'issue_retry_policy|acc5e250811e': 1,
-    },
-    ('bin/pr-chain', 'cooldown_seconds=0'): {'issue_retry_policy|f822474834bf': 1},
-    ('bin/pr-chain', 'deadline addend=1'): {'die|a2a6ab8afa6b': 1},
-    ('bin/pr-chain', 'deadline addend=2'): {'die|a2a6ab8afa6b': 1},
-    ('bin/pr-chain', 'deadline addend=3600'): {'die|a2a6ab8afa6b': 1},
-    ('bin/pr-chain', 'deadline addend=60'): {'wait_ci|2adf79a7d0fc': 1},
-    ('bin/pr-chain', 'default=1'): {'main|71ec6c31af66': 1},
-    ('bin/pr-chain', 'default=2'): {'main|4be3b53cdbc4': 1},
-    ('bin/pr-chain', 'default=5.0'): {'main|abf372e1b17b': 1},
-    ('bin/pr-chain', 'delay addend=10'): {'_shared_batch_activate|e24e087e94ce': 1},
-    ('bin/pr-chain', 'fold_timeout addend=0'): {'fold_timeout|5b80361033b5': 1},
-    ('bin/pr-chain', 'fold_timeout addend=1'): {'fold_timeout|5b80361033b5': 1},
-    ('bin/pr-chain', 'fold_timeout addend=3'): {'fold_timeout|5b80361033b5': 1},
-    ('bin/pr-chain', 'heartbeat_interval=900'): {'_shared_batch_activate|2e19d4c61eb6': 1},
-    ('bin/pr-chain', 'limit addend=60'): {
-        'batch_retry_runner|dbc88e05b0db': 1,
-        'batch_runner_retry_pending|dbc88e05b0db': 1,
-    },
-    ('bin/pr-chain', 'max=10'): {
-        '_shared_batch_discover_open|7a4a9027035a': 1,
-        '_shared_batch_open_members|d9791cc804c2': 1,
-        'open_issues|8a2e68c85ce1': 1,
-    },
-    ('bin/pr-chain', 'max=30'): {'scout|c0f4e4dc279d': 1, 'write_open_issues|d29617f162f1': 1},
-    ('bin/pr-chain', 'max_age=0'): {
-        '_shared_batch_discover_open|7a4a9027035a': 1,
-        '_shared_batch_open_members|d9791cc804c2': 1,
-        'ci_evidence|31c96998903f': 1,
-        'pr_info|9137fb46e88a': 1,
-        'shared_existing_issue_pr|e8b7172fdaf7': 1,
-    },
-    ('bin/pr-chain', 'max_issues addend=0'): {'scout|26b4dd2e3af5': 1},
-    ('bin/pr-chain', 'max_issues addend=5'): {'scout|26b4dd2e3af5': 1},
-    ('bin/pr-chain', 'max_pages=1000'): {'shared_existing_issue_pr|e8b7172fdaf7': 1},
-    ('bin/pr-chain', 'max_workers=1'): {'shared_resume_all|a90cfd937686': 1},
-    ('bin/pr-chain', 'maxsplit=2'): {'finding_key|a8956e6ee660': 1},
-    ('bin/pr-chain', 'min=-1'): {'label_prio|d92a77cc0e65': 1},
-    ('bin/pr-chain', 'min=8'): {'resume_worker_limit|f2c8f9fcd95c': 1},
-    ('bin/pr-chain', 'min=9'): {'rank|4310542600c2': 1},
-    ('bin/pr-chain', 'min=[9]'): {'label_prio|d92a77cc0e65': 1},
-    ('bin/pr-chain', 'page=1'): {
-        'batch_runner_diagnosis|8d6a6cbac1d7': 1,
-        'lost_runner_ci_failures|8867d7eede58': 1,
-        'lost_runner_ci_failures|8d6a6cbac1d7': 2,
-    },
-    ('bin/pr-chain', 'range=10 ** 9'): {'audit_current|2f476e10e943': 1},
-    ('bin/pr-chain', 'range=8'): {'acquire_resume_worker_slot|e69c38767dba': 1},
-    ('bin/pr-chain', 'resume_worker_limit return=1'): {'resume_worker_limit|4d9e3bd49f1c': 1},
-    ('bin/pr-chain', 'retries addend=0'): {'build_issue|98c071b76815': 1},
-    ('bin/pr-chain', 'retries=1'): {'build_issue|8ce0176b6c75': 1, 'doctor|60352d76cff6': 1},
-    ('bin/pr-chain', 'retries_left addend=0'): {'issue_retry_policy|1c1042b00cb7': 2},
-    ('bin/pr-chain', 'review_wait addend=0'): {'later_owned|4cd811b552aa': 1},
-    ('bin/pr-chain', 'secs=0'): {
-        '_run_agent|6cf2ca5f9a13': 1,
-        '_run_agent|f7bc62c71c7a': 1,
-        '_shared_agent_failure|e96bfcbd9182': 1,
-    },
-    ('bin/pr-chain', 'sleep=0.1'): {'acquire_resume_worker_slot|e59886e6c0c8': 1},
-    ('bin/pr-chain', 'sleep=1'): {'stop_procs_in|347189d1cdc9': 1},
-    ('bin/pr-chain', 'timeout=2'): {
-        '_run_shared_agent|dc480e31ffc1': 1,
-        '_spawn|931d29279526': 1,
-        '_spawn|dc480e31ffc1': 2,
-    },
-    ('bin/pr-chain', 'tries addend=0'): {'batch_open_step|b37f00870527': 1},
-    ('bin/pr-chain', 'tries=1'): {'batch_open_step|48f5de7f4ce6': 1},
-    ('bin/pr-chain', 'window_hours addend=3600'): {'issue_retry_policy|d0cd828ae859': 1},
-    ('bin/pr-chain-board', '_updates_interval_hours addend=3600'): {'_updates_interval_hours|485a0cd403cb': 1},
-    ('bin/pr-chain-board', 'agents=0'): {'running_chains|61150bcf809e': 1},
-    ('bin/pr-chain-board', 'agents=1'): {'running_chains|78977f91a266': 1},
-    ('bin/pr-chain-board', "cap='inf'"): {'run_use|744069617c1d': 1},
-    ('bin/pr-chain-board', 'codex_usage addend=1'): {'codex_usage|142df8cd48eb': 1},
-    ('bin/pr-chain-board', 'compare=120'): {'_run_row|a22f47497981': 1},
-    ('bin/pr-chain-board', 'days=0'): {'spend_table|f56c45070b52': 1},
-    ('bin/pr-chain-board', 'days=0.0'): {'spend_table|f56c45070b52': 1},
-    ('bin/pr-chain-board', 'deadline addend=60'): {'log_epoch|6487b665c9be': 1},
-    ('bin/pr-chain-board', 'first addend=0'): {'_run_row|80e27db7423b': 1, 'note|65c5ea3afdb6': 1},
-    ('bin/pr-chain-board', 'first addend=80'): {'_run_row|80e27db7423b': 1},
-    ('bin/pr-chain-board', 'hours addend=3600'): {'activity_view|f19ff42344fe': 1},
-    ('bin/pr-chain-board', 'interval addend=6 * 3600'): {'_board_update_background_loop|4b2251e67db8': 1},
-    ('bin/pr-chain-board', 'limit=100'): {'pr_rows|672e7dfd4bfd': 1},
-    ('bin/pr-chain-board', 'max_pages=1'): {'pr_rows|672e7dfd4bfd': 1},
-    ('bin/pr-chain-board', 'max_pages=10'): {'issue_rows|17c961502e4a': 1, 'pr_rows|672e7dfd4bfd': 1},
-    ('bin/pr-chain-board', 'merges_age=0'): {'activity_view|7253e28f1fbb': 1},
-    ('bin/pr-chain-board', 'min=23'): {'activity_view.bucket|d5aab5b7e875': 1},
-    ('bin/pr-chain-board', 'min=8'): {'read_threads|953f9a4d3ef2': 1},
-    ('bin/pr-chain-board', 'min_interval=0'): {'handle_updates_post|195eb8e5649f': 1},
-    ('bin/pr-chain-board', 'range=24'): {'activity_view|f19ff42344fe': 1},
-    ('bin/pr-chain-board', 'reset_retries addend=160'): {'reset_retries|45c81c423d99': 1},
-    ('bin/pr-chain-board', 'retry_capped addend=0'): {'retry_capped|46be7118600c': 1},
-    ('bin/pr-chain-board', 'sleep=0.25'): {'_drain_watcher_worker|e3c4700b5d77': 1},
-    ('bin/pr-chain-board', 'sleep=0.8'): {'_trigger_board_restart|f26c1176b241': 1},
-    ('bin/pr-chain-board', 'sleep=5'): {'_board_update_background_loop|e580565cae3c': 1},
-    ('bin/pr-chain-board', 'stale_counts addend=0'): {'issue_pr_references|5ca4ec74cb5d': 1},
-    ('bin/pr-chain-board', 'timeout=3'): {'_source_revision|201fd55d3cad': 1, '_source_revision|f7a825c32fba': 1},
-    ('bin/pr-chain-board', 'wait=0'): {'checks|d970901d2ce4': 1},
-    ('bin/pr-chain-loop', 'RESUME_SLOTS addend=1'): {'<module>|e02447fd4325': 3},
-    ('bin/pr-chain-loop', 'backoff_secs addend=0'): {'backoff_secs|80a595895323': 1},
-    ('bin/pr-chain-loop', 'backoff_secs addend=2'): {'backoff_secs|80a595895323': 3},
-    ('bin/pr-chain-loop', 'min=60'): {'main|b186d6a8ef76': 1},
-    ('bin/pr-chain-loop', 'min=8'): {'threads|549f218eebc6': 1},
-    ('bin/pr-chain-loop', 'nap=5'): {'main|f8054f4944fa': 1},
-    ('bin/pr-chain-loop', 'nap=60'): {'main|b186d6a8ef76': 1},
-    ('bin/pr-chain-loop', 'range=9'): {'auto_slot|1fb120292829': 1},
-    ('bin/pr-chain-loop', 'sleep=2'): {'main|4912bd1c223a': 1},
-    ('bin/pr-chain-loop', 'sleep=5'): {'nap|e580565cae3c': 1},
-    ('bin/pr-chain-loop', 'waited addend=0'): {'main|83f40f3d87ab': 1},
-    ('bin/worktree-janitor', "MIN_IDLE_H addend='6'"): {'<module>|d73e38d2e9eb': 1},
-    ('bin/worktree-janitor', 'idle_hours addend=3600'): {'idle_hours|ee953ffb70ec': 1},
-    ('chain/agent_mailbox.py', 'compare=4000'): {'AgentMailbox.submit|c9083b0dd2ff': 1},
-    ('chain/agent_scope.py', 'sleep=0.05'): {'AgentScope.start|ae7f0bbbae53': 1},
-    ('chain/chain_engine.py', "limit_of addend='inf'"): {'limit_of|8ac5513d9f1e': 1},
-    ('chain/chain_engine.py', 'limit_of addend=-1'): {'limit_of|8ac5513d9f1e': 1},
-    ('chain/chain_engine.py', "limits addend='inf'"): {'run|f73fdfc8bad7': 1},
-    ('chain/chain_engine.py', 'limits addend=-1'): {'run|f73fdfc8bad7': 1},
-    ('chain/chain_steps.py', 'tries addend=0'): {'agent_redesign|4ff04f481188': 1},
-    ('chain/chain_steps.py', 'tries addend=1'): {'agent_redesign|4ff04f481188': 1},
-    ('chain/config.py', 'agent_timeout addend=-1'): {
-        'agent_timeout|0a6f977bb086': 1,
-        'agent_timeout|66514feaf1fa': 1,
-    },
-    ('chain/config.py', 'agent_timeout addend=60'): {'agent_timeout|66514feaf1fa': 1},
-    ('chain/config.py', 'compare=-1'): {'agent_timeout|66514feaf1fa': 1},
-    ('chain/config.py', 'hours addend=6'): {'updates_check_interval_seconds|9effa4bac67b': 1},
-    ('chain/config.py', 'max=60'): {'updates_check_interval_seconds|9182a2e5557a': 1},
-    ('chain/config.py', 'raw_interval addend=6'): {'Cfg.load|b160e902db1f': 2},
-    ('chain/config.py', 'raw_minutes addend=20'): {'Cfg.load|66e236d2eebb': 2},
-    ('chain/config.py', 'updates_check_interval_hours=6'): {'Cfg.load|5332592f9eea': 1},
-    ('chain/config.py', 'updates_check_interval_seconds addend=3600'): {
-        'updates_check_interval_seconds|9182a2e5557a': 1,
-    },
-    ('chain/config.py', 'updates_drain_resume_minutes addend=0'): {'Cfg.load|495ecf9bff6c': 1},
-    ('chain/config.py', 'updates_drain_resume_minutes addend=1440'): {'Cfg.load|495ecf9bff6c': 1},
-    ('chain/config.py', 'updates_drain_resume_minutes addend=20'): {'Cfg.load|495ecf9bff6c': 1},
-    ('chain/container_egress.py', 'sleep=0.1'): {'DockerEgressNetwork._wait_ready|e59886e6c0c8': 1},
-    ('chain/container_egress.py', 'timeout=2'): {'DockerEgressNetwork._wait_ready|9d9fc3d89fb7': 1},
-    ('chain/controlled_agent.py', 'run(interval)=0.1'): {'run|dc2d3df2ab24': 1},
-    ('chain/controlled_agent.py', 'run_registered(interval)=0.1'): {'run_registered|13953a49a7c1': 1},
-    ('chain/dependencies.py', '_MAX_VERSION_COMPONENT_DIGITS=4300'): {'<module>|a561f86e6231': 1},
-    ('chain/dependencies.py', 'compare=3'): {'_package_summary|f95957e1e493': 1},
-    ('chain/dependencies.py', 'maxsplit=1'): {'metadata_only_findings|4633bcedfee4': 1},
-    ('chain/egress_proxy.py', 'CLIENT_HELLO_TIMEOUT=10'): {'<module>|a2e1ad52b341': 1},
-    ('chain/egress_proxy.py', 'TLS_RECORD_LIMIT=16384'): {'<module>|9da62408ba46': 1},
-    ('chain/egress_proxy.py', 'blocked_log_count=0'): {'EgressProxyServer.__init__|da821c6c9036': 1},
-    ('chain/egress_proxy.py', 'blocked_log_count=1'): {'EgressProxyServer.log_blocked|05995b65d83e': 1},
-    ('chain/egress_proxy.py', 'blocked_log_count=1001'): {'EgressProxyServer.log_blocked|581e8af0f856': 1},
-    ('chain/egress_proxy.py', 'compare=1000'): {
-        'EgressProxyServer.log_blocked|750871237f52': 1,
-        'EgressProxyServer.log_blocked|ae418d038d64': 1,
-    },
-    ('chain/egress_proxy.py', 'default=3128'): {'main|2734aa7eb288': 1},
-    ('chain/egress_proxy.py', 'limit=1000'): {'EgressProxyServer.log_blocked|7aeb21fb26d8': 1},
-    ('chain/egress_proxy.py', 'settimeout=10'): {'EgressProxyHandler.do_CONNECT|842c08b2fe04': 1},
-    ('chain/egress_proxy.py', 'settimeout=30'): {
-        'EgressProxyHandler.do_CONNECT|1bcdf1168a2d': 1,
-        'EgressProxyHandler.do_CONNECT|cb302f3692bc': 1,
-    },
-    ('chain/egress_proxy.py', 'timeout=60'): {'EgressProxyHandler._tunnel|16249474cc58': 1},
-    ('chain/github.py', 'EX_LIMITED=75'): {'<module>|1116e4558786': 1},
-    ('chain/github.py', "_limit_answer addend='0'"): {'_limit_answer|af4f587ac2bf': 1},
-    ('chain/github.py', '_limit_answer addend=(403, 429)'): {'_limit_answer|af4f587ac2bf': 1},
-    ('chain/github.py', 'compare=1000'): {'Client.issue_dependency_counts|2066b16d9847': 1},
-    ('chain/github.py', 'issue_dependency_counts(max_pages)=1000'): {
-        'Client.issue_dependency_counts|44f196e3c92a': 1,
-    },
-    ('chain/github.py', 'issues(max_pages)=10'): {'Client.issues|8773e26efca7': 1},
-    ('chain/github.py', 'limited=0'): {'Guard._update|15ef64dba5d1': 1, 'Guard.trip.f|6aef76596b2a': 1},
-    ('chain/github.py', 'limited=1'): {'Guard.trip.f|6aef76596b2a': 1},
-    ('chain/github.py', 'max_age=0'): {
-        'Client.files|daa971a206db': 1,
-        'Client.get_forever|abd1207a2d72': 1,
-        'Client.prs|556cbd47488a': 1,
-    },
-    ('chain/github.py', 'max_pages=30'): {'Client.files|daa971a206db': 1},
-    ('chain/github.py', 'prs(max_pages)=10'): {'Client.prs|89d338c29872': 1},
-    ('chain/github.py', 'strikes addend=0'): {'Guard.trip.f|c36226d283ac': 2},
-    ('chain/github.py', 'strikes addend=1'): {'Guard.trip.f|c36226d283ac': 1},
-    ('chain/github.py', 'strikes=0'): {'Guard._read|d5a9b917a502': 1, 'Guard.observe.f|49525eb42ca1': 1},
-    ('chain/merge_flow.py', "GIT_HTTP_LOW_SPEED_LIMIT='1000'"): {'<module>|6a2242dc80f6': 1},
-    ('chain/merge_flow.py', 'land_window return=0'): {'land_window|b2bbc444950f': 1},
-    ('chain/merge_flow.py', 'land_window return=1'): {'land_window|4d9e3bd49f1c': 3},
-    ('chain/merge_flow.py', 'land_window return=2'): {'land_window|7ed7e807c39d': 1},
-    ('chain/merge_flow.py', 'max=10'): {'_gh_open_prs|c5ef0fdae30e': 1},
-    ('chain/merge_flow.py', 'max_pages=10'): {'_gh_open_prs|ed528ad40441': 1},
-    ('chain/merge_flow.py', 'minutes_to_land=1'): {'plan|2c7a382c9da9': 1},
-    ('chain/merge_flow.py', 'waiting addend=1'): {'plan|585368e0edb7': 1},
-    ('chain/place_log.py', "limit addend='inf'"): {'_state_from_log|b111cef22ea2': 2},
-    ('chain/place_log.py', "limit='inf'"): {'_write|6077bd76368f': 1},
-    ('chain/place_log.py', 'limit=-1'): {'_write|6077bd76368f': 1},
-    ('chain/procs.py', 'timeout=2'): {'pid_alive|f645f3c34721': 1},
-    ('chain/recovery.py', 'maxsplit=1'): {'process_start|c943693cf35b': 1},
-    ('chain/recovery.py', 'min=0.1'): {'acquire_stage_lock|4a6e03b78b9a': 1},
-    ('chain/recovery.py', 'sleep=0.1'): {'acquire_stage_lock|4a6e03b78b9a': 1, 'wait_for_agent|e59886e6c0c8': 1},
-    ('chain/report.py', 'agent_secs=0.0'): {'build|c37f3eec0a71': 1},
-    ('chain/report.py', 'secs addend=0'): {'build|4a2a294d9803': 1},
-    ('chain/runners.py', 'Timer=0.0'): {'ManagedCloudRunner._schedule_cleanup|c465630bf2e2': 1},
-    ('chain/runners.py', '__init__(per_host_limit)=1'): {'SSHRunner.__init__|fc2ae258b62d': 1},
-    ('chain/runners.py', '_timer addend=0.0'): {'ManagedCloudRunner._schedule_cleanup|c465630bf2e2': 1},
-    ('chain/screenshot_quality.py', 'compare=5'): {'screenshot_problems|5309b4b7c0d9': 1},
-    ('chain/screenshot_quality.py', 'screenshot_color_count(limit)=5'): {'screenshot_color_count|f6e1a22fe216': 1},
-    ('chain/shared_authority.py', 'GITHUB_RESET_SECONDS=3600'): {'<module>|da98aa89bbe0': 1},
-    ('chain/shared_authority.py', 'GIT_TIMEOUT_RC=124'): {'<module>|ceb35ee7046e': 1},
-    ('chain/shared_authority.py', '__init__(heartbeat_interval_seconds)=900.0'): {
-        'SharedAuthority.__init__|8f04ab96ecfb': 1,
-    },
-    ('chain/shared_authority.py', '__init__(max_state_retries)=8'): {'SharedAuthority.__init__|8f04ab96ecfb': 1},
-    ('chain/shared_authority.py', '__init__(verify_delay_seconds)=10.0'): {
-        'SharedAuthority.__init__|8f04ab96ecfb': 1,
-    },
-    ('chain/shared_authority.py', 'heartbeat_interval addend=900'): {'SharedAuthority.from_config|3f5a732d2991': 1},
-    ('chain/shared_authority.py', 'range=3'): {'SharedAuthority.observe_staleness|b14d041db9d8': 1},
-    ('chain/shared_authority.py', 'timeouts=0'): {'GitPushRefStore.compare_and_swap|2e5406a65e22': 1},
-    ('chain/shared_authority.py', 'verify_delay_seconds=10'): {'SharedAuthority.from_config|e3c1fe193e32': 1},
-    ('chain/shared_batch.py', 'range=8'): {
-        '_BatchAuthority._begin_effect_locked|88cadf11f986': 1,
-        '_BatchAuthority._finish_effect_locked|ec02d8372f45': 1,
-        '_BatchAuthority._update_branch_locked|aaa0816e627c': 1,
-        '_BatchAuthority.retry_pending_timeline_effect|aa2b23a04a66': 1,
-    },
-    ('chain/shared_capacity.py', 'max_focus addend=-1'): {'reserve|b1fa38e7a1df': 1},
-    ('chain/shared_capacity.py', 'max_open_prs addend=-1'): {'reserve|bee4378a138c': 1},
-    ('chain/shared_capacity.py', 'range=12'): {'release_held_ci_wait|09da45b7113c': 1, 'reserve|50efec032586': 1},
-    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1024'): {'<module>|f5b11c7619fc': 1},
-    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_TOTAL_BYTES=64 * 1024 * 1024'): {'<module>|a4e16b9be024': 1},
-    ('chain/shared_checkpoint.py', '__init__(checkpoint_interval)=15 * 60'): {
-        'WorkerSupervisor.__init__|359b3be30c42': 1,
-    },
-    ('chain/shared_checkpoint.py', '__init__(heartbeat_interval)=15 * 60'): {
-        'WorkerSupervisor.__init__|359b3be30c42': 1,
-    },
-    ('chain/shared_checkpoint.py', '__init__(poll_interval)=0.25'): {'WorkerSupervisor.__init__|359b3be30c42': 1},
-    ('chain/shared_checkpoint.py', "compare='040000'"): {'_load_artifact|73d95189c132': 1},
-    ('chain/shared_checkpoint.py', 'maxsplit=1'): {'_is_obvious_placeholder|bff5ca311e33': 1},
-    ('chain/shared_checkpoint.py', 'range=3'): {
-        'read_checkpoint_manifest_for_resource|40d27697e80a': 1,
-        'restore_for_resource|fbb7a3d9e510': 1,
-    },
-    ('chain/shared_checkpoint.py', 'timeout=0'): {'WorkerSupervisor.checkpoint_now|a78802a4d486': 2},
-    ('chain/shared_config.py', 'file_limit addend=8388608'): {'load_manifest|813d83c200de': 1},
-    ('chain/shared_config.py', 'interval addend=6 * 3600'): {'validate_workflow|04c50c33ffb5': 1},
-    ('chain/shared_config.py', 'range=4'): {'validate_workflow|d58970f894a9': 1},
-    ('chain/shared_config.py', 'total_limit addend=67108864'): {'load_manifest|0404c5f9436e': 1},
-    ('chain/shared_config.py', 'valid_interval addend=0'): {'validate_workflow|e47ad67763bc': 1},
-    ('chain/shared_environments.py', 'range=12'): {'_register|6136eb853dac': 1},
-    ('chain/shared_publisher.py', 'timeline_retry_after_ms addend=3600000'): {
-        'timeline_retry_after_ms|9984132d805d': 1,
-    },
-    ('chain/shared_steps.py', '_retryable_state_fields addend=1'): {'_retryable_state_fields|698ec652c201': 1},
-    ('chain/shared_steps.py', 'build_error_retry_at addend=1'): {'shared_build|2cf4c3b8842f': 1},
-    ('chain/shared_steps.py', 'checkpoint_interval addend=900'): {'_start_supervisor|cdbe7e761fa4': 1},
-    ('chain/shared_steps.py', 'deadline addend=1'): {
-        '_resting_state_fields|40ca9c68cab6': 1,
-        'shared_build|2cf4c3b8842f': 1,
-    },
-    ('chain/shared_steps.py', 'deadline addend=2'): {'_resting_state_fields|40ca9c68cab6': 1},
-    ('chain/shared_steps.py', 'deadline addend=3600'): {'_resting_state_fields|40ca9c68cab6': 1},
-    ('chain/shared_steps.py', 'delay_seconds=10'): {'shared_scout|0d3afde848a9': 1},
-    ('chain/shared_steps.py', 'heartbeat_interval addend=900'): {'_start_supervisor|4b3c4d43819b': 1},
-    ('chain/shared_steps.py', 'interval addend=6 * 3600'): {'shared_scout|6885db6aed12': 1},
-    ('chain/shared_steps.py', "limit addend='inf'"): {'_open_pr_places_full|569b39764e72': 1},
-    ('chain/shared_steps.py', "limit_focus addend='inf'"): {'_verify|c4bf817f8ad1': 1},
-    ('chain/shared_steps.py', "limit_open addend='inf'"): {'_verify|34bfe389e6b1': 1},
-    ('chain/shared_steps.py', 'max_age=0'): {
-        '_has_repro|8b3c365fc874': 1,
-        '_native_dependency_counts|d98e14295f8d': 1,
-        '_open_issues|df638c22d985': 1,
-        '_open_prs|89b9c6ec104b': 1,
-        '_reconcile_dependency_readiness|ec648811e9ce': 1,
-    },
-    ('chain/shared_steps.py', 'max_hours addend=8'): {'_resting_state_fields|6e5d132c5d50': 2},
-    ('chain/shared_steps.py', 'max_issues addend=0'): {'shared_scout|54cadec02b08': 1},
-    ('chain/shared_steps.py', 'max_pages=1000'): {
-        '_native_dependency_counts|d98e14295f8d': 1,
-        '_open_issues|df638c22d985': 1,
-        '_open_prs|89b9c6ec104b': 1,
-    },
-    ('chain/shared_steps.py', 'range=4'): {
-        '_choose|88f4dec34629': 1,
-        '_eligible_issues|e56021dcb86e': 1,
-        '_handoff_retry_candidates|e56021dcb86e': 1,
-        'preview_prs|88f4dec34629': 1,
-    },
-    ('chain/shared_steps.py', 'retries=1'): {'_retryable_state_fields|698ec652c201': 1},
-    ('chain/shared_steps.py', 'retry_cap_hit addend=0'): {'finish|9128f076404a': 1},
-    ('chain/shared_steps.py', 'stage addend=1000'): {'finish|0b1381d135e4': 1},
-    ('chain/shared_steps.py', 'timeout=0'): {'_final_parked_checkpoint|f90e7e25b134': 1},
-    ('chain/shared_steps.py', 'tries addend=0'): {'_wake_satisfied|29fe5708a7b2': 1},
-    ('chain/shared_steps.py', 'workflow_cap addend=5'): {'shared_scout|a9a87030c9fe': 1},
-    ('chain/shared_worker.py', '__init__(max_file_bytes)=8 * 1024 * 1024'): {
-        'IsolatedCommand.__init__|e98cf47ecc71': 1,
-    },
-    ('chain/shared_worker.py', '__init__(max_total_bytes)=64 * 1024 * 1024'): {
-        'IsolatedCommand.__init__|e98cf47ecc71': 1,
-    },
-    ('chain/shared_worker.py', '_private_git_copy(max_file_bytes)=8 * 1024 * 1024'): {
-        '_private_git_copy|038a4a1a810e': 1,
-    },
-    ('chain/shared_worker.py', '_private_git_copy(max_total_bytes)=64 * 1024 * 1024'): {
-        '_private_git_copy|038a4a1a810e': 1,
-    },
-    ('chain/shared_worker.py', "deadline addend='inf'"): {'_container_supervisor|84a08659f781': 1},
-    ('chain/shared_worker.py', 'deadline addend=0.1'): {'_container_supervisor|84a08659f781': 2},
-    ('chain/shared_worker.py', 'isolated_command(max_file_bytes)=8 * 1024 * 1024'): {
-        'isolated_command|ea87e8b9b1fc': 1,
-    },
-    ('chain/shared_worker.py', 'isolated_command(max_total_bytes)=64 * 1024 * 1024'): {
-        'isolated_command|ea87e8b9b1fc': 1,
-    },
-    ('chain/shared_worker.py', 'max=0.1'): {'_container_supervisor|84a08659f781': 1},
-    ('chain/shared_worker.py', 'timeout=0.1'): {'_container_supervisor|649e63e34eac': 1},
-    ('chain/shared_worker.py', 'timeout=3'): {
-        'ContainerWorkerProcess.stop|d204f9b492c3': 1,
-        '_stop_container_child|94596220db30': 2,
-    },
-    ('chain/spend_simulate.py', 'MIN_SAMPLES=3'): {'<module>|a9481991a0e9': 1},
-    ('chain/spend_simulate.py', 'compare=20'): {'estimate|ec3fa80370c0': 1},
-    ('chain/spend_simulate.py', 'secs addend=0'): {'estimate|fa49a932ab53': 1},
-    ('chain/spend_simulate.py', 'secs addend=1'): {'estimate|fa49a932ab53': 1},
-    ('chain/ui_shoot.py', 'compare=5'): {'<module>|87a57073c416': 1},
+    ('bin/pr-chain', 'AGENT_TIMEOUT addend=-1'): {'<module>|df3767b9293f|340:0': 1},
+    ('bin/pr-chain', 'CAPS addend=0'): {'<module>|a95c98be9d57|338:0': 1},
+    ('bin/pr-chain', 'agent_run_count return=0'): {'agent_run_count|b2bbc444950f|897:8': 1},
+    ('bin/pr-chain', 'agent_timeout=-1'): {'<module>|df3767b9293f|340:0': 1},
+    ('bin/pr-chain', 'agent_tokens addend=-1'): {'agent_tokens|32f8e48bfb36|3061:8': 1},
+    ('bin/pr-chain', 'caps addend=0'): {'review|ea1ffe1bcdae|4099:4': 1},
+    ('bin/pr-chain', 'compare=-1'): {'main|caa41d47696f|8833:8': 1},
+    ('bin/pr-chain', 'compare=100'): {'batch_runner_diagnosis|dabc8671c4bb|7805:8': 1, 'lost_runner_ci_failures|dabc8671c4bb|4541:16': 1},
+    ('bin/pr-chain', 'controller_wait_timeout addend=0'): {'_run_shared_agent|71698c92ae51|2829:16': 1},
+    ('bin/pr-chain', 'cooldown_seconds addend=0.999'): {'issue_retry_policy|1bee2eb22139|5311:12': 1, 'issue_retry_policy|acc5e250811e|5330:4': 1},
+    ('bin/pr-chain', 'cooldown_seconds=0'): {'issue_retry_policy|f822474834bf|5298:4': 1},
+    ('bin/pr-chain', 'deadline addend=1'): {'die|a2a6ab8afa6b|1262:8': 1},
+    ('bin/pr-chain', 'deadline addend=2'): {'die|a2a6ab8afa6b|1262:8': 1},
+    ('bin/pr-chain', 'deadline addend=3600'): {'die|a2a6ab8afa6b|1262:8': 1},
+    ('bin/pr-chain', 'deadline addend=60'): {'wait_ci|2adf79a7d0fc|4876:4': 1},
+    ('bin/pr-chain', 'default=1'): {'main|71ec6c31af66|8814:4': 1},
+    ('bin/pr-chain', 'default=2'): {'main|4be3b53cdbc4|8815:4': 1},
+    ('bin/pr-chain', 'default=5.0'): {'main|abf372e1b17b|8829:4': 1},
+    ('bin/pr-chain', 'delay addend=10'): {'_shared_batch_activate|e24e087e94ce|7441:8': 1},
+    ('bin/pr-chain', 'fold_timeout addend=0'): {'fold_timeout|5b80361033b5|3447:4': 1},
+    ('bin/pr-chain', 'fold_timeout addend=1'): {'fold_timeout|5b80361033b5|3447:4': 1},
+    ('bin/pr-chain', 'fold_timeout addend=3'): {'fold_timeout|5b80361033b5|3447:4': 1},
+    ('bin/pr-chain', 'heartbeat_interval=900'): {'_shared_batch_activate|2e19d4c61eb6|7459:8': 1},
+    ('bin/pr-chain', 'limit addend=60'): {'batch_retry_runner|dbc88e05b0db|7989:4': 1, 'batch_runner_retry_pending|dbc88e05b0db|7944:4': 1},
+    ('bin/pr-chain', 'max=10'): {'_shared_batch_discover_open|7a4a9027035a|7273:4': 1, '_shared_batch_open_members|d9791cc804c2|7309:4': 1, 'open_issues|8a2e68c85ce1|1614:4': 1},
+    ('bin/pr-chain', 'max=30'): {'scout|c0f4e4dc279d|6071:8': 1, 'write_open_issues|d29617f162f1|3647:8': 1},
+    ('bin/pr-chain', 'max_age=0'): {'_shared_batch_discover_open|7a4a9027035a|7273:4': 1, '_shared_batch_open_members|d9791cc804c2|7309:4': 1, 'ci_evidence|31c96998903f|3914:8': 1, 'pr_info|9137fb46e88a|3114:4': 1, 'shared_existing_issue_pr|e8b7172fdaf7|5899:4': 1},
+    ('bin/pr-chain', 'max_issues addend=0'): {'scout|26b4dd2e3af5|6058:4': 1},
+    ('bin/pr-chain', 'max_issues addend=5'): {'scout|26b4dd2e3af5|6058:4': 1},
+    ('bin/pr-chain', 'max_pages=1000'): {'shared_existing_issue_pr|e8b7172fdaf7|5899:4': 1},
+    ('bin/pr-chain', 'max_workers=1'): {'shared_resume_all|a90cfd937686|7176:4': 1},
+    ('bin/pr-chain', 'maxsplit=2'): {'finding_key|a8956e6ee660|3623:8': 1},
+    ('bin/pr-chain', 'min=-1'): {'label_prio|d92a77cc0e65|1647:4': 1},
+    ('bin/pr-chain', 'min=8'): {'resume_worker_limit|f2c8f9fcd95c|6846:8': 1},
+    ('bin/pr-chain', 'min=9'): {'rank|4310542600c2|1666:8': 1},
+    ('bin/pr-chain', 'min=[9]'): {'label_prio|d92a77cc0e65|1647:4': 1},
+    ('bin/pr-chain', 'model_limit_until addend=0'): {'model_limit_until|5a1e02fafc1b|2099:4': 1},
+    ('bin/pr-chain', 'page=1'): {'batch_runner_diagnosis|8d6a6cbac1d7|7807:8': 1, 'lost_runner_ci_failures|8867d7eede58|4574:12': 1, 'lost_runner_ci_failures|8d6a6cbac1d7|4543:16': 1, 'lost_runner_ci_failures|8d6a6cbac1d7|4591:16': 1},
+    ('bin/pr-chain', 'range=10 ** 9'): {'audit_current|2f476e10e943|4995:4': 1},
+    ('bin/pr-chain', 'range=8'): {'acquire_resume_worker_slot|e69c38767dba|6863:16': 1},
+    ('bin/pr-chain', 'resume_worker_limit return=1'): {'resume_worker_limit|4d9e3bd49f1c|6848:8': 1},
+    ('bin/pr-chain', 'retries addend=0'): {'build_issue|98c071b76815|5682:4': 1},
+    ('bin/pr-chain', 'retries=1'): {'build_issue|8ce0176b6c75|5689:8': 1, 'doctor|60352d76cff6|6765:16': 1},
+    ('bin/pr-chain', 'retries_left addend=0'): {'issue_retry_policy|1c1042b00cb7|5297:4': 2},
+    ('bin/pr-chain', 'review_wait addend=0'): {'later_owned|4cd811b552aa|4813:4': 1},
+    ('bin/pr-chain', 'secs=0'): {'_run_agent|6cf2ca5f9a13|2995:8': 1, '_run_agent|f7bc62c71c7a|2984:12': 1, '_shared_agent_failure|e96bfcbd9182|2611:4': 1},
+    ('bin/pr-chain', 'sleep=0.1'): {'acquire_resume_worker_slot|e59886e6c0c8|6882:8': 1},
+    ('bin/pr-chain', 'sleep=1'): {'stop_procs_in|347189d1cdc9|3225:12': 1},
+    ('bin/pr-chain', 'timeout=2'): {'_run_shared_agent|dc480e31ffc1|2841:24': 1, '_spawn|931d29279526|426:12': 1, '_spawn|dc480e31ffc1|421:12': 1, '_spawn|dc480e31ffc1|431:12': 1},
+    ('bin/pr-chain', 'tries addend=0'): {'batch_open_step|b37f00870527|8217:4': 1},
+    ('bin/pr-chain', 'tries=1'): {'batch_open_step|48f5de7f4ce6|8226:8': 1},
+    ('bin/pr-chain', 'window_hours addend=3600'): {'issue_retry_policy|d0cd828ae859|5328:8': 1},
+    ('bin/pr-chain-board', '_updates_interval_hours addend=3600'): {'_updates_interval_hours|485a0cd403cb|2471:8': 1},
+    ('bin/pr-chain-board', 'agents=0'): {'running_chains|61150bcf809e|394:4': 1},
+    ('bin/pr-chain-board', 'agents=1'): {'running_chains|78977f91a266|397:12': 1},
+    ('bin/pr-chain-board', "cap='inf'"): {'run_use|744069617c1d|2246:4': 1},
+    ('bin/pr-chain-board', 'codex_usage addend=1'): {'codex_usage|142df8cd48eb|1021:8': 1},
+    ('bin/pr-chain-board', 'compare=120'): {'_run_row|a22f47497981|2759:4': 1},
+    ('bin/pr-chain-board', 'days=0'): {'spend_table|f56c45070b52|3067:4': 1},
+    ('bin/pr-chain-board', 'days=0.0'): {'spend_table|f56c45070b52|3067:4': 1},
+    ('bin/pr-chain-board', 'deadline addend=60'): {'log_epoch|6487b665c9be|842:4': 1},
+    ('bin/pr-chain-board', 'first addend=0'): {'_run_row|80e27db7423b|2756:4': 1, 'note|65c5ea3afdb6|2078:4': 1},
+    ('bin/pr-chain-board', 'first addend=80'): {'_run_row|80e27db7423b|2756:4': 1},
+    ('bin/pr-chain-board', 'hours addend=3600'): {'activity_view|f19ff42344fe|3121:4': 1},
+    ('bin/pr-chain-board', 'interval addend=6 * 3600'): {'_board_update_background_loop|4b2251e67db8|2591:12': 1},
+    ('bin/pr-chain-board', 'limit=100'): {'pr_rows|672e7dfd4bfd|1919:4': 1},
+    ('bin/pr-chain-board', 'max_pages=1'): {'pr_rows|672e7dfd4bfd|1919:4': 1},
+    ('bin/pr-chain-board', 'max_pages=10'): {'issue_rows|17c961502e4a|2387:8': 1, 'pr_rows|672e7dfd4bfd|1919:4': 1},
+    ('bin/pr-chain-board', 'merges_age=0'): {'activity_view|7253e28f1fbb|3178:4': 1},
+    ('bin/pr-chain-board', 'min=23'): {'activity_view.bucket|d5aab5b7e875|3135:8': 1},
+    ('bin/pr-chain-board', 'min=8'): {'read_threads|953f9a4d3ef2|418:8': 1},
+    ('bin/pr-chain-board', 'min_interval=0'): {'handle_updates_post|195eb8e5649f|2644:8': 1},
+    ('bin/pr-chain-board', 'range=24'): {'activity_view|f19ff42344fe|3121:4': 1},
+    ('bin/pr-chain-board', 'reset_retries addend=160'): {'reset_retries|45c81c423d99|2305:16': 1},
+    ('bin/pr-chain-board', 'retry_capped addend=0'): {'retry_capped|46be7118600c|2287:4': 1},
+    ('bin/pr-chain-board', 'sleep=0.25'): {'_drain_watcher_worker|e3c4700b5d77|2554:12': 1},
+    ('bin/pr-chain-board', 'sleep=0.8'): {'_trigger_board_restart|f26c1176b241|2509:4': 1},
+    ('bin/pr-chain-board', 'sleep=5'): {'_board_update_background_loop|e580565cae3c|2571:8': 1},
+    ('bin/pr-chain-board', 'stale_counts addend=0'): {'issue_pr_references|5ca4ec74cb5d|2345:8': 1},
+    ('bin/pr-chain-board', 'timeout=3'): {'_source_revision|201fd55d3cad|2490:8': 1, '_source_revision|f7a825c32fba|2486:8': 1},
+    ('bin/pr-chain-board', 'wait=0'): {'checks|d970901d2ce4|1846:4': 1},
+    ('bin/pr-chain-loop', 'RESUME_SLOTS addend=1'): {'<module>|e02447fd4325|270:0': 3},
+    ('bin/pr-chain-loop', 'backoff_secs addend=0'): {'backoff_secs|80a595895323|254:4': 1},
+    ('bin/pr-chain-loop', 'backoff_secs addend=2'): {'backoff_secs|80a595895323|254:4': 3},
+    ('bin/pr-chain-loop', 'min=60'): {'main|b186d6a8ef76|471:16': 1},
+    ('bin/pr-chain-loop', 'min=8'): {'threads|549f218eebc6|81:8': 1},
+    ('bin/pr-chain-loop', 'nap=5'): {'main|f8054f4944fa|499:16': 1},
+    ('bin/pr-chain-loop', 'nap=60'): {'main|b186d6a8ef76|471:16': 1},
+    ('bin/pr-chain-loop', 'range=9'): {'auto_slot|1fb120292829|235:4': 1},
+    ('bin/pr-chain-loop', 'sleep=2'): {'main|4912bd1c223a|524:16': 1},
+    ('bin/pr-chain-loop', 'sleep=5'): {'nap|e580565cae3c|342:8': 1},
+    ('bin/pr-chain-loop', 'waited addend=0'): {'main|83f40f3d87ab|479:12': 1},
+    ('bin/worktree-janitor', "MIN_IDLE_H addend='6'"): {'<module>|d73e38d2e9eb|45:0': 1},
+    ('bin/worktree-janitor', 'idle_hours addend=3600'): {'idle_hours|ee953ffb70ec|111:4': 1},
+    ('chain/agent_mailbox.py', 'compare=4000'): {'AgentMailbox.submit|c9083b0dd2ff|54:8': 1},
+    ('chain/agent_scope.py', 'sleep=0.05'): {'AgentScope.start|ae7f0bbbae53|105:12': 1},
+    ('chain/chain_engine.py', "limit_of addend='inf'"): {'limit_of|8ac5513d9f1e|46:8': 1},
+    ('chain/chain_engine.py', 'limit_of addend=-1'): {'limit_of|8ac5513d9f1e|46:8': 1},
+    ('chain/chain_engine.py', "limits addend='inf'"): {'run|f73fdfc8bad7|240:4': 1},
+    ('chain/chain_engine.py', 'limits addend=-1'): {'run|f73fdfc8bad7|240:4': 1},
+    ('chain/chain_steps.py', 'range=-1'): {'failed_in_a_row|437cd4d65df2|182:4': 1},
+    ('chain/chain_steps.py', 'tries addend=0'): {'agent_redesign|4ff04f481188|223:4': 1},
+    ('chain/chain_steps.py', 'tries addend=1'): {'agent_redesign|4ff04f481188|223:4': 1},
+    ('chain/config.py', 'agent_timeout addend=-1'): {'agent_timeout|0a6f977bb086|817:8': 1, 'agent_timeout|66514feaf1fa|819:4': 1},
+    ('chain/config.py', 'agent_timeout addend=60'): {'agent_timeout|66514feaf1fa|819:4': 1},
+    ('chain/config.py', 'compare=-1'): {'agent_timeout|66514feaf1fa|819:4': 1},
+    ('chain/config.py', 'hours addend=6'): {'updates_check_interval_seconds|9effa4bac67b|762:8': 1},
+    ('chain/config.py', 'max=60'): {'updates_check_interval_seconds|9182a2e5557a|764:12': 1},
+    ('chain/config.py', 'raw_interval addend=6'): {'Cfg.load|b160e902db1f|507:8': 2},
+    ('chain/config.py', 'raw_minutes addend=20'): {'Cfg.load|66e236d2eebb|512:8': 2},
+    ('chain/config.py', 'updates_check_interval_hours=6'): {'Cfg.load|5332592f9eea|511:12': 1},
+    ('chain/config.py', 'updates_check_interval_seconds addend=3600'): {'updates_check_interval_seconds|9182a2e5557a|764:12': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=0'): {'Cfg.load|495ecf9bff6c|513:8': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=1440'): {'Cfg.load|495ecf9bff6c|513:8': 1},
+    ('chain/config.py', 'updates_drain_resume_minutes addend=20'): {'Cfg.load|495ecf9bff6c|513:8': 1},
+    ('chain/container_egress.py', 'sleep=0.1'): {'DockerEgressNetwork._wait_ready|e59886e6c0c8|96:16': 1},
+    ('chain/container_egress.py', 'timeout=2'): {'DockerEgressNetwork._wait_ready|9d9fc3d89fb7|93:16': 1},
+    ('chain/controlled_agent.py', 'run(interval)=0.1'): {'run|dc2d3df2ab24|18:0': 1},
+    ('chain/controlled_agent.py', 'run_registered(interval)=0.1'): {'run_registered|13953a49a7c1|85:0': 1},
+    ('chain/dependencies.py', '_MAX_VERSION_COMPONENT_DIGITS=4300'): {'<module>|a561f86e6231|30:0': 1},
+    ('chain/dependencies.py', 'compare=3'): {'_package_summary|f95957e1e493|145:4': 1},
+    ('chain/dependencies.py', 'maxsplit=1'): {'metadata_only_findings|4633bcedfee4|271:8': 1},
+    ('chain/egress_proxy.py', 'CLIENT_HELLO_TIMEOUT=10'): {'<module>|a2e1ad52b341|84:0': 1},
+    ('chain/egress_proxy.py', 'TLS_RECORD_LIMIT=16384'): {'<module>|9da62408ba46|83:0': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=0'): {'EgressProxyServer.__init__|da821c6c9036|186:8': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=1'): {'EgressProxyServer.log_blocked|05995b65d83e|199:12': 1},
+    ('chain/egress_proxy.py', 'blocked_log_count=1001'): {'EgressProxyServer.log_blocked|581e8af0f856|195:20': 1},
+    ('chain/egress_proxy.py', 'compare=1000'): {'EgressProxyServer.log_blocked|750871237f52|191:12': 1, 'EgressProxyServer.log_blocked|ae418d038d64|192:16': 1},
+    ('chain/egress_proxy.py', 'default=3128'): {'main|2734aa7eb288|312:4': 1},
+    ('chain/egress_proxy.py', 'limit=1000'): {'EgressProxyServer.log_blocked|7aeb21fb26d8|193:20': 1},
+    ('chain/egress_proxy.py', 'settimeout=10'): {'EgressProxyHandler.do_CONNECT|842c08b2fe04|236:12': 1},
+    ('chain/egress_proxy.py', 'settimeout=30'): {'EgressProxyHandler.do_CONNECT|1bcdf1168a2d|265:12': 1, 'EgressProxyHandler.do_CONNECT|cb302f3692bc|266:12': 1},
+    ('chain/egress_proxy.py', 'timeout=60'): {'EgressProxyHandler._tunnel|16249474cc58|278:16': 1},
+    ('chain/github.py', 'EX_LIMITED=75'): {'<module>|1116e4558786|31:0': 1},
+    ('chain/github.py', "_limit_answer addend='0'"): {'_limit_answer|af4f587ac2bf|375:4': 1},
+    ('chain/github.py', '_limit_answer addend=(403, 429)'): {'_limit_answer|af4f587ac2bf|375:4': 1},
+    ('chain/github.py', 'compare=1000'): {'Client.issue_dependency_counts|2066b16d9847|751:8': 1},
+    ('chain/github.py', 'issue_dependency_counts(max_pages)=1000'): {'Client.issue_dependency_counts|44f196e3c92a|749:4': 1},
+    ('chain/github.py', 'issues(max_pages)=10'): {'Client.issues|8773e26efca7|717:4': 1},
+    ('chain/github.py', 'limited=0'): {'Guard._update|15ef64dba5d1|241:16': 1, 'Guard.trip.f|6aef76596b2a|290:12': 1},
+    ('chain/github.py', 'limited=1'): {'Guard.trip.f|6aef76596b2a|290:12': 1},
+    ('chain/github.py', 'max_age=0'): {'Client.files|daa971a206db|647:8': 1, 'Client.get_forever|abd1207a2d72|580:8': 1, 'Client.prs|556cbd47488a|666:8': 1},
+    ('chain/github.py', 'max_pages=30'): {'Client.files|daa971a206db|647:8': 1},
+    ('chain/github.py', 'prs(max_pages)=10'): {'Client.prs|89d338c29872|659:4': 1},
+    ('chain/github.py', 'strikes addend=0'): {'Guard.trip.f|c36226d283ac|287:12': 2},
+    ('chain/github.py', 'strikes addend=1'): {'Guard.trip.f|c36226d283ac|287:12': 1},
+    ('chain/github.py', 'strikes=0'): {'Guard._read|d5a9b917a502|222:12': 1, 'Guard.observe.f|49525eb42ca1|273:16': 1},
+    ('chain/merge_flow.py', "GIT_HTTP_LOW_SPEED_LIMIT='1000'"): {'<module>|6a2242dc80f6|39:0': 1},
+    ('chain/merge_flow.py', 'land_window return=0'): {'land_window|b2bbc444950f|443:8': 1},
+    ('chain/merge_flow.py', 'land_window return=1'): {'land_window|4d9e3bd49f1c|394:8': 1, 'land_window|4d9e3bd49f1c|428:8': 1, 'land_window|4d9e3bd49f1c|448:4': 1},
+    ('chain/merge_flow.py', 'land_window return=2'): {'land_window|7ed7e807c39d|446:8': 1},
+    ('chain/merge_flow.py', 'max=10'): {'_gh_open_prs|c5ef0fdae30e|482:4': 1},
+    ('chain/merge_flow.py', 'max_pages=10'): {'_gh_open_prs|ed528ad40441|488:12': 1},
+    ('chain/merge_flow.py', 'minutes_to_land=1'): {'plan|2c7a382c9da9|190:4': 1},
+    ('chain/merge_flow.py', 'waiting addend=1'): {'plan|585368e0edb7|181:8': 1},
+    ('chain/place_log.py', "limit addend='inf'"): {'_state_from_log|b111cef22ea2|156:20': 1, '_state_from_log|b111cef22ea2|170:16': 1},
+    ('chain/place_log.py', "limit='inf'"): {'_write|6077bd76368f|243:4': 1},
+    ('chain/place_log.py', 'limit=-1'): {'_write|6077bd76368f|243:4': 1},
+    ('chain/procs.py', 'timeout=2'): {'pid_alive|f645f3c34721|71:8': 1},
+    ('chain/recovery.py', 'maxsplit=1'): {'process_start|c943693cf35b|42:12': 1},
+    ('chain/recovery.py', 'min=0.1'): {'acquire_stage_lock|4a6e03b78b9a|74:12': 1},
+    ('chain/recovery.py', 'sleep=0.1'): {'acquire_stage_lock|4a6e03b78b9a|74:12': 1, 'wait_for_agent|e59886e6c0c8|228:8': 1},
+    ('chain/report.py', 'agent_secs=0.0'): {'build|c37f3eec0a71|175:8': 1},
+    ('chain/report.py', 'secs addend=0'): {'build|4a2a294d9803|182:20': 1},
+    ('chain/runners.py', 'Timer=0.0'): {'ManagedCloudRunner._schedule_cleanup|c465630bf2e2|456:8': 1},
+    ('chain/runners.py', '__init__(per_host_limit)=1'): {'SSHRunner.__init__|fc2ae258b62d|244:4': 1},
+    ('chain/runners.py', '_timer addend=0.0'): {'ManagedCloudRunner._schedule_cleanup|c465630bf2e2|456:8': 1},
+    ('chain/screenshot_quality.py', 'compare=5'): {'screenshot_problems|5309b4b7c0d9|176:8': 1},
+    ('chain/screenshot_quality.py', 'screenshot_color_count(limit)=5'): {'screenshot_color_count|f6e1a22fe216|27:0': 1},
+    ('chain/shared_authority.py', 'GITHUB_RESET_SECONDS=3600'): {'<module>|da98aa89bbe0|49:0': 1},
+    ('chain/shared_authority.py', 'GIT_TIMEOUT_RC=124'): {'<module>|ceb35ee7046e|50:0': 1},
+    ('chain/shared_authority.py', '__init__(heartbeat_interval_seconds)=900.0'): {'SharedAuthority.__init__|8f04ab96ecfb|820:4': 1},
+    ('chain/shared_authority.py', '__init__(max_state_retries)=8'): {'SharedAuthority.__init__|8f04ab96ecfb|820:4': 1},
+    ('chain/shared_authority.py', '__init__(verify_delay_seconds)=10.0'): {'SharedAuthority.__init__|8f04ab96ecfb|820:4': 1},
+    ('chain/shared_authority.py', 'heartbeat_interval addend=900'): {'SharedAuthority.from_config|3f5a732d2991|991:8': 1},
+    ('chain/shared_authority.py', 'range=3'): {'SharedAuthority.observe_staleness|b14d041db9d8|1258:8': 1},
+    ('chain/shared_authority.py', 'timeouts=0'): {'GitPushRefStore.compare_and_swap|2e5406a65e22|677:8': 1},
+    ('chain/shared_authority.py', 'verify_delay_seconds=10'): {'SharedAuthority.from_config|e3c1fe193e32|998:8': 1},
+    ('chain/shared_batch.py', 'range=8'): {'_BatchAuthority._begin_effect_locked|88cadf11f986|70:8': 1, '_BatchAuthority._finish_effect_locked|ec02d8372f45|139:8': 1, '_BatchAuthority._update_branch_locked|aaa0816e627c|171:8': 1, '_BatchAuthority.retry_pending_timeline_effect|aa2b23a04a66|101:12': 1},
+    ('chain/shared_capacity.py', 'max_focus addend=-1'): {'reserve|b1fa38e7a1df|107:4': 1},
+    ('chain/shared_capacity.py', 'max_open_prs addend=-1'): {'reserve|bee4378a138c|108:4': 1},
+    ('chain/shared_capacity.py', 'range=12'): {'release_held_ci_wait|09da45b7113c|56:4': 1, 'reserve|50efec032586|113:4': 1},
+    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_FILE_BYTES=8 * 1024 * 1024'): {'<module>|f5b11c7619fc|37:0': 1},
+    ('chain/shared_checkpoint.py', 'DEFAULT_MAX_TOTAL_BYTES=64 * 1024 * 1024'): {'<module>|a4e16b9be024|38:0': 1},
+    ('chain/shared_checkpoint.py', '__init__(checkpoint_interval)=15 * 60'): {'WorkerSupervisor.__init__|359b3be30c42|1711:4': 1},
+    ('chain/shared_checkpoint.py', '__init__(heartbeat_interval)=15 * 60'): {'WorkerSupervisor.__init__|359b3be30c42|1711:4': 1},
+    ('chain/shared_checkpoint.py', '__init__(poll_interval)=0.25'): {'WorkerSupervisor.__init__|359b3be30c42|1711:4': 1},
+    ('chain/shared_checkpoint.py', 'maxsplit=1'): {'_is_obvious_placeholder|bff5ca311e33|314:12': 1},
+    ('chain/shared_checkpoint.py', 'range=3'): {'read_checkpoint_manifest_for_resource|40d27697e80a|1464:4': 1, 'restore_for_resource|fbb7a3d9e510|1339:4': 1},
+    ('chain/shared_checkpoint.py', 'timeout=0'): {'WorkerSupervisor.checkpoint_now|a78802a4d486|1785:16': 1, 'WorkerSupervisor.checkpoint_now|a78802a4d486|1795:16': 1},
+    ('chain/shared_config.py', 'file_limit addend=8388608'): {'load_manifest|813d83c200de|196:4': 1},
+    ('chain/shared_config.py', 'interval addend=6 * 3600'): {'validate_workflow|04c50c33ffb5|630:8': 1},
+    ('chain/shared_config.py', 'range=4'): {'validate_workflow|d58970f894a9|580:8': 1},
+    ('chain/shared_config.py', 'total_limit addend=67108864'): {'load_manifest|0404c5f9436e|197:4': 1},
+    ('chain/shared_config.py', 'valid_interval addend=0'): {'validate_workflow|e47ad67763bc|631:8': 1},
+    ('chain/shared_environments.py', 'range=12'): {'_register|6136eb853dac|51:4': 1},
+    ('chain/shared_publisher.py', 'timeline_retry_after_ms addend=3600000'): {'timeline_retry_after_ms|9984132d805d|38:4': 1},
+    ('chain/shared_steps.py', '_retryable_state_fields addend=1'): {'_retryable_state_fields|698ec652c201|4432:4': 1},
+    ('chain/shared_steps.py', 'build_error_retry_at addend=0'): {'shared_build|30e5b96211e2|3735:8': 1},
+    ('chain/shared_steps.py', 'build_error_retry_at addend=0.999'): {'shared_build|30e5b96211e2|3735:8': 1},
+    ('chain/shared_steps.py', 'build_error_retry_at addend=1'): {'shared_build|30e5b96211e2|3735:8': 1},
+    ('chain/shared_steps.py', 'checkpoint_interval addend=900'): {'_start_supervisor|cdbe7e761fa4|648:4': 1},
+    ('chain/shared_steps.py', 'deadline addend=1'): {'_resting_state_fields|40ca9c68cab6|4479:4': 1},
+    ('chain/shared_steps.py', 'deadline addend=2'): {'_resting_state_fields|40ca9c68cab6|4479:4': 1},
+    ('chain/shared_steps.py', 'deadline addend=3600'): {'_resting_state_fields|40ca9c68cab6|4479:4': 1},
+    ('chain/shared_steps.py', 'delay_seconds=10'): {'shared_scout|0d3afde848a9|4127:8': 1},
+    ('chain/shared_steps.py', 'heartbeat_interval addend=900'): {'_start_supervisor|4b3c4d43819b|644:4': 1},
+    ('chain/shared_steps.py', 'interval addend=6 * 3600'): {'shared_scout|6885db6aed12|4111:16': 1},
+    ('chain/shared_steps.py', "limit addend='inf'"): {'_open_pr_places_full|569b39764e72|2273:4': 1},
+    ('chain/shared_steps.py', "limit_focus addend='inf'"): {'_verify|c4bf817f8ad1|1017:16': 1},
+    ('chain/shared_steps.py', 'limit_model addend=1'): {'_machine_park_wakes|7322c029aca1|2470:12': 1},
+    ('chain/shared_steps.py', "limit_open addend='inf'"): {'_verify|34bfe389e6b1|1018:16': 1},
+    ('chain/shared_steps.py', 'max_age=0'): {'_has_repro|8b3c365fc874|2120:4': 1, '_native_dependency_counts|d98e14295f8d|1427:4': 1, '_open_issues|df638c22d985|1419:4': 1, '_open_prs|89b9c6ec104b|1413:4': 1, '_reconcile_dependency_readiness|ec648811e9ce|3406:8': 1},
+    ('chain/shared_steps.py', 'max_hours addend=8'): {'_resting_state_fields|6e5d132c5d50|4476:4': 2},
+    ('chain/shared_steps.py', 'max_issues addend=0'): {'shared_scout|54cadec02b08|4083:4': 1},
+    ('chain/shared_steps.py', 'max_pages=1000'): {'_native_dependency_counts|d98e14295f8d|1427:4': 1, '_open_issues|df638c22d985|1419:4': 1, '_open_prs|89b9c6ec104b|1413:4': 1},
+    ('chain/shared_steps.py', 'range=4'): {'_choose|88f4dec34629|2318:4': 1, '_eligible_issues|e56021dcb86e|1970:4': 1, '_handoff_retry_candidates|e56021dcb86e|2032:4': 1, 'preview_prs|88f4dec34629|2238:4': 1},
+    ('chain/shared_steps.py', 'retries=1'): {'_retryable_state_fields|698ec652c201|4432:4': 1},
+    ('chain/shared_steps.py', 'retry_cap_hit addend=0'): {'finish|9128f076404a|4533:8': 1},
+    ('chain/shared_steps.py', 'stage addend=1000'): {'finish|0b1381d135e4|4658:12': 1},
+    ('chain/shared_steps.py', 'timeout=0'): {'_final_parked_checkpoint|f90e7e25b134|811:16': 1},
+    ('chain/shared_steps.py', 'tries addend=0'): {'_wake_satisfied|29fe5708a7b2|2791:12': 1},
+    ('chain/shared_steps.py', 'workflow_cap addend=5'): {'shared_scout|a9a87030c9fe|4081:4': 1},
+    ('chain/shared_worker.py', '_WORKER_DOCKER_CLEANUP_TIMEOUT=8'): {'<module>|46ea77f58c6e|61:0': 1},
+    ('chain/shared_worker.py', '__init__(max_file_bytes)=8 * 1024 * 1024'): {'IsolatedCommand.__init__|e98cf47ecc71|1009:4': 1},
+    ('chain/shared_worker.py', '__init__(max_total_bytes)=64 * 1024 * 1024'): {'IsolatedCommand.__init__|e98cf47ecc71|1009:4': 1},
+    ('chain/shared_worker.py', '_private_git_copy(max_file_bytes)=8 * 1024 * 1024'): {'_private_git_copy|038a4a1a810e|649:0': 1},
+    ('chain/shared_worker.py', '_private_git_copy(max_total_bytes)=64 * 1024 * 1024'): {'_private_git_copy|038a4a1a810e|649:0': 1},
+    ('chain/shared_worker.py', "deadline addend='inf'"): {'_container_supervisor|84a08659f781|1892:4': 1},
+    ('chain/shared_worker.py', 'deadline addend=0.1'): {'_container_supervisor|84a08659f781|1892:4': 2},
+    ('chain/shared_worker.py', 'isolated_command(max_file_bytes)=8 * 1024 * 1024'): {'isolated_command|ea87e8b9b1fc|1455:0': 1},
+    ('chain/shared_worker.py', 'isolated_command(max_total_bytes)=64 * 1024 * 1024'): {'isolated_command|ea87e8b9b1fc|1455:0': 1},
+    ('chain/shared_worker.py', 'max=0.1'): {'_container_supervisor|84a08659f781|1892:4': 1},
+    ('chain/shared_worker.py', 'range=128'): {'_worker_container_mounts|4649e42ab3c6|463:4': 1},
+    ('chain/shared_worker.py', 'timeout=0.1'): {'_container_supervisor|649e63e34eac|1909:20': 1},
+    ('chain/shared_worker.py', 'timeout=3'): {'ContainerWorkerProcess.stop|d204f9b492c3|1776:12': 1, '_stop_container_child|94596220db30|1839:12': 1, '_stop_container_child|94596220db30|1843:16': 1},
+    ('chain/spend_simulate.py', 'MIN_SAMPLES=3'): {'<module>|a9481991a0e9|6:0': 1},
+    ('chain/spend_simulate.py', 'compare=20'): {'estimate|ec3fa80370c0|66:4': 1},
+    ('chain/spend_simulate.py', 'secs addend=0'): {'estimate|fa49a932ab53|92:8': 1},
+    ('chain/spend_simulate.py', 'secs addend=1'): {'estimate|fa49a932ab53|92:8': 1},
+    ('chain/ui_shoot.py', 'compare=5'): {'<module>|87a57073c416|101:20': 1},
 }
 
 
@@ -1666,13 +1635,13 @@ class EveryNumberIsASetting(unittest.TestCase):
     def test_context_hash_is_stable_for_expression_contexts(self):
         self.assertEqual(
             scan("def wait_for_result(timeout=1):\n    return timeout\n", include_context=True),
-            [(1, "wait_for_result(timeout)=1", "wait_for_result|07eb75a63da9")],
+            [(1, "wait_for_result(timeout)=1", "wait_for_result|07eb75a63da9|1:0")],
         )
 
     def test_context_hash_is_stable_for_empty_tuple_expressions(self):
         source = "def wait_for_result():\n    return wait_for_result((), timeout=1)\n"
         self.assertEqual(scan(source, include_context=True),
-                         [(2, "timeout=1", "wait_for_result|7d4b1579db46")])
+                         [(2, "timeout=1", "wait_for_result|7d4b1579db46|2:4")])
 
     def test_source_holds_no_hidden_number(self):
         found, used = [], Counter()
