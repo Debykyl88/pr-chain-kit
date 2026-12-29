@@ -61,7 +61,7 @@ next case, and the PR burns its rounds); "fixing" a finding that was never real;
 7. Conflicts with {{BASE_BRANCH}} (see "Merge state"): resolve them first, keep both sides' intent, `git commit --no-edit`, rerun the tests
    of every conflicted file.
 
-Do not edit: {{CHANGELOG_FORBIDDEN}}. The pull request's own note under `{{FRAG_DIR}}/` is outside that restriction: you may and must correct it when a finding names it.
+Do not edit: {{CHANGELOG_FORBIDDEN}}. {{CHANGELOG_NOTE_RULE}}
 Existing commit order cannot be changed or block you.
 
 ## Finish

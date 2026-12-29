@@ -9,7 +9,7 @@
   before it is parked. BLOCKED: the PR is parked for a person. DISPUTE: the next reviewer weighs your evidence. So a FAIL or a
   BLOCKED that is not backed by a command you ran wastes a round, and a PASS that missed a defect ships it. Be right, not safe.
 - Nobody reruns your tests. The push gate checks a clean tree, added-line lint, and no PR net-diff edit (`git diff base...head`)
-  to forbidden files ({{CHANGELOG_FORBIDDEN}}). Correct the PR's own `{{FRAG_DIR}}/` note if a finding names it. Builders also
+  to forbidden files ({{CHANGELOG_FORBIDDEN}}). {{CHANGELOG_NOTE_RULE}} Builders also
   need a fragment and test file. GitHub CI results go to the next agent; a red test is rerun once per head when {{BASE_BRANCH}}
   fails it too or a fixer shows it is flaky.
   Run the local equivalents in the project section before you finish, and paste the result line of each into your report.

@@ -3329,10 +3329,16 @@ def render(tpl, **kv):
     if "CALLS" in kv:  # one sentence for the call budget; flow.json agent_calls -1 = no limit, never "inf tool calls"
         kv["CALLS_RULE"] = ("No tool-call limit: take the calls the job needs, then write your file." if kv["CALLS"] == math.inf
                             else f"You have {kv['CALLS']} tool calls. At {kv.get('CALLS_SOFT', kv['CALLS'])} stop exploring and write your file.")
+    changelog_note_rule = (
+        f"The pull request's own note under `{CFG.fragment_dir}/` is outside that restriction: "
+        "you may and must correct it when a finding names it."
+        if CFG.fragment_dir else "No pull-request note folder is configured, so no note exception applies."
+    )
     values = kv | {"ENV": "".join(f" {a}={b}" for a, b in CFG.agent_env.items()),   # extra env from pr-chain.toml [agent]
                    "RULES_DOC": CFG.rules_doc,                                      # the repo's own contributor rules
                    "BASE_BRANCH": CFG.branch,
                    "CHANGELOG_FORBIDDEN": ", ".join(f"`{path}`" for path in CFG.changelog_forbidden) or "none configured",
+                   "CHANGELOG_NOTE_RULE": changelog_note_rule,
                    "RUFF_GATE": str(ROOT / "chain/ruff_gate.py"),
                    "FE": CFG.ui_frontend_dir, "FRAG_DIR": CFG.fragment_dir,
                    "PW_CACHE": f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else ""}
