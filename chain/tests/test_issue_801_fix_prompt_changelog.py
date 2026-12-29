@@ -14,8 +14,7 @@ loader.exec_module(pc)
 pc.CFG.changelog_forbidden = ("CHANGELOG.md", "release/ARCHIVE.md")
 pc.CFG.fragment_dir = "release-notes"
 
-brief = pc.render(
-    "fix.md",
+brief_values = dict(
     PR=801,
     ROUND=1,
     HEAD="abc123",
@@ -33,6 +32,10 @@ brief = pc.render(
     CALLS=80,
     CALLS_SOFT=70,
 )
+brief = pc.render("fix.md", **brief_values)
+pc.CFG.fragment_dir = ""
+empty_fragment_brief = pc.render("fix.md", **brief_values)
+pc.CFG.fragment_dir = "release-notes"
 
 checks = {
     "rendered brief lists each configured forbidden changelog file": (
@@ -41,6 +44,11 @@ checks = {
     "rendered brief permits and requires correcting the PR's named note": (
         "The pull request's own note under `release-notes/` is outside that restriction: "
         "you may and must correct it when a finding names it." in brief
+    ),
+    "empty fragment folder does not render a root-note exception": (
+        "No pull-request note folder is configured, so no note exception applies." in empty_fragment_brief
+        and "own `/` note" not in empty_fragment_brief
+        and "under `/`" not in empty_fragment_brief
     ),
 }
 for name, passed in checks.items():
