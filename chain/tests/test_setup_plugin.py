@@ -45,7 +45,12 @@ def main():
         "pr-chain run NUMBER --dry-run",
     ):
         assert step in skill, f"the setup workflow lost {step!r}"
-    assert "/plugin install pr-chain --marketplace maarco/pr-chain-kit" in (ROOT / "README.md").read_text()
+    readme = (ROOT / "README.md").read_text()
+    assert "/plugin install pr-chain --marketplace maarco/pr-chain-kit" in readme
+    assert (
+        "Read https://raw.githubusercontent.com/maarco/pr-chain-kit/main/plugin/skills/setup/SKILL.md "
+        "and follow it to set up pr-chain on this repository."
+    ) in readme
     print("setup plugin: manifests load, commands and options exist, safety rules present: ok")
 
 
