@@ -118,6 +118,20 @@ class CommentAfterApproval(unittest.TestCase):
         pc._batch_step_body(types.SimpleNamespace())
         self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
+    def test_batch_ready_feedback_is_routed_when_approval_label_was_removed(self):
+        self.info["labels"] = []
+        planned, ended, resumed = [], [], []
+        self.patch("pr_info", lambda _n, **_kw: self.info)
+        self.patch("exclusion", lambda *_a: None)
+        self.patch("die", lambda n, status, why: ended.append((n, status)) or status)
+        self.patch("batch_plan", lambda b, live, ready, *_a: planned.extend(set(ready) - _a[0]))
+        self.patch("run_chain", lambda n, *_a, **_kw: resumed.append(n) or "AWAIT-HUMAN")
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
+
     def test_review_decision_does_not_hide_post_approval_feedback(self):
         self.info["reviewDecision"] = "CHANGES_REQUESTED"
         self.assertEqual(pc.human_signal(PR, STATE)[0], "feedback")
