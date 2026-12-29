@@ -14,24 +14,24 @@ loader.exec_module(pc)
 pc.CFG.changelog_forbidden = ("CHANGELOG.md", "release/ARCHIVE.md")
 pc.CFG.fragment_dir = "release-notes"
 
-brief_values = dict(
-    PR=801,
-    ROUND=1,
-    HEAD="abc123",
-    VERDICT="- P2 release-notes/801.fixed.md has a wrong sentence",
-    VERDICT_DIR="none",
-    MERGE_STATE="clean",
-    WT="/worktree",
-    DIR="/notes",
-    BRANCH="topic",
-    SCRATCH_HOME="/scratch",
-    SRC="/src",
-    PY="python3",
-    RUFF_GATE="/ruff-gate.py",
-    CI_EVIDENCE="",
-    CALLS=80,
-    CALLS_SOFT=70,
-)
+brief_values = {
+    "PR": 801,
+    "ROUND": 1,
+    "HEAD": "abc123",
+    "VERDICT": "- P2 release-notes/801.fixed.md has a wrong sentence",
+    "VERDICT_DIR": "none",
+    "MERGE_STATE": "clean",
+    "WT": "/worktree",
+    "DIR": "/notes",
+    "BRANCH": "topic",
+    "SCRATCH_HOME": "/scratch",
+    "SRC": "/src",
+    "PY": "python3",
+    "RUFF_GATE": "/ruff-gate.py",
+    "CI_EVIDENCE": "",
+    "CALLS": 80,
+    "CALLS_SOFT": 70,
+}
 brief = pc.render("fix.md", **brief_values)
 pc.CFG.fragment_dir = ""
 empty_fragment_brief = pc.render("fix.md", **brief_values)
