@@ -1456,6 +1456,20 @@ def _stacked_state(ctx, pr, *, fresh=False):
     if owners:
         owner = max(owners, key=lambda row: row.get("number", 0))
         if owner.get("state") == "MERGED" and owner.get("baseRefName") == branch:
+            head_oid = owner.get("headRefOid")
+            read_branch = getattr(ctx.pc, "gh_json", None)
+            repo = getattr(ctx.pc, "REPO", None)
+            if not isinstance(head_oid, str) or not callable(read_branch) or not repo:
+                return f"stacked on {base}: its merged owner could not be confirmed; a person sets the base", None
+            from urllib.parse import quote
+
+            try:
+                branch_row = read_branch("api", f"repos/{repo}/branches/{quote(base, safe='')}")
+            except (RuntimeError, OSError, ValueError) as exc:
+                return f"stacked on {base}: its branch could not be read after #{owner.get('number')} merged ({str(exc)[:80]})", None
+            current_head = (branch_row.get("commit") or {}).get("sha") if isinstance(branch_row, dict) else None
+            if current_head != head_oid:
+                return f"stacked on {base}: its head changed after #{owner.get('number')} merged; a person sets the base", None
             return None, owner.get("number")
         return f"stacked on {base}: #{owner.get('number')} did not merge into {branch}; a person sets the base", None
     return f"stacked on {base}: no pull request owns that branch; a person sets the base", None
