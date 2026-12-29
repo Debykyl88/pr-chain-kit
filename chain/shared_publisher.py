@@ -360,30 +360,36 @@ def _legacy_command_rerun(details, repository, started_at_utc_ms):
     digest = details.get("argv_sha256")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         return None
-    payload = json.loads(github.run(
-        ["api", f"repos/{repository}/actions/runs?per_page=100"], check=True
-    ).stdout)
-    if isinstance(payload, dict) and isinstance(payload.get("workflow_runs"), list):
-        rows = payload["workflow_runs"]
-    elif isinstance(payload, dict) and type(payload.get("id")) is int:
-        rows = [payload]
-    elif isinstance(payload, list):
-        rows = payload
-    else:
-        return None
     matches = []
-    for row in rows:
-        if not isinstance(row, dict) or type(row.get("id")) is not int:
-            continue
-        row_data = row.get("repository")
-        row_repository = row_data.get("full_name") if isinstance(row_data, dict) else repository
-        row_repository = row_repository or repository
-        if not isinstance(row_repository, str) or row_repository.casefold() != repository.casefold():
-            continue
-        argv = ["gh", "run", "rerun", str(row["id"]), "-R", row_repository, "--failed"]
-        candidate = hashlib.sha256(json.dumps(argv, ensure_ascii=False).encode("utf-8")).hexdigest()
-        if candidate == digest:
-            matches.append((row_repository, row))
+    page = 1
+    while True:
+        query = f"repos/{repository}/actions/runs?per_page=100"
+        if page > 1:
+            query += f"&page={page}"
+        payload = json.loads(github.run(["api", query], check=True).stdout)
+        if isinstance(payload, dict) and isinstance(payload.get("workflow_runs"), list):
+            rows = payload["workflow_runs"]
+        elif isinstance(payload, dict) and type(payload.get("id")) is int:
+            rows = [payload]
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            return None
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("id")) is not int:
+                continue
+            row_data = row.get("repository")
+            row_repository = row_data.get("full_name") if isinstance(row_data, dict) else repository
+            row_repository = row_repository or repository
+            if not isinstance(row_repository, str) or row_repository.casefold() != repository.casefold():
+                continue
+            argv = ["gh", "run", "rerun", str(row["id"]), "-R", row_repository, "--failed"]
+            candidate = hashlib.sha256(json.dumps(argv, ensure_ascii=False).encode("utf-8")).hexdigest()
+            if candidate == digest:
+                matches.append((row_repository, row))
+        if matches or len(rows) < 100:
+            break
+        page += 1
     if len(matches) != 1:
         return Unknown
     row_repository, row = matches[0]
@@ -396,27 +402,28 @@ def _legacy_command_rerun(details, repository, started_at_utc_ms):
         baseline_attempt = 1
         missing_timestamp = False
         timestamp_count = 0
-        for attempt_number in range(1, current_attempt + 1):
-            attempt = json.loads(github.run(
-                ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
-            ).stdout)
-            if not isinstance(attempt, dict):
-                return Unknown
-            started_at = attempt.get("run_started_at") or attempt.get("created_at")
-            if not isinstance(started_at, str):
-                missing_timestamp = True
-                continue
-            timestamp_count += 1
-            try:
-                attempt_started_at_utc_ms = int(
-                    datetime.fromisoformat(started_at).timestamp() * 1000
-                )
-            except (OverflowError, ValueError):
-                return Unknown
-            if attempt_started_at_utc_ms <= started_at_utc_ms:
-                baseline_attempt = attempt_number
-            else:
-                break
+        if current_attempt > 1:
+            for attempt_number in range(1, current_attempt + 1):
+                attempt = json.loads(github.run(
+                    ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
+                ).stdout)
+                if not isinstance(attempt, dict):
+                    return Unknown
+                started_at = attempt.get("run_started_at") or attempt.get("created_at")
+                if not isinstance(started_at, str):
+                    missing_timestamp = True
+                    continue
+                timestamp_count += 1
+                try:
+                    attempt_started_at_utc_ms = int(
+                        datetime.fromisoformat(started_at).timestamp() * 1000
+                    )
+                except (OverflowError, ValueError):
+                    return Unknown
+                if attempt_started_at_utc_ms <= started_at_utc_ms:
+                    baseline_attempt = attempt_number
+                else:
+                    break
         if missing_timestamp and timestamp_count:
             return Unknown
     return _observe_run_rerun({
