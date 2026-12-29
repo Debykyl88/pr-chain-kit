@@ -409,7 +409,7 @@ def _legacy_command_rerun(details, repository, started_at_utc_ms):
             timestamp_count += 1
             try:
                 attempt_started_at_utc_ms = int(
-                    datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp() * 1000
+                    datetime.fromisoformat(started_at).timestamp() * 1000
                 )
             except (OverflowError, ValueError):
                 return Unknown
