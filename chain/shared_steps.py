@@ -1297,11 +1297,27 @@ def _can_restore_claim(ctx, snapshot):
             if callable(writer):
                 writer(snapshot.record.resource.number, why=ctx.why)
         return False
-    except shared_checkpoint.CheckpointError as exc:
+    except (shared_checkpoint.CheckpointError, RefStoreError) as exc:
         ctx.why = f"cannot resume {snapshot.record.resource.kind.value} #{snapshot.record.resource.number}: {exc}"
         ctx.pc.log(ctx.why)
         return False
-    if remote is None or remote.claim_snapshot.oid != snapshot.oid:
+    if remote is None:
+        if (
+            snapshot.record.resource.kind.value == "pr"
+            and all(
+                _record_value(snapshot, field)
+                for field in ("checkpoint_ref", "checkpoint_oid", "checkpoint_operation_id")
+            )
+        ):
+            try:
+                info = ctx.pc.pr_info(snapshot.record.resource.number, fresh=True)
+            except Exception as exc:  # noqa: BLE001 -- an unreadable PR cannot confirm a fresh run
+                return _passed_over(
+                    ctx, snapshot.record.resource.number, "pull request state", exc
+                )
+            return isinstance(info, dict) and info.get("state") == "OPEN"
+        return False
+    if remote.claim_snapshot.oid != snapshot.oid:
         return False
     _clear_checkpoint_mismatch_reason(ctx, snapshot.record.resource)
     if isinstance(getattr(ctx, "why", None), str) and "checkpoint configuration version does not match" in ctx.why:
@@ -1785,7 +1801,10 @@ def _pr_is_candidate(ctx, pr):
 
 def remote_resume_candidates(ctx):
     """Find parked PRs whose latest workflow state exists only in remote checkpoints."""
-    from shared_checkpoint import CheckpointConfigurationMismatch
+    from shared_checkpoint import (
+        CheckpointConfigurationMismatch,
+        cleanup_stale_checkpoints,
+    )
 
     statuses = set(getattr(ctx.pc, "RESUME_OWNED", ()))
     if not statuses:
@@ -1800,6 +1819,29 @@ def remote_resume_candidates(ctx):
     if getattr(getattr(ctx.pc, "CFG", None), "land_mode", None) == "batch":
         statuses.discard("BATCH-READY")
     authority = _authority(ctx)
+    if not getattr(ctx.pc, "DRY", False) and callable(
+        getattr(getattr(authority, "store", None), "list_checkpoint_refs", None)
+    ):
+        def resource_state(resource):
+            client = ctx.pc.gh_client()
+            if resource.kind.value == "pr":
+                return client.pr(resource.number, max_age=0).get("state")
+            if resource.kind.value == "issue":
+                return client.issue(resource.number, max_age=0).get("state")
+            return None
+
+        try:
+            cleanup_stale_checkpoints(
+                authority,
+                resource_state,
+                repository=ctx.pc.REPO,
+                log=ctx.pc.log,
+            )
+        except Exception as exc:  # noqa: BLE001 -- cleanup must not block checkpoint recovery
+            ctx.pc.log(
+                "shared checkpoint cleanup: removed=0 stayed=unknown "
+                f"(pass failed: {str(exc)[:120]})"
+            )
     results = []
     for pr in _open_prs(ctx):
         number = pr.get("number")
@@ -2665,6 +2707,28 @@ def _wake_satisfied(ctx, selected, snapshot):
             _passed_over(ctx, snapshot.record.resource.number, "saved work", exc)
         # An unknown remote checkpoint cannot be replaced by an older local copy.
         return True, False
+    if (
+        remote is None
+        and snapshot.record.resource.kind.value == "pr"
+        and isinstance(selected, dict)
+        and isinstance(selected.get("pr"), dict)
+        and selected["pr"].get("state") == "OPEN"
+        and all(
+            _record_value(snapshot, field)
+            for field in ("checkpoint_ref", "checkpoint_oid", "checkpoint_operation_id")
+        )
+    ):
+        read_checkpoint_oid = getattr(
+            _authority(ctx).store, "read_checkpoint_ref_oid", None
+        )
+        if callable(read_checkpoint_oid):
+            try:
+                if read_checkpoint_oid(snapshot.record.checkpoint_ref) is None:
+                    return True, True
+            except Exception as exc:  # noqa: BLE001 -- an unreadable ref cannot wake a fresh run
+                return True, _passed_over(
+                    ctx, snapshot.record.resource.number, "checkpoint branch", exc
+                )
     if state is None:
         state = _local_save(ctx, selected["number"])
         if state is None:

@@ -149,7 +149,9 @@ budgets, or approve merges, and a cross-repository audit log, are future work.
    to that head without asking again and says so on the PR. Checks still running: the PR ends
    `WAITING-CI`, its slot is freed, and `resume` lands it once CI is green.
    When a required Actions check is red, the fixer receives failure lines and error annotations from failed jobs
-   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line.
+   in its workflow run, including jobs behind an aggregate check. Job names identify the source of each line. If
+   another job in that run is still open and `gh run view` cannot return the finished job's log, the chain reads
+   that job's Actions log directly; if neither path works, the findings name the log-read error.
    If every failed required job carries GitHub's self-hosted runner lost communication annotation, the chain reruns
    the failed jobs once for that head and waits. A second lost-runner failure parks the PR with that reason; a readable
    test failure after the retry keeps the existing fixer route.
@@ -404,6 +406,8 @@ environment. The controller's GitHub credentials and Codex home remain outside
 the worker. See [Codex access tokens](https://developers.openai.com/docs/enterprise/access-tokens).
 
 In `workflow.json`, `parallel_services.checkpoint` controls how often the worker saves recoverable changes. Use `allow_untracked` for specific project-relative files or directories to include before Git tracks them. This is an explicit opt-in and can include ignored files. Use `exclusions` for additional path patterns. The default limits are 8 MiB per file and 64 MiB per checkpoint. The publisher checks unpublished commits as well as the working tree, including files committed and then removed. Its content scanner rejects known credential formats but ignores obvious repeated-character placeholders; use a varied token-shaped value when testing that rejection.
+
+Each shared resume pass removes checkpoint branches for closed issues and PRs, and replaced branches for open resources, after the claim has been inactive for more than 24 hours with no pending write. It leaves the current checkpoint of an open resource and every claim branch intact. A pass lists the checkpoint namespace once, removes at most 50 branches in one push, and uses the listed object IDs as deletion leases. If a closed PR is reopened after its checkpoint was removed, the next claim starts without that checkpoint.
 
 When a fixer advances the PR head before a run parks, final parking snapshots the new head and drops leftover uncommitted files from the finished stage. If the prior checkpoint is based on a commit outside the current branch, its commits that are not reachable from the new head are logged before the checkpoint is replaced. Final parking proceeds only when workflow state is pinned to the current PR head.
 
