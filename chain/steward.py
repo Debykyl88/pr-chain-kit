@@ -190,12 +190,15 @@ def _live_shared_claims(cfg, *, temporary=False):
     authority = SharedAuthority.from_config(manifest, cfg.checkout)
     if temporary:
         remote = authority.store.remote
-        remote_url = subprocess.run(
+        remote_result = subprocess.run(
             ["git", "-C", str(cfg.checkout), "remote", "get-url", remote],
             capture_output=True,
             text=True,
-            check=True,
-        ).stdout.strip()
+            check=False,
+        )
+        remote_url = remote_result.stdout.strip() if remote_result.returncode == 0 else ""
+        remote_url = remote_url or remote
+        temporary_remote = "pr-chain-steward"
         with tempfile.TemporaryDirectory(prefix="pr-chain-steward-claims-") as scratch:
             scratch_repo = Path(scratch) / "claims.git"
             subprocess.run(
@@ -205,12 +208,12 @@ def _live_shared_claims(cfg, *, temporary=False):
                 check=True,
             )
             subprocess.run(
-                ["git", "-C", str(scratch_repo), "remote", "add", remote, remote_url],
+                ["git", "-C", str(scratch_repo), "remote", "add", temporary_remote, remote_url],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            temporary_authority = SharedAuthority.from_config(manifest, scratch_repo, remote=remote)
+            temporary_authority = SharedAuthority.from_config(manifest, scratch_repo, remote=temporary_remote)
             records = temporary_authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
     else:
         records = authority.store.read_records(f"{CLAIM_REF_PREFIX}/*")
