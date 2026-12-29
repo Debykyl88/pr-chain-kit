@@ -36,7 +36,7 @@ class Reconsideration(unittest.TestCase):
                 "base": "a" * 40, "updated": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(1000)),
                 "issue_fingerprint": "old",
             }))
-            issue = {"number": 701, "title": "Example", "body": "Report", "state": "OPEN"}
+            issue = {"number": 701, "title": "Example", "body": "## Steps to reproduce\n1. Press Save at 390px.\n", "state": "OPEN"}
             commands = []
             owner = SimpleNamespace(kind="issue", number=701, supervisor=None,
                                     snapshot=SimpleNamespace(record=SimpleNamespace(

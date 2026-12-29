@@ -25,11 +25,13 @@ TRIED = ("## Checks run\nAttempt: Opened the page at 390px and pressed Save: the
 
 
 class CouldNotRun(unittest.TestCase):
-    def build(self, report):
+    def build(self, report, issue_body=None):
         """Build issue 791 with a builder that writes this report; return (saved state, `gh issue close` calls)."""
+        if issue_body is None:
+            issue_body = "## Steps to reproduce\n1. Open the page at 390px and press Save.\n"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            issue = {"number": 791, "title": "Example", "body": "Report", "state": "OPEN"}
+            issue = {"number": 791, "title": "Example", "body": issue_body, "state": "OPEN"}
             calls = []
 
             def sh(*args, **_kwargs):
@@ -113,6 +115,11 @@ class CouldNotRun(unittest.TestCase):
             with self.subTest(attempt=attempt):
                 report = f"## Checks run\nAttempt: {attempt}\n\nBLOCKED cannot reproduce"
                 self.assertEqual(self.build(report)[1], [])
+
+    def test_a_real_action_from_an_unrelated_page_does_not_close_the_issue(self):
+        report = "## Checks run\nAttempt: Clicked the account menu; no errors appeared.\n\nBLOCKED cannot reproduce"
+        issue_body = "## Steps to reproduce\n1. Start the service and request /api/cart.\n"
+        self.assertEqual(self.build(report, issue_body)[1], [])
 
     def test_commit_metadata_without_an_attempt_does_not_close(self):
         report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
