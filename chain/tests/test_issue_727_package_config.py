@@ -8,6 +8,31 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PackageTuning(unittest.TestCase):
+    def test_every_tuning_setting_is_documented_with_its_defaults(self):
+        code = """
+import re
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "chain"))
+sys.path.insert(0, str(root))
+import chain.config as config
+settings = getattr(config, "TUNING", None)
+assert isinstance(settings, dict), "config.TUNING is missing"
+toml = (root / "pr-chain.toml").read_text(encoding="utf-8")
+section = toml.split("[tuning]", 1)[1].split("\\n[", 1)[0]
+documented_names = {match.group(1) for match in re.finditer(r"^# ([a-z][a-z0-9_]*) = ", section, re.M)}
+assert documented_names == set(settings), f"TOML setting mismatch: {set(settings) ^ documented_names}"
+docs = (root / "docs" / "OPERATOR.md").read_text(encoding="utf-8").split("## Tuning settings", 1)[1]
+for name, (default, low, high, unit, help_text) in settings.items():
+    comment = f"# {name} = {default}  # {help_text}"
+    row = f"| `{name}` | {default} | {low} to {high} | {unit} | {help_text} |"
+    assert comment in section, f"TOML comment missing or stale: {name}"
+    assert row in docs, f"operator documentation row missing or stale: {name}"
+"""
+        result = subprocess.run([sys.executable, "-c", code, str(ROOT)], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_configured_timeout_reaches_container_command(self):
         code = """
 import sys
