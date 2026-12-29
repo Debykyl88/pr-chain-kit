@@ -7,6 +7,7 @@ import re
 import subprocess
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import github
@@ -352,6 +353,79 @@ def _observe_run_rerun(details, *, env=None):
     return Unknown
 
 
+def _legacy_command_rerun(details, repository, started_at_utc_ms):
+    """Find an older generic command effect that was exactly a workflow rerun."""
+    if not isinstance(details, dict):
+        return Unknown
+    digest = details.get("argv_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    payload = json.loads(github.run(
+        ["api", f"repos/{repository}/actions/runs?per_page=100"], check=True
+    ).stdout)
+    if isinstance(payload, dict) and isinstance(payload.get("workflow_runs"), list):
+        rows = payload["workflow_runs"]
+    elif isinstance(payload, dict) and type(payload.get("id")) is int:
+        rows = [payload]
+    elif isinstance(payload, list):
+        rows = payload
+    else:
+        return None
+    matches = []
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("id")) is not int:
+            continue
+        row_data = row.get("repository")
+        row_repository = row_data.get("full_name") if isinstance(row_data, dict) else repository
+        row_repository = row_repository or repository
+        if not isinstance(row_repository, str) or row_repository.casefold() != repository.casefold():
+            continue
+        argv = ["gh", "run", "rerun", str(row["id"]), "-R", row_repository, "--failed"]
+        candidate = hashlib.sha256(json.dumps(argv, ensure_ascii=False).encode("utf-8")).hexdigest()
+        if candidate == digest:
+            matches.append((row_repository, row))
+    if len(matches) != 1:
+        return Unknown
+    row_repository, row = matches[0]
+    current_attempt = row.get("run_attempt")
+    if type(current_attempt) is not int or current_attempt < 1:
+        return Unknown
+    if type(started_at_utc_ms) is not int or started_at_utc_ms < 1:
+        baseline_attempt = 1
+    else:
+        baseline_attempt = 1
+        missing_timestamp = False
+        timestamp_count = 0
+        for attempt_number in range(1, current_attempt + 1):
+            attempt = json.loads(github.run(
+                ["api", f"repos/{row_repository}/actions/runs/{row['id']}/attempts/{attempt_number}"], check=True
+            ).stdout)
+            if not isinstance(attempt, dict):
+                return Unknown
+            started_at = attempt.get("run_started_at") or attempt.get("created_at")
+            if not isinstance(started_at, str):
+                missing_timestamp = True
+                continue
+            timestamp_count += 1
+            try:
+                attempt_started_at_utc_ms = int(
+                    datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp() * 1000
+                )
+            except (OverflowError, ValueError):
+                return Unknown
+            if attempt_started_at_utc_ms <= started_at_utc_ms:
+                baseline_attempt = attempt_number
+            else:
+                break
+        if missing_timestamp and timestamp_count:
+            return Unknown
+    return _observe_run_rerun({
+        "repository": row_repository,
+        "run_id": row["id"],
+        "run_attempt": baseline_attempt,
+    })
+
+
 def publish_run_rerun(publisher, argv, send, *, repo, operation_id, env=None):
     run_id = _run_rerun_number(argv, repo)
     if run_id is None:
@@ -419,31 +493,39 @@ def reconcile_pending_command(authority, snapshot, *, lookup=_find_created_pr, r
     pending = snapshot.record.pending_effect
     if not pending:
         return True
-    if pending.get("kind") not in (
-            "github-pr-create", "github-land", "github-timeline", "github-state", "github-run-rerun"
-    ) or snapshot.record.resource.repository != pending["details"]["repository"]:
+    kind = pending.get("kind")
+    if kind not in (
+            "github-pr-create", "github-land", "github-timeline", "github-state", "github-run-rerun",
+            "github-command",
+    ):
+        return False
+    if kind != "github-command" and snapshot.record.resource.repository != pending["details"]["repository"]:
         return False
     try:
-        if pending["kind"] == "github-run-rerun":
+        if kind == "github-command":
+            outcome = _legacy_command_rerun(
+                pending["details"], snapshot.record.resource.repository, pending.get("started_at_utc_ms")
+            )
+        elif kind == "github-run-rerun":
             outcome = _observe_run_rerun(pending["details"])
-        elif pending["kind"] == "github-state":
+        elif kind == "github-state":
             outcome = _observe_state(pending["details"])
-        elif pending["kind"] == "github-land":
+        elif kind == "github-land":
             from shared_landing import observe
             outcome = observe({"base": authority.default_branch, **pending["details"]})
-        elif pending["kind"] == "github-timeline":
+        elif kind == "github-timeline":
             from shared_timeline import observe
             outcome = observe(pending["details"])
         else:
             outcome = lookup(pending["details"])
     except (Exception, github.Limited):
-        if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
+        if kind == "github-state" and pending["details"].get("action") == "run-cancel":
             outcome = Unknown
         else:
             raise
     group = pending.get("batch")
     lost = outcome is Absent and resend and bool(group)
-    if pending["kind"] == "github-run-rerun" and outcome is Absent:
+    if kind in {"github-command", "github-run-rerun"} and outcome is Absent:
         return authority.drop_effect(snapshot, pending["operation_id"])
     if not isinstance(outcome, Confirmed) and not lost:
         if pending["kind"] == "github-state" and pending["details"].get("action") == "run-cancel":
