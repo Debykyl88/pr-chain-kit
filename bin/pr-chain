@@ -6862,7 +6862,7 @@ def _batch_unfinished_runs(b):
         ours = {b["branch"], f"refs/pull/{b['pr']}/head"}  # the second name: GitHub's own code scan
         return [r["id"] for r in found
                 if r["head_sha"] == b["commit"] and r["head_branch"] in ours and r["status"] != "completed"]
-    except Exception as exc:  # noqa: BLE001 -- the clean-up never stops a close
+    except (Exception, github.Limited) as exc:  # noqa: BLE001 -- the clean-up never stops a close
         log(f"batch #{b['pr']}: its workflow runs are unreadable, none is cancelled: {str(exc)[:160]}")
         return []
 
