@@ -220,6 +220,57 @@ class ClosedGroupRuns(unittest.TestCase):
             self.assertTrue(self.close())
         self.assertEqual((self.state, self.cancelled), ("OPEN", []))
 
+    def test_workflow_runs_after_the_first_api_page_are_cancelled(self):
+        self.runs = [self.a_run(number, "queued") for number in range(1, 102)]
+        run_pages = []
+        cancelled = []
+        real_sh = pc.sh
+
+        def read_page(path):
+            page = 2 if "page=2" in path else 1
+            if path.startswith("?"):
+                run_pages.append(page)
+                return {"total_count": 101, "workflow_runs": self.runs[(page - 1) * 100:page * 100]}
+            return {"total_count": 0, "jobs": []}
+
+        def send(*args, **kwargs):
+            if args[:3] == ("gh", "run", "cancel"):
+                cancelled.append(int(args[3]))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return real_sh(*args, **kwargs)
+
+        with patch.object(pc, "_runs_once", read_page), patch.object(pc, "sh", send):
+            self.assertTrue(self.close())
+
+        self.assertEqual(run_pages, [1, 2])
+        self.assertEqual(cancelled, list(range(1, 102)))
+
+    def test_jobs_after_the_first_api_page_are_checked_before_cancel(self):
+        self.runs = [self.a_run(11, "queued")]
+        job_pages = []
+        cancelled = []
+        real_sh = pc.sh
+        jobs = [{"status": "queued", "labels": ["ubuntu-latest"]} for _ in range(101)]
+
+        def read_page(path):
+            if path.startswith("?"):
+                return {"total_count": 1, "workflow_runs": self.runs}
+            page = 2 if "page=2" in path else 1
+            job_pages.append(page)
+            return {"total_count": 101, "jobs": jobs[(page - 1) * 100:page * 100]}
+
+        def send(*args, **kwargs):
+            if args[:3] == ("gh", "run", "cancel"):
+                cancelled.append(int(args[3]))
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return real_sh(*args, **kwargs)
+
+        with patch.object(pc, "_runs_once", read_page), patch.object(pc, "sh", send):
+            self.assertTrue(self.close())
+
+        self.assertEqual(job_pages, [1, 2])
+        self.assertEqual(cancelled, [11])
+
 
 if __name__ == "__main__":
     unittest.main()
