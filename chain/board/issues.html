@@ -163,7 +163,7 @@ let listStarted=0,listApplied=0,listRefreshTimer=null,listRefreshPolled=false;
 async function loadList(fresh){const request=++listStarted;$('meta').textContent=listHtml.loaded?'Showing cached list'+BoardCache.from('issues:list:'+which)+' while updating…':'Loading list from GitHub…';try{const r=await (await fetch('/api/issues?state='+which+(fresh?'&fresh=1':''))).json();
   if(r.error){$('meta').innerHTML='<span class="warn">'+esc(r.error)+'</span>';return}
   if(r.state!==which||request<listApplied)return;listApplied=request;items=r.issues;listHtml.loaded=true;BoardCache.write('issues:list:'+which,r);BoardCache.prefetch('issue',items.map(i=>i.n));markSeen();$('meta').textContent=`${items.length} ${which} · GitHub read ${r.age<5?'just now':r.age+' s ago'}${r.refreshing?' · refresh in progress':''}${r.warning?' · '+r.warning:''}`;listHtml();
-  if(r.refreshing&&!listRefreshPolled){listRefreshPolled=true;listRefreshTimer=setTimeout(()=>{listRefreshTimer=null;if(!document.hidden)loadList();else listRefreshPolled=false},3000)}
+  if(r.refreshing&&!listRefreshPolled){listRefreshPolled=true;listRefreshTimer=setTimeout(()=>{listRefreshTimer=null;listRefreshPolled=false;if(!document.hidden)loadList()},3000)}
   else if(!r.refreshing){if(listRefreshTimer!==null)clearTimeout(listRefreshTimer);listRefreshTimer=null;listRefreshPolled=false}}
  catch(e){$('meta').innerHTML='<span class="bad">Board server not answering</span>'}}
 function kv(k,v){return v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:''}
