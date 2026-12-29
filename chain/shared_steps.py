@@ -2869,11 +2869,37 @@ def _wake_satisfied(ctx, selected, snapshot):
                 current_updated_at = _provider_timestamp(
                     ctx.pc.pr_updated(selected["number"])
                 )
-            return True, (
+            if (
                 parked_updated_at is not None
                 and current_updated_at is not None
                 and current_updated_at > parked_updated_at
-            )
+            ):
+                return True, True
+            if parked_updated_at is None:
+                return True, False
+
+            checks_info = ctx.pc.pr_checks(selected["number"])
+            if ctx.pc.branch_head(checks_info) != saved_head:
+                return True, False
+            rollup = checks_info.get("statusCheckRollup") or []
+            results = ctx.pc.kit.check_results(rollup)
+            if any(
+                results.get(name) not in ctx.pc.kit.PASSING_RESULTS
+                for name in ctx.pc.CHECKS
+            ):
+                return True, False
+            for check in rollup:
+                if not isinstance(check, dict):
+                    continue
+                if check.get("status") == "COMPLETED":
+                    finished_at = _provider_timestamp(check.get("completedAt"))
+                elif check.get("state") not in (None, "PENDING"):
+                    finished_at = _provider_timestamp(check.get("createdAt"))
+                else:
+                    continue
+                if finished_at is not None and finished_at > parked_updated_at:
+                    return True, True
+            return True, False
         except Exception as exc:  # noqa: BLE001 -- all provider metadata is needed to confirm this wake
             return True, _passed_over(ctx, selected["number"], "state on GitHub", exc)
     if status == "BATCH-READY":
