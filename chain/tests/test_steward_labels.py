@@ -173,6 +173,47 @@ class StewardLabelsTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(result["items"][0]["status"], "skip_missing_label")
 
+    def test_missing_or_malformed_label_payload_is_left_untouched(self):
+        class LabelWriteRecordingGitHub(FakeGitHub):
+            def run(self, args, **kwargs):
+                args = list(map(str, args))
+                if args[1:2] == ["edit"]:
+                    self.calls.append(args)
+                    self.writes.append(("label", args[0], int(args[2])))
+                    return self.completed(None)
+                return super().run(args, **kwargs)
+
+        missing = object()
+        payloads = (missing, None, "bug", ["steward-hold"], [{"id": 1}])
+        for bad_payload in payloads:
+            with self.subTest(bad_payload=bad_payload):
+                item = issue(28, "fix: unknown label payload")
+                if bad_payload is missing:
+                    item.pop("labels")
+                else:
+                    item["labels"] = bad_payload
+                gh = LabelWriteRecordingGitHub(issues=[item])
+
+                result, _rows = self.run_pass(gh, mode="act")
+
+                self.assertEqual(gh.writes, [])
+                self.assertEqual(result["items"][0]["status"], "skip_invalid_labels")
+
+        class MissingFreshLabelsGitHub(LabelWriteRecordingGitHub):
+            def run(self, args, **kwargs):
+                response = super().run(args, **kwargs)
+                if args[1:2] == ["view"]:
+                    current = json.loads(response.stdout)
+                    current.pop("labels")
+                    return self.completed(current)
+                return response
+
+        gh = MissingFreshLabelsGitHub(issues=[issue(29, "fix: labels disappear on refresh")])
+        result, _rows = self.run_pass(gh, mode="act")
+
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(result["items"][0]["status"], "skip_invalid_labels")
+
     def test_live_shared_claim_and_hold_label_are_skipped(self):
         gh = FakeGitHub(
             issues=[issue(6, "fix: claimed"), issue(7, "fix: on hold", ["steward-hold"])]
