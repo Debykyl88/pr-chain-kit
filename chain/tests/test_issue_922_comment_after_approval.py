@@ -107,6 +107,25 @@ class CommentAfterApproval(unittest.TestCase):
         self.body = "please move the button"
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
 
+    def test_a_later_approval_supersedes_feedback_with_stale_cached_labels(self):
+        stale = dict(self.info, labels=[])
+        fresh = dict(self.info, updatedAt="2026-01-01T13:00:00Z")
+        self.patch("gh_client", lambda: types.SimpleNamespace(
+            pr=lambda _pr, max_age=15: fresh if max_age == 0 else stale
+        ))
+
+        def events(path):
+            if path.endswith("/events"):
+                return [{"event": "labeled", "label": LABEL[0], "actor": {"login": "trusted"},
+                         "created_at": "2026-01-01T12:00:00Z"}]
+            if path.endswith("issues/922/comments"):
+                return [{"user": {"login": "trusted"}, "created_at": "2026-01-01T11:00:00Z",
+                         "body": "please move the button"}]
+            return []
+
+        self.patch("gh_events", events)
+        self.assertEqual(pc.comment_after_approval(PR, STATE), ("approved", "2026-01-01T12:00:00Z"))
+
     def test_the_pull_request_is_not_planned_into_a_group(self):
         planned, ended, resumed = [], [], []
         self.patch("pr_info", lambda _n, **_kw: self.info)
