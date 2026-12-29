@@ -153,6 +153,22 @@ class CouldNotRun(unittest.TestCase):
                   "Result: The text did not save; no failure appeared.\n\nBLOCKED cannot reproduce")
         self.assertEqual(len(self.build(report)[1]), 1)
 
+    def test_structured_results_cannot_contradict_the_action_or_target(self):
+        cases = (
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+             "Result: I did not press Save at 390px; no failure appeared.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Press Save at 390px.\n"),
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+             "Result: I did it on the Downloads page instead; no errors appeared.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
+            ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Open the profile form and press Save at 390px | "
+             "Result: I read the source and saw no failure.\n\nBLOCKED cannot reproduce",
+             "## Steps to reproduce\n1. Open the profile form and press Save at 390px.\n"),
+        )
+        for report, issue in cases:
+            with self.subTest(report=report):
+                self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
