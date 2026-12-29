@@ -6663,15 +6663,26 @@ def human_signal(pr, st, info=None):
         cached_mark, separator, cached_signal = seen.read_text().partition("\n")
         if cached_mark == mark:
             if separator:
-                kind, payload = json.loads(cached_signal)
-                if kind == "feedback":
-                    payload = [tuple(note) for note in payload]
-                    dismissed = set(st.get("dismissed_feedback", []))
-                    payload = [note for note in payload if feedback_key(note) not in dismissed]
-                    if not payload:
+                try:
+                    snapshot = json.loads(cached_signal)
+                except (TypeError, ValueError):
+                    snapshot = None
+                if isinstance(snapshot, list) and len(snapshot) == 2:
+                    kind, payload = snapshot
+                    if kind == "feedback" and isinstance(payload, list) and all(
+                        isinstance(note, list) and len(note) == 2 and all(isinstance(part, str) for part in note)
+                        for note in payload
+                    ):
+                        payload = [tuple(note) for note in payload]
+                        dismissed = set(st.get("dismissed_feedback", []))
+                        payload = [note for note in payload if feedback_key(note) not in dismissed]
+                        if not payload:
+                            return None, None
+                        return kind, payload
+                    if kind == "approved" and isinstance(payload, str):
+                        return kind, payload
+                    if kind is None and payload is None:
                         return None, None
-                return kind, payload
-            return None, None
     labeled = [e["created_at"] for e in gh_events(f"repos/{REPO}/issues/{pr}/events")
                if e.get("event") == "labeled" and e.get("label", {}).get("name") == HUMAN_LABEL
                and (e.get("actor") or {}).get("login") in TRUSTED and e["created_at"] > since]
@@ -6700,7 +6711,7 @@ def human_signal(pr, st, info=None):
     else:
         signal = None, None
     if isinstance(updated_at, str) and updated_at and not DRY and seen.parent.is_dir():
-        seen.write_text(mark + ("\n" + json.dumps(signal, ensure_ascii=False) if signal[0] else ""))
+        seen.write_text(mark + "\n" + json.dumps(signal, ensure_ascii=False))
     return signal
 
 
