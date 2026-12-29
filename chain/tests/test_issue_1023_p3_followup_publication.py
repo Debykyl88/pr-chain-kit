@@ -137,6 +137,15 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(self.issue_labels, [["bug", "priority/p3"]])
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_existing_followup_labels_are_reused_without_update(self):
+        self.labels.update({"bug", "priority/p3"})
+
+        self.run_followup()
+
+        self.assertEqual(self.label_creates, [])
+        self.assertEqual(len(self.issues), 1)
+        self.assertEqual(self.issue_labels, [["bug", "priority/p3"]])
+
     def test_refused_priority_label_is_omitted_and_issue_is_still_filed(self):
         self.refused_labels.add("priority/p3")
 
