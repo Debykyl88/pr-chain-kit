@@ -127,6 +127,38 @@ class CommentAfterApproval(unittest.TestCase):
         self.assertIsNone(pc.approval_withdrawn(stale, STATE))
         self.assertEqual(pc.comment_after_approval(PR, STATE), ("approved", "2026-01-01T12:00:00Z"))
 
+    def test_resumed_landing_uses_fresh_approval_before_routing_old_feedback(self):
+        stale = dict(self.info, labels=[])
+        fresh = dict(self.info, updatedAt="2026-01-01T13:00:00Z")
+        self.patch("gh_client", lambda: types.SimpleNamespace(
+            pr=lambda _pr, max_age=15: fresh if max_age == 0 else stale
+        ))
+
+        def events(path):
+            if path.endswith("/events"):
+                return [{"event": "labeled", "label": LABEL[0], "actor": {"login": "trusted"},
+                         "created_at": "2026-01-01T12:00:00Z"}]
+            if path.endswith("issues/922/comments"):
+                return [{"user": {"login": "trusted"}, "created_at": "2026-01-01T11:00:00Z",
+                         "body": "please move the button"}]
+            return []
+
+        self.patch("gh_events", events)
+        saved = {**STATE, "status": "LAND-STOPPED"}
+        pc.state_path(PR).write_text(json.dumps(saved))
+        ctx = types.SimpleNamespace(
+            pc=pc, pr=PR, head=HEAD, why="", prev={}, counts={}, approved=None, info=stale, external_entry="resume",
+            external_context={}, shared=types.SimpleNamespace(
+                verified=True, owner=types.SimpleNamespace(kind="pr"), resume_status=None,
+                restored_state={"saved_state": saved}))
+        seeds = []
+        with patch.object(
+            pc, "prepare_shared_human_seed",
+            lambda *_args: seeds.append(True) or str(self.work / "seed"), create=True,
+        ):
+            route = pc.chain_engine.shared_steps.shared_resume_dispatch(ctx, {})
+        self.assertEqual((route, seeds), ("resume_land_try", []))
+
     def test_the_pull_request_is_not_planned_into_a_group(self):
         planned, ended, resumed = [], [], []
         self.patch("pr_info", lambda _n, **_kw: self.info)
