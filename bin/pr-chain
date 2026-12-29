@@ -3707,6 +3707,14 @@ def file_followups(pr, vp, area=None):
             try:
                 created = sh("gh", "label", "create", label, "-R", REPO, "--force")
             except Exception as exc:  # noqa: BLE001 -- unavailable follow-up labels do not block issue filing
+                owner = current_shared_owner()
+                if owner is not None:
+                    current = owner.authority.read(owner.resource)
+                    pending = current.record.pending_effect if current is not None else None
+                    details = (pending or {}).get("details") or {}
+                    if (pending and pending.get("kind") == "github-state"
+                            and details.get("action") == "label-create" and details.get("name") == label):
+                        owner.authority.drop_effect(current, pending["operation_id"])
                 why = " ".join(str(exc).split())[:160] or type(exc).__name__
                 log(f"#{pr} follow-up label {label} unavailable: {why}")
                 ledger(pr=pr, stage="followup-label", ok=False, label=label, error=why)
