@@ -93,6 +93,11 @@ class CouldNotRun(unittest.TestCase):
                   "BLOCKED cannot reproduce")
         self.assertEqual(self.build(report)[1], [])
 
+    def test_attempt_that_explicitly_says_action_was_not_done_does_not_close(self):
+        report = ("## Checks run\nAttempt: I did not press Save at 390px; no failure appeared.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
     def test_unavailable_service_is_not_a_reproduction_attempt(self):
         report = ("## Checks run\nThe service is unavailable, so the reproduction could not be tried.\n\n"
                   "BLOCKED cannot reproduce")
