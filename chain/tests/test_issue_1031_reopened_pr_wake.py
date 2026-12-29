@@ -13,6 +13,30 @@ import shared_steps
 
 
 class ReopenedPullRequestWake(unittest.TestCase):
+    def test_released_open_pr_is_eligible_when_its_checkpoint_branch_is_gone(self):
+        resource = SimpleNamespace(
+            kind=SimpleNamespace(value="pr"),
+            number=1031,
+        )
+        snapshot = SimpleNamespace(
+            record=SimpleNamespace(
+                resource=resource,
+                checkpoint_ref="refs/heads/pr-chain-staging/pr-1031/old/run",
+                checkpoint_oid="a" * 40,
+                checkpoint_operation_id="checkpoint-operation",
+            ),
+            oid="claim",
+        )
+        ctx = SimpleNamespace(
+            shared=SimpleNamespace(workflow={}),
+            pc=SimpleNamespace(
+                pr_info=lambda _number, fresh=False: {"state": "OPEN"}
+            ),
+        )
+
+        with patch.object(shared_steps, "_read_remote_checkpoint", return_value=None):
+            self.assertTrue(shared_steps._can_restore_claim(ctx, snapshot))
+
     def test_open_pr_with_deleted_checkpoint_wakes_as_a_fresh_run(self):
         resource = SimpleNamespace(
             kind=SimpleNamespace(value="pr"),
