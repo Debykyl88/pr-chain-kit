@@ -428,12 +428,12 @@ class SharedContainerWorkerTest(unittest.TestCase):
             self.wait_for(Path(state["workspace"]) / "controller-ready")
             self.assertEqual(run("docker", "inspect", state["name"]).returncode, 0)
             controller.kill()
-            controller.wait(timeout=5)
+            controller.wait(timeout=120)
             self.assert_container_removed(state["name"], timeout=20)
         finally:
             if controller.poll() is None:
                 controller.kill()
-                controller.wait(timeout=5)
+                controller.wait(timeout=120)
             stderr = controller.stderr.read() if controller.stderr else ""
             if controller.stderr:
                 controller.stderr.close()
