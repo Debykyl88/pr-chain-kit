@@ -7,11 +7,12 @@ import math
 import os
 import shutil
 import tempfile
-from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, get_ident
 from types import SimpleNamespace
+from typing import ClassVar
 
 import fixture_config
 import pytest
@@ -239,7 +240,7 @@ def test_model_limit_from_shared_worker_launch_gate_propagates(monkeypatch, tmp_
     monkeypatch.setattr(pc, "MODEL_LIMITS", limits)
     monkeypatch.setattr(pc, "CFG", SimpleNamespace(runner={"type": "host"}, supervised_controls=False,
                                                     recover_runs=False, ui_frontend_dir=None, ui_build_dirs=()))
-    monkeypatch.setattr(pc, "cfg_snapshot", lambda: {})
+    monkeypatch.setattr(pc, "cfg_snapshot", dict)
     monkeypatch.setattr(pc, "provider_for_model", lambda _model: (None, None))
     monkeypatch.setattr(pc, "runner", lambda _model: ("cmd", "solo"))
     monkeypatch.setattr(pc, "issue_budget_check", lambda *_args: None)
@@ -253,9 +254,9 @@ def test_model_limit_from_shared_worker_launch_gate_propagates(monkeypatch, tmp_
     monkeypatch.setattr(pc.config, "stage_env", lambda **_kwargs: {})
 
     class Sandbox:
-        command = ["/bin/true"]
-        argv = ["/bin/true"]
-        env = {}
+        command: ClassVar[list[str]] = ["/bin/true"]
+        argv: ClassVar[list[str]] = ["/bin/true"]
+        env: ClassVar[dict[str, str]] = {}
         pass_fds = ()
         cwd = str(tmp_path)
         _inside_cwd = str(tmp_path)
