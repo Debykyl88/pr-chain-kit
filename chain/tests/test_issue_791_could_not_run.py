@@ -202,6 +202,19 @@ class CouldNotRun(unittest.TestCase):
                   "Result: I never attempted the step; no failure appeared.\n\nBLOCKED cannot reproduce")
         self.assertEqual(self.build(report, issue)[1], [])
 
+    def test_refused_prevented_and_skipped_actions_do_not_close(self):
+        issue = "## Steps to reproduce\n1. Press Save at 390px.\n"
+        results = ("I would not press Save; no failure appeared.",
+                   "I was prevented from pressing Save; no failure appeared.",
+                   "I refrained from pressing Save; no failure appeared.",
+                   "The Save action was ignored; no failure appeared.",
+                   "I skipped the action; no failure appeared.")
+        for result in results:
+            report = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save at 390px | "
+                      f"Result: {result}\n\nBLOCKED cannot reproduce")
+            with self.subTest(result=result):
+                self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
