@@ -57,7 +57,10 @@ class LandConfirmationTests(unittest.TestCase):
         def sh(*args, **_kwargs):
             calls.append(args)
             self.assertTrue(responses, f"unexpected command: {args!r}")
-            return responses.pop(0)
+            answer = responses.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
 
         pc.DRY = False
         pc.CFG.merge_confirm_wait_seconds = wait
@@ -76,6 +79,18 @@ class LandConfirmationTests(unittest.TestCase):
         result, calls = self.land([
             helper_result(),
             proc(stderr="fatal: cannot lock ref", returncode=1),
+            proc(),
+            proc(),
+            proc(stdout=f"{HEAD}\n"),
+            proc(stdout="refs/heads/feature\n"),
+        ])
+        self.assertEqual(result, "MERGED")
+        self.assertEqual(sum("fetch" in call for call in calls), 2)
+
+    def test_fetch_timeout_is_retried_until_the_merge_is_visible(self):
+        result, calls = self.land([
+            helper_result(),
+            RuntimeError("git fetch timed out after 300 seconds"),
             proc(),
             proc(),
             proc(stdout=f"{HEAD}\n"),
