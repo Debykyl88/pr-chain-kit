@@ -177,6 +177,7 @@ user config; `PR_CHAIN_CONFIG` wins over both. From a clone, board prompt edits 
 | `[agent] require_sandbox` | For the `host` runner. Reviewers run under macOS `sandbox-exec` or Linux `bwrap` with writes to the checkout denied. Set this to `false` only when neither is installed: then a reviewer that changed the worktree has its verdict thrown out. |
 | `[ui] enabled` | `false` skips UI review, screenshots and the app stack. |
 | `[ui] frontend_dir` | Frontend folder whose lockfile determines stage dependencies. Matching lockfiles share a cached install; differing lockfiles get a stage-local `npm ci`. Old shared installs remain available to running stages. |
+| `[ui] build_dirs` | Folders the UI reviewer may build in, by default `dist` in the frontend folder. The host UI stage also gets writable Vite caches in its private dependencies. |
 | `[notify] command` | Pages you when the loop is down, called with one message argument. |
 | `[limits]` | Overrides any limit in `chain/flow.json`, e.g. `prs_at_once = 3` (PRs worked on at once) or `max_rounds = 4`. An unknown name is an error. |
 | `[runner]` | Where stage agents run. The default `local` needs Linux with `bwrap`; `host` also works on a Mac; `container` needs a local Docker image. |
@@ -201,8 +202,8 @@ an approved PR's branch is left alone:
    GitHub marks each PR in it merged when the batch PR merges.
 3. Green checks (`SKIPPED` and `NEUTRAL` pass): the batch commit is verified to be exactly the approved heads on main,
    then approved and merged, unless a PR in it has a required check that is not green: then the batch is closed and that
-   PR runs its chain. A batch that fails that verification, whose checks do not finish in `ci_wait_max_minutes`, or that
-   fails to land twice, is closed too.
+   PR runs its chain. A batch that fails that verification, whose checks do not finish (no job has run for
+   `ci_wait_max_minutes`, or a required check job exceeds `batch_ci_max_minutes`), or that fails to land twice, is closed too.
 4. Main moves or a PR gets a new push: the batch PR is closed and planned again. A pushed PR runs its chain again. A
    batch PR closed by someone else is planned again on the next lap. That close, like the three at the end of step 3,
    is a strike for each waiting PR's head; a second strike at the same head rests the PR instead of planning it again.
@@ -221,6 +222,7 @@ Known limit: if main moves faster than one batch's CI takes, batches keep restar
 | --- | --- | --- |
 | `mode` | `"pr"` | `"pr"` lands each PR on its own; `"batch"` lands them together |
 | `max_base_age_hours` | `48` | a PR whose merge-base with main is older than this takes main once |
+| `merge_bot_wait_seconds` | `0` | both modes: seconds a merge bot of the repository gets to merge an approved PR before pr-chain does (up to 900) |
 | `batch_branch_prefix` | `"merge-flow/batch"` | the batch branch is `<prefix>-<UTC yyyymmdd-HHMMSS>` |
 
 The account that opens the batch PR (your default `gh` login) must differ from its approver
