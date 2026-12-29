@@ -6708,7 +6708,10 @@ def _shared_batch_gate_state(authority, resource, snapshot, number, info):
     # Rehydrate the local cache from a validated remote checkpoint when a new host
     # has no STATE.json. Existing local state is kept for its additional retry data.
     merged = {**saved, **local, "status": "BATCH-READY", "gate_head": gate_head}
-    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head):
+    dropped = saved.get("gate_at") == "" and bool(local.get("gate_at"))  # the approved head asks no person any more (#1033)
+    if dropped:
+        merged.update(gate_at="", gate_kind="", gate_comment="")
+    if not DRY and (not local or local.get("status") != "BATCH-READY" or local.get("gate_head") != gate_head or dropped):
         set_state(number, **merged)  # a dry run writes nothing
     return merged
 
@@ -7755,7 +7758,7 @@ def approval_withdrawn(info, st=None):
     if held_label(info):
         return held_label(info)
     if (st or {}).get("gate_at") and HUMAN_LABEL not in {lb["name"] for lb in info.get("labels") or []}:
-        return f"the {HUMAN_LABEL} label was removed"
+        return f"the {HUMAN_LABEL} label is missing"
     return {"CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "approval dismissed"}.get(info.get("reviewDecision") or "")
 
 
