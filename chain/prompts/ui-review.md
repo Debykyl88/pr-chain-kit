@@ -62,7 +62,7 @@ So any behavior that needs a reply, a peer or a timed event must be STAGED. Stag
    resize or a theme change shows the settled page.
 3. Shoot the rest with `{{UI_SHOOT}}`:
    `uv run -q --no-project --with playwright==1.62.0 python -I {{UI_SHOOT}} --url {{STACK_URL}} --routes <r1,r2> --out {{SHOTS}}`
-   A timed-out page or screenshot is not a UI finding. With no rendered evidence, write `NO-VERDICT` and name the time-out.
+   Timeout alone: no finding; name it in `NO-VERDICT`.
    It checks every PNG before returning control to you and reloads and re-shoots a blank image once. If it still reports
    blank screenshots, stop without opening those PNGs or continuing the review; write `NO-VERDICT`. It writes dark and light
    at 1440x900, 820 wide and 390 wide, plus overflow.json. Kind A: every changed state gets shots at
