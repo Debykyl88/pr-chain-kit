@@ -81,6 +81,11 @@ class CouldNotRun(unittest.TestCase):
         report = "## Checks run\nCould not run the reproduction because the service is forbidden.\n\nBLOCKED cannot reproduce"
         self.assertEqual(self.build(report)[1], [])
 
+    def test_attempt_line_that_says_reproduction_was_not_run_does_not_close(self):
+        report = ("## Checks run\nAttempt: Could not start the required service; reproduction was not run.\n\n"
+                  "BLOCKED cannot reproduce")
+        self.assertEqual(self.build(report)[1], [])
+
     def test_unavailable_service_is_not_a_reproduction_attempt(self):
         report = ("## Checks run\nThe service is unavailable, so the reproduction could not be tried.\n\n"
                   "BLOCKED cannot reproduce")
