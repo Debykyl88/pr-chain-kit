@@ -8,6 +8,7 @@ import fixture_config  # noqa: E402,I001
 import importlib.machinery
 import importlib.util
 import json
+import multiprocessing
 import os
 import pathlib
 import shutil
@@ -1160,6 +1161,34 @@ def test_dependency_classifier_ignores_indented_code_details() -> None:
     )
     assert result.bump == "major" and result.needs_human, result
     assert ("redis", "6.0.0", "8.0.0") in result.packages, result.packages
+
+
+def test_dependency_classifier_returns_for_max_length_unmatched_backticks() -> None:
+    deps = _load_dependencies()
+    body = "".join("`" * width + "x" for width in range(1, 301))
+    body += "x" * (65536 - len(body))
+    assert len(body) == 65536
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    info = {
+        "author": {"login": "dependabot[bot]"},
+        "title": "Bump redis from 8.2.0 to 8.2.1",
+        "body": body,
+        "files": [],
+    }
+    worker = multiprocessing.get_context("fork").Process(
+        target=deps.classify_dependency_pr, args=(info, cfg)
+    )
+    worker.start()
+    worker.join(2.0)
+    finished = not worker.is_alive()
+    if not finished:
+        worker.terminate()
+        worker.join()
+    assert finished, "classifier did not return within 2 seconds for 65,536 unmatched backticks"
 
 
 if __name__ == "__main__":
