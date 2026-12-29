@@ -28,7 +28,7 @@ class CouldNotRun(unittest.TestCase):
     def build(self, report, issue_body=None):
         """Build issue 791 with a builder that writes this report; return (saved state, `gh issue close` calls)."""
         if issue_body is None:
-            issue_body = "## Steps to reproduce\n1. Open the page at 390px and press Save.\n"
+            issue_body = "## Steps to reproduce\n1. Press Save at 390px.\n"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             issue = {"number": 791, "title": "Example", "body": issue_body, "state": "OPEN"}
@@ -121,13 +121,17 @@ class CouldNotRun(unittest.TestCase):
         issue_body = "## Steps to reproduce\n1. Start the service and request /api/cart.\n"
         self.assertEqual(self.build(report, issue_body)[1], [])
 
+    def test_the_wrong_control_does_not_match_an_issue_step(self):
+        report = "## Checks run\nAttempt: Pressed Delete at 390px; no failure appeared.\n\nBLOCKED cannot reproduce"
+        self.assertEqual(self.build(report)[1], [])
+
     def test_commit_metadata_without_an_attempt_does_not_close(self):
         report = ("## Checks run\nThe test commit abc and fix commit def were created; no commands were run."
                   "\n\nBLOCKED cannot reproduce")
         self.assertEqual(self.build(report)[1], [])
 
     def test_negative_result_after_a_real_attempt_still_counts(self):
-        report = "## Checks run\nAttempt: No failure appeared after opening the issue page and clicking Save.\n\nBLOCKED cannot reproduce"
+        report = "## Checks run\nAttempt: No failure appeared after pressing Save at 390px.\n\nBLOCKED cannot reproduce"
         self.assertEqual(len(self.build(report)[1]), 1)
 
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
