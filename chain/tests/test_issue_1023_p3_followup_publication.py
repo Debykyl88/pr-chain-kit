@@ -22,7 +22,9 @@ loader = importlib.machinery.SourceFileLoader("prchain_issue_1023", str(ROOT / "
 pc = importlib.util.module_from_spec(importlib.util.spec_from_loader("prchain_issue_1023", loader))
 loader.exec_module(pc)
 
-Publisher = importlib.import_module("shared_publisher").Publisher
+shared_publisher = importlib.import_module("shared_publisher")
+Publisher = shared_publisher.Publisher
+reconcile_pending_command = shared_publisher.reconcile_pending_command
 make_pr_claim_fixture = importlib.import_module("test_shared_checkpoint").make_pr_claim_fixture
 
 
@@ -200,6 +202,31 @@ class P3FollowupPublication(unittest.TestCase):
 
         with patch.object(pc, "current_shared_operation_scope", return_value="restarted-run"):
             self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+
+    def test_lost_issue_reply_after_stale_claim_takeover_does_not_duplicate(self):
+        self.lose_issue_answer = True
+
+        with patch.object(pc, "set_state", side_effect=OSError("simulated stop before attempt save")):
+            with self.assertRaises(OSError):
+                self.run_followup()
+
+        old = self.authority.read(self.resource)
+        self.assertIsNotNone(old.record.pending_effect)
+        self.assertTrue(reconcile_pending_command(self.authority, old))
+
+        clock = [0.0]
+        self.authority._monotonic = lambda: clock[0]
+        observation = self.authority.observe_staleness(self.resource)
+        clock[0] = observation.ready_at_monotonic
+        new = self.authority.takeover(self.resource, observation, "host-b", "new-run")
+        self.owner.snapshot = new
+        self.owner.generation = new.record.generation
+        self.owner.run_id = new.record.run_id
+        self.owner.publisher = Publisher(self.authority, new)
+
+        self.run_followup()
 
         self.assertEqual(len(self.issues), 1)
 
