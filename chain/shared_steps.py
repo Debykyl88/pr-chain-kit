@@ -1759,7 +1759,9 @@ def _pr_is_candidate(ctx, pr):
         (pr.get("author") or {}).get("login")
     ):
         return False
-    if pr.get("isCrossRepository") is not False or _stacked_reason(ctx, pr):
+    if not _targets_configured_base(ctx, pr) and (
+        pr.get("isCrossRepository") is not False or _stacked_reason(ctx, pr)
+    ):
         return False
     branch = pr.get("headRefName") or ""
     if pc.exclusion(n, branch) or pc.batch_pr_reason(n, branch):
