@@ -335,6 +335,8 @@ class StackedBaseMerged(unittest.TestCase):
         self.pc.sh.assert_not_called()
 
     def test_a_base_advanced_after_its_owner_merged_stays_parked(self):
+        retarget = getattr(shared_steps, "_retarget_stacked", None)
+        self.assertTrue(callable(retarget), "stacked base retargeting is missing")
         owner = {"number": 7, "state": "MERGED", "baseRefName": "main", "headRefOid": "a" * 40}
         with (
             patch.object(self.pc, "base_branch_prs", return_value=[owner]),
@@ -345,7 +347,7 @@ class StackedBaseMerged(unittest.TestCase):
                 return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
             ) as move,
         ):
-            moved = shared_steps._retarget_stacked(self.ctx, 8, row(8, "feature"))
+            moved = retarget(self.ctx, 8, row(8, "feature"))
 
         self.assertFalse(moved, "the merged owner does not cover commits pushed to the base branch later")
         branch_read.assert_called_once_with("api", f"repos/{REPO}/branches/feature")
