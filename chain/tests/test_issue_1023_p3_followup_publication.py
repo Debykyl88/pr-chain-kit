@@ -192,10 +192,10 @@ class P3FollowupPublication(unittest.TestCase):
     def test_lost_issue_reply_restart_does_not_create_a_duplicate(self):
         self.lose_issue_answer = True
 
-        with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
-            with patch.object(pc, "set_state", side_effect=OSError("simulated stop before state write")):
-                with self.assertRaises(OSError):
-                    self.run_followup()
+        with (patch.object(pc, "current_shared_operation_scope", return_value="first-run"),
+              patch.object(pc, "set_state", side_effect=OSError("simulated stop before state write")),
+              self.assertRaises(OSError)):
+            self.run_followup()
 
         self.assertEqual(len(self.issues), 1)
         self.assertIsNotNone(self.authority.read(self.resource).record.pending_effect)
@@ -208,9 +208,9 @@ class P3FollowupPublication(unittest.TestCase):
     def test_lost_issue_reply_after_stale_claim_takeover_does_not_duplicate(self):
         self.lose_issue_answer = True
 
-        with patch.object(pc, "set_state", side_effect=OSError("simulated stop before attempt save")):
-            with self.assertRaises(OSError):
-                self.run_followup()
+        with (patch.object(pc, "set_state", side_effect=OSError("simulated stop before attempt save")),
+              self.assertRaises(OSError)):
+            self.run_followup()
 
         old = self.authority.read(self.resource)
         self.assertIsNotNone(old.record.pending_effect)
@@ -237,10 +237,10 @@ class P3FollowupPublication(unittest.TestCase):
         def stop_after_attempt(_snapshot, _operation_id):
             raise OSError("simulated stop after saving the attempt")
 
-        with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
-            with patch.object(self.authority, "drop_effect", side_effect=stop_after_attempt):
-                with self.assertRaises(OSError):
-                    self.run_followup()
+        with (patch.object(pc, "current_shared_operation_scope", return_value="first-run"),
+              patch.object(self.authority, "drop_effect", side_effect=stop_after_attempt),
+              self.assertRaises(OSError)):
+            self.run_followup()
 
         state_path = pc.state_path(1023)
         self.assertTrue(state_path.exists(), "attempt state must be saved before clearing the pending effect")
@@ -248,9 +248,9 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertTrue(state.get("followup_attempted"))
         self.assertIsNotNone(self.authority.read(self.resource).record.pending_effect)
 
-        with patch.object(self.authority, "drop_effect", side_effect=original_drop):
-            with patch.object(pc, "current_shared_operation_scope", return_value="restarted-run"):
-                self.run_followup()
+        with (patch.object(self.authority, "drop_effect", side_effect=original_drop),
+              patch.object(pc, "current_shared_operation_scope", return_value="restarted-run")):
+            self.run_followup()
 
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
