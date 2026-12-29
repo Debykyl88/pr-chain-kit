@@ -129,6 +129,16 @@ def test_additional_model_roles_appear_in_rendered_cards():
         )
 
 
+def test_run_chains_card_explains_claim_before_processing():
+    rendered = render_wiki()
+    description = re.search(
+        r'<h3>Run Chains</h3><p>(.*?)</p>', rendered["details"]["run"], re.DOTALL
+    )
+    assert description, "rendered Run Chains description is missing"
+    body = html.unescape(re.sub(r"<[^>]+>", " ", description[1]))
+    assert "Each process picks and claims a PR or issue before taking it through its chain to an end state." in body
+
+
 def test_every_card_and_model_role_label_is_visible_in_rendered_flow():
     rendered = render_wiki()
     buttons = list(
@@ -214,6 +224,7 @@ if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
     test_additional_model_roles_appear_in_rendered_cards()
+    test_run_chains_card_explains_claim_before_processing()
     test_every_card_and_model_role_label_is_visible_in_rendered_flow()
     test_each_card_links_to_its_program_rows_after_rendering()
     test_checked_in_wiki_screenshot_matches_approved_digest()
