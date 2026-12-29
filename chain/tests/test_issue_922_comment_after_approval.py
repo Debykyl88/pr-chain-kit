@@ -37,6 +37,10 @@ class CommentAfterApproval(unittest.TestCase):
                             ("TRUSTED", {"trusted"}), ("gh_events", self.events), ("branch_head", lambda info: info["headRefOid"])):
             self.patch(name, value)
         self.patch("gh_client", lambda: types.SimpleNamespace(pr=lambda _pr, max_age=15: self.info))
+        self.patch("gh_json", lambda *_args, **_kwargs: {
+            "updated_at": getattr(self, "latest_info", self.info)["updatedAt"],
+            "labels": getattr(self, "latest_info", self.info)["labels"],
+        })
 
     def patch(self, name, value):
         patcher = patch.object(pc, name, value)
@@ -106,6 +110,37 @@ class CommentAfterApproval(unittest.TestCase):
         self.latest_info["updatedAt"] = "2026-01-01T13:00:00Z"
         self.body = "please move the button"
         self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
+
+    def test_issue_watermark_exposes_feedback_when_the_pr_projection_stays_stale(self):
+        self.latest_info = dict(self.info)
+        self.body = "approved"
+        self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
+        self.latest_info["updatedAt"] = "2026-01-01T13:00:00Z"
+        self.body = "please move the button"
+        self.assertEqual(pc.approval_withdrawn(self.info, STATE), "a comment after the approval asks for changes")
+
+    def test_human_signal_and_post_approval_route_share_one_cached_snapshot(self):
+        first = pc.comment_after_approval(PR, STATE)
+        self.reads = 0
+        self.assertEqual(pc.human_signal(PR, STATE), first)
+        self.assertEqual(self.reads, 0)
+
+    def test_later_approval_clears_a_stale_review_withdrawal(self):
+        self.info["reviewDecision"] = "CHANGES_REQUESTED"
+        self.info["updatedAt"] = "2026-01-01T13:00:00Z"
+        self.latest_info = dict(self.info)
+
+        def events(path):
+            if path.endswith("/events"):
+                return [{"event": "labeled", "label": LABEL[0], "actor": {"login": "trusted"},
+                         "created_at": "2026-01-01T12:00:00Z"}]
+            if path.endswith(f"issues/{PR}/comments"):
+                return [{"user": {"login": "trusted"}, "created_at": "2026-01-01T11:30:00Z",
+                         "body": "please move the button"}]
+            return []
+
+        self.patch("gh_events", events)
+        self.assertIsNone(pc.approval_withdrawn(self.info, STATE))
 
     def test_a_later_approval_supersedes_feedback_with_stale_cached_labels(self):
         stale = dict(self.info, labels=[])
