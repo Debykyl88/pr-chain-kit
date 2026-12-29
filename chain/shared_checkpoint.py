@@ -688,6 +688,7 @@ def cleanup_stale_checkpoints(
             if len(candidates) == 50:
                 break
 
+    claim_leases: dict[str, str] = {}
     for ref in tuple(candidates):
         try:
             current = authority.read(candidate_claims[ref].record.resource)
@@ -696,12 +697,15 @@ def cleanup_stale_checkpoints(
             continue
         if current is None or current.oid != candidate_claims[ref].oid:
             del candidates[ref]
+        else:
+            claim_leases[current.record.resource.ref] = current.oid
 
     removed = 0
     failure = None
     if candidates:
         try:
-            deleted, failure = store.delete_checkpoint_refs(candidates)
+            deletion_plan = {**candidates, **claim_leases}
+            deleted, failure = store.delete_checkpoint_refs(deletion_plan)
             removed = len(set(deleted) & candidates.keys())
         except Exception as exc:  # noqa: BLE001 -- a failed push leaves the pass safe to retry
             failure = str(exc)[:160]

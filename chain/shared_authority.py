@@ -472,25 +472,87 @@ class GitPushRefStore:
         return matches[0]
 
     def delete_checkpoint_refs(
-        self, expected_refs: Mapping[str, str]
+        self,
+        expected_refs: Mapping[str, str],
     ) -> tuple[set[str], str | None]:
-        """Delete at most 50 checkpoint refs in one push, each with its listed OID lease."""
+        """Delete at most 50 checkpoint refs with leases on their claim refs."""
         if not expected_refs:
             return set(), None
-        if len(expected_refs) > 50:
+        checkpoint_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if not ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        claim_refs = {
+            ref: expected for ref, expected in expected_refs.items()
+            if ref.startswith(f"{CLAIM_REF_PREFIX}/")
+        }
+        if not checkpoint_refs:
+            return set(), None
+        if len(checkpoint_refs) > 50:
             raise ValueError("a checkpoint cleanup push may delete at most 50 refs")
-        for ref, expected in expected_refs.items():
+        for ref, expected in checkpoint_refs.items():
             self._check_ref(ref)
             if not ref.startswith(self.staging_prefix):
                 raise ValueError(f"checkpoint cleanup cannot delete ref outside its namespace: {ref}")
             if not _valid_oid(expected):
                 raise ValueError(f"checkpoint cleanup has an invalid expected object ID for {ref}")
 
-        command = ["push", "--porcelain"]
-        for ref, expected in sorted(expected_refs.items()):
-            command.append(f"--force-with-lease={ref}:{expected}")
-        command.append(self.remote)
-        command.extend(f":{ref}" for ref in sorted(expected_refs))
+        for ref, expected in claim_refs.items():
+            self._check_ref(ref)
+            if not _valid_oid(expected):
+                raise ValueError(f"checkpoint cleanup has an invalid expected claim object ID for {ref}")
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**checkpoint_refs, **claim_refs}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(claim_refs.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(checkpoint_refs)]
+        dry_run = self._git(
+            "push", "--dry-run", "--porcelain", *lease_args, self.remote,
+            *claim_specs, *checkpoint_specs, check=False,
+        )
+        rejected = set()
+        for line in dry_run.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[0] == "!":
+                target = fields[1].partition(":")[2]
+                if target:
+                    rejected.add(target)
+        if dry_run.returncode and not rejected:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip() or "git push dry-run failed"
+            return set(), detail[-240:]
+
+        rejected_claims = rejected & claim_refs.keys()
+        checkpoint_claims = {
+            ref: f"{CLAIM_REF_PREFIX}/{ref[len(self.staging_prefix):].split('/', 1)[0]}"
+            for ref in checkpoint_refs
+        }
+        remaining_claims = {
+            ref: expected for ref, expected in claim_refs.items()
+            if ref not in rejected
+        }
+        remaining_refs = {
+            ref: expected for ref, expected in checkpoint_refs.items()
+            if (
+                ref not in rejected
+                and checkpoint_claims[ref] in remaining_claims
+                and checkpoint_claims[ref] not in rejected_claims
+            )
+        }
+        if not remaining_refs:
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(), detail[-240:] if detail else None
+
+        lease_args = [
+            f"--force-with-lease={ref}:{expected}"
+            for ref, expected in sorted({**remaining_refs, **remaining_claims}.items())
+        ]
+        claim_specs = [f"{expected}:{ref}" for ref, expected in sorted(remaining_claims.items())]
+        checkpoint_specs = [f":{ref}" for ref in sorted(remaining_refs)]
+        command = ["push", "--porcelain", "--atomic", *lease_args, self.remote]
+        command.extend(claim_specs)
+        command.extend(checkpoint_specs)
         pushed = self._git(*command, check=False)
         if pushed.returncode == GIT_TIMEOUT_RC:
             raise UnknownRefOutcome(
@@ -502,10 +564,11 @@ class GitPushRefStore:
             fields = line.split("\t")
             if len(fields) >= 2 and fields[0] == "-" and fields[1].startswith(":"):
                 ref = fields[1][1:]
-                if ref in expected_refs:
+                if ref in remaining_refs:
                     deleted.add(ref)
         if pushed.returncode == 0:
-            return set(expected_refs), None
+            detail = dry_run.stderr.strip() or dry_run.stdout.strip()
+            return set(remaining_refs), detail[-240:] if detail else None
         detail = pushed.stderr.strip() or pushed.stdout.strip() or "git push rejected the deletion"
         return deleted, detail[-240:]
 
