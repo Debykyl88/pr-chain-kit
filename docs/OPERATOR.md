@@ -201,7 +201,9 @@ before that was recorded, or when it was saved on the board. To keep an old text
   Fix rounds check only their added lines that are also in the PR delta, excluding earlier PR lines and changes
   brought in by a main merge. Build rounds check the whole PR delta.
 - Unrelated findings become issues, ranked: each distinct `Follow-up:` bullet is filed as its own issue
-  with a `priority/p<N>` label; `pick_issue()` sorts by that label first, so the harmful ones build first.
+  with a `priority/p<N>` label; `pick_issue()` sorts by that label first, so the harmful ones build first. Before filing,
+  pr-chain creates any missing labels. A label GitHub refuses is left off the issue, and a refused issue is logged without
+  stopping the review. If the create response is lost, its marker is reconciled before another issue is filed.
 - Config-derived placeholders `render()` fills from `pr-chain.toml`: `{{ENV}}` (the `[agent] env`
   prefix), `{{RULES_DOC}}`, `{{FE}}`, `{{FRAG_DIR}}`, `{{PW_CACHE}}`.
 

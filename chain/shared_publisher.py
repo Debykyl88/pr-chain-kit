@@ -283,7 +283,10 @@ def publish_state_change(publisher, argv, send, *, repo, operation_id, env=None)
     if details is None:
         return publisher.command(argv, send, operation_id=operation_id)
     def dispatch():
-        if send().returncode:
+        proc = send()
+        if proc.returncode and details["action"] == "label-create":
+            return {"returncode": proc.returncode, "stdout": ""}
+        if proc.returncode:
             raise PendingEffect("GitHub state change requires reconciliation")
         return {"returncode": 0, "stdout": ""}
     result = publisher.perform(operation_id, "github-state", details, dispatch,
