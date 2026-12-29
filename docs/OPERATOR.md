@@ -193,7 +193,8 @@ before that was recorded, or when it was saved on the board. To keep an old text
   files (`verdict.md` as PR comments, `new-pr-body.md` as the PR body, `Follow-up:` bullets as issues).
   A fixer that ends BLOCKED over GitHub access means the brief is wrong, not the PR.
 - Agents run the local check commands from the project field guide and paste each result line into their
-  report. The script checks only: clean tree, no changelog edit (the `[changelog] forbidden` list), lint
+  report. The script checks only: clean tree, no edit to the configured `[changelog] forbidden` files (the PR's
+  own fragment may be corrected when a finding names it), lint
   on added lines, and for builders a `[changelog] fragment_dir` fragment plus a test file — then pushes.
 - Build and fix worktrees install a Ruff pre-commit hook for staged added Python lines. The field guide
   gives agents the exact command to run; the final gate also tries Ruff's safe fixes before rejecting findings.
