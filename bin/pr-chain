@@ -8422,6 +8422,10 @@ def comment_after_approval(pr, st):
                 kind, payload = json.loads(cached_signal)
                 if kind == "feedback":
                     payload = [tuple(note) for note in payload]
+                    dismissed = set(st.get("dismissed_feedback", []))
+                    payload = [note for note in payload if feedback_key(note) not in dismissed]
+                    if not payload:
+                        return None, None
                 return kind, payload
             return None, None
     signal = human_signal(pr, st)
