@@ -1,5 +1,5 @@
 """A completed failed job's log is readable while another job in its run is still open."""
-import fixture_config  # noqa: E402,I001
+import fixture_config  # noqa: I001
 import importlib.machinery
 import importlib.util
 import os
@@ -93,18 +93,18 @@ class OpenRunLogTests(unittest.TestCase):
 
     def test_other_job_log_readers_use_the_direct_log(self):
         log = ("2026-12-27T04:20:57Z Traceback (most recent call last):\n"
-               "2026-12-27T04:20:58Z FAIL chain/tests/test_x.py\n")
+               "2026-12-27T04:20:58Z FAILED chain/tests/test_x.py::test_case\n")
         _calls, api_reads = self.stub_open_run({"789": log})
         check = self.check("789")
         self.assertFalse(self.pc.foreign_ci_hold(1016, "a" * 40, [check], ["tests (macOS)"]))
-        self.assertEqual(self.pc.failed_test_ids([check]), {"chain/tests/test_x.py"})
-        self.pc.main_failed_tests = lambda: {"chain/tests/test_x.py"}
+        self.assertEqual(self.pc.failed_test_ids([check]), {"chain/tests/test_x.py::test_case"})
+        self.pc.main_failed_tests = lambda: {"chain/tests/test_x.py::test_case"}
         self.pc.ledger = lambda **_kwargs: None
         self.pc.ci_rerun = lambda *_args, **_kwargs: True
         self.pc.ci_red = lambda *_args: []
         self.assertTrue(self.pc.main_flake_rerun(1016, "a" * 40, [check]))
         _step, lines = self.pc.ci_check_log(check)
-        self.assertTrue(any("FAIL chain/tests/test_x.py" in line for line in lines))
+        self.assertTrue(any("FAILED chain/tests/test_x.py::test_case" in line for line in lines))
         self.assertEqual(len(api_reads), 4)
 
     def test_unreadable_log_names_the_reason_in_one_line(self):
