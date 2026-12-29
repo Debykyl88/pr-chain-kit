@@ -24,6 +24,7 @@ class ReopenedPullRequestWake(unittest.TestCase):
             checkpoint_oid="a" * 40,
             checkpoint_operation_id="checkpoint-operation",
             generation="generation",
+            lifecycle="waiting",
             wake_condition="status:AWAIT-HUMAN",
             pending_effect=None,
         )
