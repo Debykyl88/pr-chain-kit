@@ -68,7 +68,7 @@ import tempfile
 import threading
 import time
 import uuid
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # the pr-chain-kit repo root
@@ -3723,7 +3723,14 @@ def file_followups(pr, vp, area=None):
         available = []
         for label in labels:
             try:
-                created = sh("gh", "label", "create", label, "-R", REPO, "--force")
+                existing = sh("gh", "api", f"repos/{REPO}/labels/{quote(label, safe='')}")
+            except Exception:  # noqa: BLE001 -- create below handles inaccessible or absent labels
+                existing = None
+            if existing is not None and existing.returncode == 0:
+                available.append(label)
+                continue
+            try:
+                created = sh("gh", "label", "create", label, "-R", REPO)
             except Exception as exc:  # noqa: BLE001 -- unavailable follow-up labels do not block issue filing
                 owner = current_shared_owner()
                 if owner is not None:
