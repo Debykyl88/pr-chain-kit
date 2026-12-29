@@ -198,11 +198,10 @@ class Visibility:
         it needs no record in the claim: every record costs two pushes, and a lost answer would block the claim (#1055)."""
         record, rows, fault = self.record, None, None
         try:
-            if adding:
-                self._ensure_label(name)
             if not self.pub.authority.verify(record.resource, record.generation, record.run_id):
                 raise LostOwnership("ownership changed before a stage label was written")
             if adding:
+                self._ensure_label(name)
                 rows = self.request("POST", path, {"labels": [name]})
             else:
                 rows = self.request("DELETE", path + "/" + quote(name, safe=""))
