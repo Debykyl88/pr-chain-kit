@@ -48,6 +48,12 @@ class WaitingOrder(unittest.TestCase):
                     {"pr": 3, "stage": "agent", "ts": "2026-01-02T03:00:00"})
         self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [9, 3])
 
+    def test_latest_agent_row_wins_when_the_clock_moves_back(self):
+        self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T10:00:00+0000"},
+                    {"pr": 3, "stage": "agent", "ts": "2026-01-01T09:00:00+0000"},
+                    {"pr": 9, "stage": "agent", "ts": "2026-01-01T09:30:00+0000"})
+        self.assertEqual(self.order((3, "priority/p1", "BEHIND"), (9, "priority/p1", "BEHIND")), [3, 9])
+
     def test_parseable_noncanonical_agent_timestamp_orders_by_time(self):
         self.record({"pr": 3, "stage": "agent", "ts": "2026-01-01T10:00:00+0000"},
                     {"pr": 9, "stage": "agent", "ts": "2026-1-1T2:00:00+0000"})
