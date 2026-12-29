@@ -1,5 +1,6 @@
 """Issue #749: the Wiki's hand-written diagram names every step and every model role the program has, each once."""
 import hashlib
+import html
 import json
 import os
 import re
@@ -40,7 +41,7 @@ def render_wiki():
             return elements.get(id);
           },
         };
-        const roles = ['build', 'review', 'gate', 'ui', 'fix', 'redesign', 'escalate', 'addendum'];
+        const roles = ['build', 'review', 'gate', 'ui', 'fix', 'redesign', 'escalate', 'addendum', 'scout'];
         const config = {
           threads: 1,
           build_issues: true,
@@ -67,7 +68,7 @@ def render_wiki():
           });
           details[id] = elements.get('detail').innerHTML;
         }
-        console.log(JSON.stringify({ flow, details }));
+        console.log(JSON.stringify({ flow, details, labels: config.labels }));
         """
     )
     result = subprocess.run(
@@ -128,6 +129,40 @@ def test_additional_model_roles_appear_in_rendered_cards():
         )
 
 
+def test_every_card_and_model_role_label_is_visible_in_rendered_flow():
+    rendered = render_wiki()
+    buttons = list(
+        re.finditer(
+            r'<button\b[^>]*data-s="([^"]+)"[^>]*>(.*?)</button>',
+            rendered["flow"],
+            re.DOTALL,
+        )
+    )
+    card_markup = {match[1]: match[2] for match in buttons}
+    card_ids = [match[1] for match in buttons]
+    assert len(card_ids) == len(set(card_ids)) and set(card_ids) == set(CARDS), (
+        f"rendered Wiki cards differ from the card definitions: {card_ids}"
+    )
+
+    owners = {}
+    for card, body in CARDS.items():
+        assigned = re.findall(r"\brole:'(\w+)'", body)
+        for group in re.findall(r"\balso:\[([^\]]*)\]", body):
+            assigned.extend(re.findall(r"'(\w+)'", group))
+        for role in assigned:
+            owners[role] = card
+
+    models = json.loads((ROOT / "chain" / "models.json").read_text(encoding="utf-8"))
+    roles = set(models.get("role_models", models))
+    assert set(owners) == roles, f"rendered role labels do not map one-to-one to roles: {owners}"
+    for role in roles:
+        label = html.escape(rendered["labels"][role], quote=False).replace('"', "&quot;")
+        visible = [card for card, markup in card_markup.items() if label in markup]
+        assert visible == [owners[role]], (
+            f"configured model label for {role} is not visible on exactly its assigned card: {visible}"
+        )
+
+
 def test_each_card_links_to_its_program_rows_after_rendering():
     root = Path(os.environ.get("REVIEW_ROOT", ROOT))
     workflow = json.loads(
@@ -179,6 +214,7 @@ if __name__ == "__main__":
     test_every_step_of_the_program_is_on_exactly_one_card()
     test_every_model_role_is_on_a_card()
     test_additional_model_roles_appear_in_rendered_cards()
+    test_every_card_and_model_role_label_is_visible_in_rendered_flow()
     test_each_card_links_to_its_program_rows_after_rendering()
     test_checked_in_wiki_screenshot_matches_approved_digest()
     test_every_card_is_in_one_lane()
