@@ -154,6 +154,38 @@ class LabelWrites(unittest.TestCase):
             self.event("land")
         self.assertNotIn("chain/land", self.defined)
 
+    def test_a_claim_lost_during_definition_lookup_prevents_later_label_writes(self):
+        for label_exists in (True, False):
+            with self.subTest(label_exists=label_exists):
+                case = LabelWrites()
+                case.setUp()
+                if not label_exists:
+                    case.defined.clear()
+                initial_labels = list(case.labels)
+                real = case.github
+
+                def slow(args, **more):
+                    definition_read = (args[2] == "GET" and "/issues/" not in args[3]
+                                       and args[3].endswith("/labels/chain%2Fland"))
+                    try:
+                        answer = real(args, **more)
+                    except github.NotFound:
+                        if definition_read:
+                            case.take_over()
+                        raise
+                    if definition_read:
+                        case.take_over()
+                    return answer
+
+                try:
+                    with patch.object(shared_visibility.github, "run", slow), self.assertRaises(
+                            shared_visibility.LostOwnership):
+                        case.event("land")
+                    self.assertEqual(case.labels, initial_labels)
+                    self.assertEqual("chain/land" in case.defined, label_exists)
+                finally:
+                    case.doCleanups()
+
     def test_an_approved_pull_request_keeps_its_label_at_the_end_of_the_run(self):
         ctx = self.context("land")
         ended = shared_steps.finish(ctx, "BATCH-READY", {"group": "waiting", "means": "waits"})
