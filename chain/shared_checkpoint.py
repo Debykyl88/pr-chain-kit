@@ -551,6 +551,166 @@ def checkpoint_ref_for(resource: Any, generation: str, run_id: str) -> str:
     return authority_ref(resource, generation, run_id)
 
 
+def cleanup_stale_checkpoints(
+    authority: Any,
+    resource_state: Callable[[Any], Any],
+    *,
+    repository: str | None = None,
+    now_utc_ms: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> tuple[int, int | None]:
+    """Remove old, inactive checkpoint refs after confirming their resource and claim state."""
+    from shared_authority import CLAIM_REF_PREFIX, ResourceIdentity, ResourceKind
+
+    if not callable(resource_state):
+        raise TypeError("resource_state must be callable")
+    if repository is not None and not isinstance(repository, str):
+        raise TypeError("repository must be a repository slug")
+    if now_utc_ms is None:
+        now_utc_ms = time.time_ns() // 1_000_000
+    if type(now_utc_ms) is not int or now_utc_ms < 1:
+        raise ValueError("now_utc_ms must be a positive integer")
+    report = log if callable(log) else lambda _message: None
+    store = getattr(authority, "store", None)
+    if store is None or not callable(getattr(store, "list_checkpoint_refs", None)):
+        raise TypeError("authority store cannot list checkpoint refs")
+    try:
+        listed = store.list_checkpoint_refs()
+    except Exception as exc:  # noqa: BLE001 -- an unreadable listing cannot authorize deletion
+        report(
+            f"shared checkpoint cleanup: removed=0 stayed=unknown "
+            f"(branch listing failed: {str(exc)[:120]})"
+        )
+        return 0, None
+    if not isinstance(listed, Mapping):
+        report("shared checkpoint cleanup: removed=0 stayed=unknown (invalid branch listing)")
+        return 0, None
+    if not listed:
+        report("shared checkpoint cleanup: removed=0 stayed=0")
+        return 0, 0
+
+    prefix = getattr(store, "staging_prefix", "refs/heads/pr-chain-staging/")
+    claim_cache: dict[tuple[str, int], tuple[Any, Any] | None] = {}
+    state_cache: dict[tuple[str, int], str | None] = {}
+    candidates: dict[str, str] = {}
+    candidate_claims: dict[str, Any] = {}
+    for ref, oid in sorted(listed.items()):
+        if (
+            not isinstance(ref, str)
+            or not ref.startswith(prefix)
+            or not isinstance(oid, str)
+            or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid)
+        ):
+            continue
+        parts = ref[len(prefix):].split("/")
+        if (
+            len(parts) != 3
+            or not _SAFE_RUN_ID.fullmatch(parts[1])
+            or not _SAFE_RUN_ID.fullmatch(parts[2])
+        ):
+            continue
+        match = re.fullmatch(r"(issue|pr)-([1-9][0-9]*)", parts[0])
+        if match is None:
+            continue
+        try:
+            kind = ResourceKind(match.group(1))
+            number = int(match.group(2))
+            resource = (
+                ResourceIdentity(repository, kind, number)
+                if repository is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            continue
+        key = (kind.value, number)
+        if key not in claim_cache:
+            try:
+                if resource is None:
+                    claim_ref = f"{CLAIM_REF_PREFIX}/{kind.value}-{number}"
+                    claim_oid = store.read_ref(claim_ref)
+                    record = store.read_record(claim_oid) if claim_oid else None
+                    resource = getattr(record, "resource", None)
+                    if (
+                        resource is None
+                        or resource.kind != kind
+                        or resource.number != number
+                    ):
+                        claim_cache[key] = None
+                    else:
+                        claim_cache[key] = (resource, authority.read(resource))
+                else:
+                    claim_cache[key] = (resource, authority.read(resource))
+            except Exception:  # noqa: BLE001 -- unreadable claims stay untouched
+                claim_cache[key] = None
+        claim = claim_cache[key]
+        if claim is None:
+            continue
+        resource, snapshot = claim
+        if snapshot is None:
+            continue
+        record = getattr(snapshot, "record", None)
+        if record is None or getattr(record, "resource", None) != resource:
+            continue
+        lifecycle = getattr(getattr(record, "lifecycle", None), "value", getattr(record, "lifecycle", None))
+        if lifecycle in {"claimed", "working", "transferring"}:
+            continue
+        if getattr(record, "pending_effect", None) is not None or getattr(record, "handoff_status", None) == "pending":
+            continue
+        timestamps = [
+            value
+            for value in (
+                getattr(record, "claim_id_utc_ms", None),
+                getattr(record, "heartbeat_at_utc_ms", None),
+                getattr(record, "wake_updated_at_utc_ms", None),
+            )
+            if type(value) is int and value > 0
+        ]
+        if not timestamps or now_utc_ms - max(timestamps) <= 24 * 60 * 60 * 1000:
+            continue
+        if key not in state_cache:
+            try:
+                state = resource_state(resource)
+            except Exception:  # noqa: BLE001 -- unreadable GitHub state is no evidence to delete
+                state = None
+            if isinstance(state, Mapping):
+                state = state.get("state")
+            state_cache[key] = state.upper() if isinstance(state, str) else None
+        state = state_cache[key]
+        if state in {"CLOSED", "MERGED"} or (
+            state == "OPEN"
+            and (
+                getattr(record, "checkpoint_ref", None) != ref
+                or getattr(record, "checkpoint_oid", None) != oid
+            )
+        ):
+            candidates[ref] = oid
+            candidate_claims[ref] = snapshot
+            if len(candidates) == 50:
+                break
+
+    for ref in tuple(candidates):
+        try:
+            current = authority.read(candidate_claims[ref].record.resource)
+        except Exception:  # noqa: BLE001 -- a changed or unreadable claim stays untouched
+            del candidates[ref]
+            continue
+        if current is None or current.oid != candidate_claims[ref].oid:
+            del candidates[ref]
+
+    removed = 0
+    failure = None
+    if candidates:
+        try:
+            deleted, failure = store.delete_checkpoint_refs(candidates)
+            removed = len(set(deleted) & candidates.keys())
+        except Exception as exc:  # noqa: BLE001 -- a failed push leaves the pass safe to retry
+            failure = str(exc)[:160]
+    stayed = len(listed) - removed
+    suffix = f"; delete push failed: {failure}" if failure else ""
+    report(f"shared checkpoint cleanup: removed={removed} stayed={stayed}{suffix}")
+    return removed, stayed
+
+
 def fetch_checkpoint(
     repo: str | Path,
     checkpoint_ref: str,
@@ -1463,6 +1623,15 @@ def read_checkpoint_manifest_for_resource(
         store = authority.store
         repo = Path(store.repo_path)
         remote = str(getattr(store, "remote", "origin"))
+        read_checkpoint_oid = getattr(store, "read_checkpoint_ref_oid", None)
+        if callable(read_checkpoint_oid):
+            remote_oid = read_checkpoint_oid(ref)
+            if remote_oid is None:
+                return None
+            if remote_oid != oid:
+                raise CheckpointIntegrityError(
+                    "checkpoint ref no longer points to the confirmed claim object"
+                )
         fetch_checkpoint(repo, ref, oid, resource=resource, remote=remote)
         manifest, _base_oid, _staged, _working = _load_artifact(
             _repo_root(repo),
