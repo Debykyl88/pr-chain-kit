@@ -3333,7 +3333,7 @@ SECRET_FIXTURE_RULE = (
 def worker_secret_refusal(message):
     """Return only the refusal reason and changed path, never rejected file contents."""
     match = re.fullmatch(
-        r"(?:isolated worker result was not accepted: )?worker committed unsafe content at ([^\r\n]+)",
+        r"(?:isolated worker result was not accepted: )?worker committed secret-like content at ([^\r\n]+)",
         str(message or "").strip(),
     )
     if not match:
