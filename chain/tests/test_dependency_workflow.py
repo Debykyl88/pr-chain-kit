@@ -1090,6 +1090,31 @@ def test_dependency_classifier_ignores_multiline_inline_code_table() -> None:
     assert result.packages == (("redis", "8.2.0", "8.2.1"),), result.packages
 
 
+def test_dependency_classifier_ignores_indented_code_details() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    result = deps.classify_dependency_pr(
+        {
+            "author": {"login": "dependabot[bot]"},
+            "title": "chore(deps): update libraries",
+            "body": (
+                "Updates aiohttp from 3.14.4 to 3.14.5.\n\n"
+                "    <details>\n"
+                "    literal code example\n\n"
+                "Updates redis from 6.0.0 to 8.0.0."
+            ),
+            "files": [],
+        },
+        cfg,
+    )
+    assert result.bump == "major" and result.needs_human, result
+    assert ("redis", "6.0.0", "8.0.0") in result.packages, result.packages
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
