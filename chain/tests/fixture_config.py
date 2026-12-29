@@ -37,8 +37,9 @@ def make(settings: dict | None = None, *, runner: str | None = "host") -> str:
     settings = json.loads(json.dumps(settings))
     paths = settings.setdefault("paths", {})
     work = paths.get("work")
-    work_path = Path(work).expanduser().resolve() if isinstance(work, str) and work else None
-    if private_default or work_path is None or work_path.is_relative_to(Path.home().resolve()):
+    work_path = Path(work).expanduser() if isinstance(work, str) and work else None
+    if (private_default or work_path is None or not work_path.is_absolute()
+            or work_path.resolve().is_relative_to(Path.home().resolve())):
         paths["work"] = str(base / "work")
     if runner and "type" not in (settings.get("runner") or {}):
         settings["runner"] = {**(settings.get("runner") or {}), "type": runner}
