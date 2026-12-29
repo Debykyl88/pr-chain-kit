@@ -1051,12 +1051,13 @@ def test_dependency_classifier_does_not_count_duplicate_package_rows_twice() -> 
     result = deps.classify_dependency_pr(
         {
             "author": {"login": "dependabot[bot]"},
-            "title": "chore(deps): update group with 2 updates",
+            "title": "chore(deps): group update",
             "body": (
+                "Group with 2 updates\n\n"
                 "| Package | From | To |\n"
                 "| --- | --- | --- |\n"
-                "| `foo` | `v1.0.0` | `v1.0.1` |\n"
-                "Updates foo from 1.0.0 to 1.0.1."
+                "| foo | v1.0.0 | v1.1.0 |\n\n"
+                "Updates foo from 1.0 to 1.1."
             ),
             "files": [],
         },
