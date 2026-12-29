@@ -179,9 +179,12 @@ resources, then remove the `chain/needs-person` label to allow a retry. The reas
 
 ## What each agent is told
 
-A brief is the stage's file in `chain/prompts/` (or your edited copy in `prompts/` beside your config, which wins) with `field-guide.md` (plus the per-project guide from
+A brief is the stage's file in `chain/prompts/` of the installed release (or your edited copy in `prompts/` beside your config, which wins) with `field-guide.md` (plus the per-project guide from
 `pr-chain.toml`) inlined where the file says `{{GUIDE}}`. `addendum.md` and `scout.md` carry no guide.
 The brief an agent actually got is `brief.md` in its round folder under `<work>/prs/<n>/`.
+A new configuration gets a copy of every text. A copy that nobody edited is only a record: the installed release's text is used, so the
+corrections of a release reach the agents. A copy counts as edited when it differs from what was copied and from every text released
+before that was recorded, or when it was saved on the board. To keep an old text on purpose, save it on the board's `/wiki` page.
 
 - Agents have no GitHub access on purpose: they run with a full shell and approvals off, so the script
   strips `GH_TOKEN`/`GITHUB_TOKEN` and points `GH_CONFIG_DIR` at an empty folder. The script posts their
