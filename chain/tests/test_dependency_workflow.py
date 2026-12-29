@@ -1228,6 +1228,31 @@ def test_dependency_classifier_returns_for_max_body_with_many_inline_spans() -> 
     assert output.get(timeout=0.2) == "major"
 
 
+def test_dependency_classifier_reads_updates_in_nested_list_text() -> None:
+    deps = _load_dependencies()
+    cfg = types.SimpleNamespace(
+        dep_authors=("dependabot[bot]",),
+        dep_land_policy="major_human",
+        dep_human_paths_re="",
+    )
+    bodies = (
+        "  - Group details\n    Updates openssl from 3.0.0 to 5.0.0.",
+        "  - Group details\n    - Nested group\n      Updates openssl from 3.0.0 to 5.0.0.",
+    )
+    for body in bodies:
+        result = deps.classify_dependency_pr(
+            {
+                "author": {"login": "dependabot[bot]"},
+                "title": "Bump redis from 8.2.0 to 8.2.1",
+                "body": body,
+                "files": [],
+            },
+            cfg,
+        )
+        assert result.bump == "major" and result.needs_human, result
+        assert ("openssl", "3.0.0", "5.0.0") in result.packages, result.packages
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
