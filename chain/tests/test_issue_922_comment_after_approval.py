@@ -205,6 +205,21 @@ class CommentAfterApproval(unittest.TestCase):
         pc._batch_step_body(types.SimpleNamespace())
         self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
 
+    def test_a_watermark_only_comment_cache_does_not_plan_feedback(self):
+        mark = f"{STATE['gate_at']} {self.info['updatedAt']}"
+        pc.state_path(PR).with_name("comments.quiet").write_text(mark)
+        planned, ended, resumed = [], [], []
+        self.patch("pr_info", lambda _n, **_kw: self.info)
+        self.patch("exclusion", lambda *_a: None)
+        self.patch("die", lambda n, status, why: ended.append((n, status)) or status)
+        self.patch("batch_plan", lambda b, live, ready, *_a: planned.extend(set(ready) - _a[0]))
+        self.patch("run_chain", lambda n, *_a, **_kw: resumed.append(n) or "AWAIT-HUMAN")
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual((planned, ended, resumed), ([], [(PR, "AWAIT-HUMAN")], [PR]))
+
     def test_batch_ready_feedback_is_routed_when_approval_label_was_removed(self):
         self.info["labels"] = []
         planned, ended, resumed = [], [], []
@@ -246,6 +261,37 @@ class CommentAfterApproval(unittest.TestCase):
         self.patch("exclusion", lambda *_args: None)
         self.patch("gh_json", lambda *_args: {"state": "OPEN", "baseRefName": pc.CFG.branch, "headRefOid": commit})
         self.patch("sh", lambda *_args, **_kw: types.SimpleNamespace(stdout=base, returncode=0))
+        self.patch("batch_close", lambda _batch, why: closed.append(why) or True)
+        self.patch("batch_settle_red", lambda saved, _rows: dict(saved, pr=None))
+        self.patch("batch_plan", lambda *_args: None)
+        self.patch("run_chain", lambda n, *_args, **_kwargs: resumed.append(n) or "AWAIT-HUMAN")
+        self.patch("_shared_batch_finish_claims", lambda: None)
+
+        pc._batch_step_body(types.SimpleNamespace())
+
+        self.assertEqual(len(closed), 1)
+        self.assertIn("changed or left the batch", closed[0])
+        self.assertEqual(resumed, [PR])
+
+    def test_a_watermark_only_comment_cache_closes_an_open_group_as_changed(self):
+        batch = {"pr": 900, "heads": {str(PR): HEAD}, "branch": "batch-900", "commit": "b" * 40,
+                 "base": "c" * 40, "opened": "2099-01-01T00:00:00Z"}
+        pc.BATCH.write_text(json.dumps(batch))
+        mark = f"{STATE['gate_at']} {self.info['updatedAt']}"
+        pc.state_path(PR).with_name("comments.quiet").write_text(mark)
+        closed, resumed = [], []
+        self.patch("batch_ready", lambda: {PR: STATE})
+        self.patch("pr_info", lambda _pr: self.info)
+        self.patch("pr_state", lambda _pr: "OPEN")
+        self.patch("exclusion", lambda *_args: None)
+
+        def gh_json(*args):
+            if len(args) > 1 and str(args[1]).endswith(f"/issues/{PR}"):
+                return {"updated_at": self.info["updatedAt"], "labels": self.info["labels"]}
+            return {"state": "OPEN", "baseRefName": pc.CFG.branch, "headRefOid": "b" * 40}
+
+        self.patch("gh_json", gh_json)
+        self.patch("sh", lambda *_args, **_kw: types.SimpleNamespace(stdout="c" * 40, returncode=0))
         self.patch("batch_close", lambda _batch, why: closed.append(why) or True)
         self.patch("batch_settle_red", lambda saved, _rows: dict(saved, pr=None))
         self.patch("batch_plan", lambda *_args: None)
