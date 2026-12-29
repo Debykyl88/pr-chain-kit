@@ -171,6 +171,26 @@ class P3FollowupPublication(unittest.TestCase):
         self.assertEqual(len(self.issues), 1)
         self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
 
+    def test_nonzero_lost_reply_with_stale_marker_does_not_create_a_duplicate(self):
+        original, lost = self.github_run, [True]
+
+        def create_then_stale(args, **kwargs):
+            result = original(args, **kwargs)
+            if lost[0] and list(args[:2]) == ["issue", "create"] and result.returncode == 0:
+                lost[0] = False
+                self.hide_issues_for_reads = 1
+                return subprocess.CompletedProcess(result.args, 1, "", "response lost after creation")
+            return result
+
+        with patch.object(pc.github, "run", create_then_stale):
+            with patch.object(pc, "current_shared_operation_scope", return_value="first-run"):
+                self.run_followup()
+            with patch.object(pc, "current_shared_operation_scope", return_value="next-run"):
+                self.run_followup()
+
+        self.assertEqual(len(self.issues), 1)
+        self.assertIsNone(self.authority.read(self.resource).record.pending_effect)
+
     def test_nonzero_issue_reply_after_create_is_confirmed_before_new_operation_scope(self):
         original = self.github_run
 
