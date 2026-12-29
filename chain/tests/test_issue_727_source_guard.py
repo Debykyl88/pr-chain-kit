@@ -305,6 +305,10 @@ class SourceGuard(unittest.TestCase):
              (3, "timeout=60")),
             ('command = ["timeout"]\ncommand = command + ["70", "true"]\nsubprocess.run(command)\n',
              (3, "timeout=70")),
+            ('command = ["timeout"]\nargv = command\nargv.extend(["80", "true"])\nsubprocess.run(command)\n',
+             (4, "timeout=80")),
+            ('command = ["timeout", "90", "true"]\nasyncio.create_subprocess_exec(*command)\n',
+             (2, "timeout=90")),
         )
         for source, expected in cases:
             with self.subTest(expected=expected):
