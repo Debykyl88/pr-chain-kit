@@ -301,6 +301,47 @@ class ClosedGroupRuns(unittest.TestCase):
         self.assertEqual(job_pages, [1, 2])
         self.assertEqual(cancelled, [11])
 
+    def test_rate_limited_cancel_status_read_drops_the_batch_effect(self):
+        self.refuse = lambda _run, _answer: (_ for _ in ()).throw(ConnectionError("reply lost"))
+        real_run = github.run
+
+        def limited_status_read(args, **kwargs):
+            if args[:2] == ["api", f"repos/{pc.CFG.slug}/actions/runs/11"]:
+                raise github.Limited("core", int(time.time()) + 60)
+            return real_run(args, **kwargs)
+
+        guard = SimpleNamespace(check=lambda *_args, **_kwargs: None)
+        with patch.object(github, "run", limited_status_read), patch.object(github, "guard_for", return_value=guard):
+            self.assertTrue(self.close())
+        self.assertEqual(self.pending(), [None, None])
+
+        batch_authority = pc.SHARED_BATCH_PUBLISHER.authority
+        status = batch_authority.begin_effect(
+            None, "after-rate-limited-cancel", "github-state",
+            {"repository": pc.CFG.slug, "action": "close", "number": 901},
+        )
+        self.assertTrue(status.started)
+        batch_authority.drop_effect(None, "after-rate-limited-cancel")
+
+    def test_rate_limited_run_cancel_replay_drops_the_batch_effect(self):
+        argv = ["gh", "run", "cancel", "11", "-R", pc.REPO]
+        details = shared_publisher._state_details(argv, pc.CFG.slug)
+        self.assertIsNotNone(details)
+        batch_authority = pc.SHARED_BATCH_PUBLISHER.authority
+        batch_authority.begin_effect(None, "cancel-11-rate-limited-replay", "github-state", details)
+        real_run = github.run
+
+        def limited_status_read(args, **kwargs):
+            if args[:2] == ["api", f"repos/{pc.CFG.slug}/actions/runs/11"]:
+                raise github.Limited("core", int(time.time()) + 60)
+            return real_run(args, **kwargs)
+
+        with patch.object(github, "run", limited_status_read):
+            self.assertTrue(reconcile_pending_publication(
+                self.authority, self.authority.read(self.member(3)), CONFIG
+            ))
+        self.assertEqual(self.pending(), [None, None])
+
 
 if __name__ == "__main__":
     unittest.main()
