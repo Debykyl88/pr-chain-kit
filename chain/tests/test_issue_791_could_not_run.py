@@ -226,6 +226,13 @@ class CouldNotRun(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertEqual(self.build(report, issue)[1], [])
 
+    def test_a_missing_action_target_is_not_a_completed_attempt(self):
+        report = ("## Checks run\nAttempt: Step 1 | Ran: yes | Action: Press Save | "
+                  "Result: Save did not exist; no failure appeared.\n\n"
+                  "## Not done\nnone\n\nBLOCKED cannot reproduce")
+        issue = "## Steps to reproduce\n1. Press Save.\n"
+        self.assertEqual(self.build(report, issue)[1], [])
+
     def test_a_tried_and_failed_reproduction_closes_the_issue(self):
         for ending in ("BLOCKED cannot reproduce", "BLOCKED cannot reproduce."):
             with self.subTest(ending=ending):
