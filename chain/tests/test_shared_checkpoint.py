@@ -157,6 +157,7 @@ def make_finish_context(root, repo, authority, resource, policy, info, head, run
         branch_head=lambda value: value["headRefOid"],
         fetch=lambda _info: None,
         log=lambda _message: None,
+        scrub=str,
         ledger=lambda **_fields: None,
         set_shared_owner=lambda _owner: None,
     )
@@ -385,7 +386,7 @@ class SharedCheckpointTest(unittest.TestCase):
         self.assertEqual((repo / ".git" / "index").read_bytes(), before_index)
         self.assertEqual(git(repo, "status", "--porcelain=v1"), before_status)
         self.assertEqual(
-            git(repo, "rev-parse", f"{checkpoint.commit_oid}^"), before_head
+            git(repo, "rev-parse", f"{checkpoint.commit_oid}^2^^"), before_head
         )
         valid = validate_checkpoint(
             repo,
