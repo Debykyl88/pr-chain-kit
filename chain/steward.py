@@ -103,14 +103,14 @@ def _json_result(result, description):
         return result
     raw = getattr(result, "stdout", result)
     try:
-        return json.loads(raw or "null")
+        return json.loads(raw)
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f"GitHub returned invalid JSON for {description}") from exc
 
 
 def _label_names(rows):
     if not isinstance(rows, list):
-        raise TypeError("GitHub returned an invalid label list")
+        raise RuntimeError("GitHub returned an invalid label list")
     return {
         str(row.get("name", "")).casefold()
         for row in rows
@@ -156,16 +156,26 @@ def _steward_comment_author():
 
 
 def _has_steward_comment(item, body):
-    comments = item.get("comments") or []
+    comments = item.get("comments")
     if not isinstance(comments, list):
-        raise TypeError("GitHub returned an invalid comment list")
+        raise RuntimeError("GitHub returned an invalid comment list")
     publisher = None
     for comment in comments:
-        if not isinstance(comment, dict) or str(comment.get("body", "")).strip() != body:
+        if not isinstance(comment, dict):
+            raise RuntimeError("GitHub returned an invalid comment list")
+        comment_body = comment.get("body")
+        author = comment.get("author")
+        if (
+            not isinstance(comment_body, str)
+            or not isinstance(author, dict)
+            or not isinstance(author.get("login"), str)
+        ):
+            raise RuntimeError("GitHub returned an invalid comment list")
+        if comment_body.strip() != body:
             continue
         if publisher is None:
             publisher = _steward_comment_author().casefold()
-        if _author(comment).casefold() == publisher:
+        if author["login"].casefold() == publisher:
             return True
     return False
 
@@ -394,7 +404,7 @@ def _run_pass(cfg, *, ledger, dry_run, runner, claim_reader, local_claim_reader,
             f"open {kind}s",
         )
         if not isinstance(raw, list):
-            raise TypeError(f"GitHub returned an invalid open {kind} list")
+            raise RuntimeError(f"GitHub returned an invalid open {kind} list")
         candidates.extend((kind, item) for item in raw if isinstance(item, dict))
 
     use_shared_claims = claim_reader is None
