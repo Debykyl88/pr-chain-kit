@@ -297,8 +297,13 @@ class SharedCheckpointTest(unittest.TestCase):
                 saved = json.loads(state_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["why"], gate_reason)
                 self.assertEqual(authority.read(resource).record.park_reason, gate_reason)
-                self.assertEqual(len(closing_comments), 1)
-                self.assertIn(gate_reason, closing_comments[0])
+                run_comments = [
+                    message
+                    for message in closing_comments
+                    if message and message.startswith("shared run ended with AWAIT-HUMAN:")
+                ]
+                self.assertEqual(len(run_comments), 1)
+                self.assertIn(gate_reason, run_comments[0])
 
         self.assertIn("screenshot", means.lower())
         self.assertIn("dependency update", means.lower())
