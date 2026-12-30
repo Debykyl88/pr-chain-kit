@@ -56,7 +56,7 @@ class FixedDispute(unittest.TestCase):
                               text=True).stdout.strip()
 
     def fixer_context(self):
-        return SimpleNamespace(pc=self.pc, pr=PR, counts={"rounds": 1}, a=SimpleNamespace(fix_model="stub"),
+        return SimpleNamespace(pc=self.pc, pr=PR, counts={"rounds": 1, "audits": 0}, a=SimpleNamespace(fix_model="stub"),
                                vp=self.verdict, head=self.head, fixed_in=None, src="gate audit", red_bad=None,
                                extra="", last_fix="the last fixer pushed nothing", why="")
 
