@@ -1020,7 +1020,8 @@ class IsolatedCommand:
         self.backend = backend
         self.bwrap = _require_bwrap() if backend == "bwrap" else None
         _sweep_dead_workers(Path(tempfile.gettempdir()))
-        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-"))
+        temp_root = "/tmp" if backend == "container" and sys.platform == "darwin" else None
+        self.root = Path(tempfile.mkdtemp(prefix="pr-chain-worker-", dir=temp_root))
         try:
             self._root_lock = _hold_folder(self.root)
         except BaseException:
