@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "chain"))
-import fixture_config  # noqa: E402
-import chain_steps  # noqa: E402
+chain_steps = importlib.import_module("chain_steps")
+fixture_config = importlib.import_module("fixture_config")
 
 PR = 942
 FINDING = "- P3 commit-order:0 - the old commits are in the wrong order"
