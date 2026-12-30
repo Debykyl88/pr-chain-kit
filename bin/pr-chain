@@ -4321,6 +4321,14 @@ def fix(pr, rnd, model, verdict_path, head, last_head, done_in=None, prompt="fix
         if new == head:
             if status == "FIXED" and nb.exists():
                 return head, "body-only fix posted"
+            if status == "FIXED":
+                report = rep.read_text()
+                findings = [line.rstrip() for line in re.findall(r"(?m)^- P[0-3] .+$", verdict_path.read_text())]
+                triages = re.findall(r"(?m)^Triage: (?:FIXED|DISPUTED|BLOCKED)\r?$", report)
+                disputed = re.findall(
+                    r"(?m)^Finding: (- P[0-3] .+)\r?\nTriage: DISPUTED\r?\nEvidence: .+$", report)
+                if findings and len(triages) == len(findings) and len(disputed) == len(findings) and set(disputed) == set(findings):
+                    return "DISPUTE", report[-3000:]
             return None, "fixer made no commit"
         if worker_merge_head is not None and not contains_main(new, worker_merge_head):
             return None, blocked + "fixer did not merge the pinned base revision"
