@@ -3348,7 +3348,6 @@ def render(tpl, **kv):
                    "CHANGELOG_FORBIDDEN": ", ".join(f"`{path}`" for path in CFG.changelog_forbidden) or "none configured",
                    "CHANGELOG_NOTE_RULE": changelog_note_rule,
                    "FRAGMENT_CHANGE_RULE": fragment_change_rule,
-                   "FRAGMENT_CHANGE_RULE": fragment_change_rule,
                    "RUFF_GATE": str(ROOT / "chain/ruff_gate.py"),
                    "FE": CFG.ui_frontend_dir, "FRAG_DIR": CFG.fragment_dir,
                    "PW_CACHE": f"PLAYWRIGHT_BROWSERS_PATH={CFG.playwright_browsers} " if CFG.playwright_browsers else ""}
