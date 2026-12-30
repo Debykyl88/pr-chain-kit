@@ -43,7 +43,7 @@ class GateCommentScreenshots(unittest.TestCase):
         loader.exec_module(self.chain)
         __import__("gh_legacy").legacy(self.chain)
 
-    def gate_comment(self, widths, verdict):
+    def gate_comment(self, widths, verdict, remove_after_push=False):
         ui_dir = Path(self.tmp.name) / "ui"
         shots = ui_dir / "shots"
         shots.mkdir(parents=True)
@@ -62,9 +62,14 @@ class GateCommentScreenshots(unittest.TestCase):
                 output = "2026-12-29T00:00:00Z"
             return types.SimpleNamespace(returncode=0, stdout=output, stderr="")
 
+        def publish(*_args):
+            if remove_after_push:
+                next(shots.glob("*.png")).unlink()
+            return "commit", "shots/815"
+
         with patch.object(self.chain, "DRY", False), \
                 patch.object(self.chain, "gh_json", return_value={"labels": []}), \
-                patch.object(self.chain, "push_shots", return_value=("commit", "shots/815")), \
+                patch.object(self.chain, "push_shots", side_effect=publish), \
                 patch.object(self.chain, "set_state"), \
                 patch.object(self.chain, "die", return_value="AWAIT-HUMAN"), \
                 patch.object(self.chain, "sh", side_effect=shell):
@@ -106,6 +111,12 @@ class GateCommentScreenshots(unittest.TestCase):
     def test_missing_not_shot_line_is_omitted(self):
         comment = self.gate_comment([1280], "PASS\nSummary: all good\n")
         self.assertNotIn("Not shown:", comment)
+
+    def test_removed_after_upload_does_not_crash_comment_generation(self):
+        comment = self.gate_comment([1280], "PASS\nSummary: all good\n", remove_after_push=True)
+        lead = next(line for line in comment.splitlines() if line.startswith("The UI review passed"))
+        self.assertIn("1 images", lead)
+        self.assertIn("widths: unavailable", lead)
 
 
 if __name__ == "__main__":
